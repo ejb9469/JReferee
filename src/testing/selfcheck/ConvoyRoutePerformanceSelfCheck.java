@@ -23,6 +23,7 @@ import java.util.*;
  * Every ordered pair of distinct canonical coastal endpoints is exercised with
  * all 19 sea fleets, the maximal available graph for any fleet subset.
  */
+@Deprecated(forRemoval = false)
 public final class ConvoyRoutePerformanceSelfCheck {
 
 

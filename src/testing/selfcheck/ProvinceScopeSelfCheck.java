@@ -19,6 +19,7 @@ import java.util.*;
 /**
  * Movement boundaries, unchanged anchors, and scoped continuations.
  */
+@Deprecated(forRemoval = false)
 public final class ProvinceScopeSelfCheck {
 
     private static int checks;

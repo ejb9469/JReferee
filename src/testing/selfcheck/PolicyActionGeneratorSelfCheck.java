@@ -22,6 +22,7 @@ import java.util.*;
  * Independent anchors, scoped masks, bounded sampling, phase fallback,
  * and repeatable comparison experiments.
  */
+@Deprecated(forRemoval = false)
 public final class PolicyActionGeneratorSelfCheck {
 
     private static int checks;

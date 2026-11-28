@@ -18,6 +18,8 @@ import java.util.zip.ZipFile;
 /**
  * Exercises the reviewed TRAIN pilot and source-specific translation guards.
  */
+@Deprecated(forRemoval = true)
+@SuppressWarnings({"removal", "DeprecatedIsStillUsed"})
 public final class WebDiplomacyAdapterSelfCheck {
 
 

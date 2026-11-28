@@ -26,26 +26,26 @@ public final class WebDiplomacyParserSelfCheck {
         var positions = history.positions();
         require(positions.size() == 5 && positions.getLast().terminal(), "Preserve all source positions");
         require(positions.getFirst().moment().year() == 1901
-                && positions.get(1).moment().gamePhase() == GamePhase.SPRING_RETREAT
-                && positions.get(2).moment().gamePhase() == GamePhase.FALL_MOVEMENT
-                && positions.get(3).moment().gamePhase() == GamePhase.WINTER_ADJUSTMENT,
+                        && positions.get(1).moment().gamePhase() == GamePhase.SPRING_RETREAT
+                        && positions.get(2).moment().gamePhase() == GamePhase.FALL_MOVEMENT
+                        && positions.get(3).moment().gamePhase() == GamePhase.WINTER_ADJUSTMENT,
                 "Translate turns and phases");
         require(positions.getLast().moment().equals(positions.get(3).moment()),
                 "Finished must not invent a following turn");
         var orders = positions.getFirst().orders();
         require(orders.get(0).orderType() == OrderType.MOVE
-                && orders.get(0).target() == Province.Bel && Boolean.TRUE.equals(orders.get(0).viaConvoy()),
+                        && orders.get(0).target() == Province.Bel && Boolean.TRUE.equals(orders.get(0).viaConvoy()),
                 "Retain explicit convoy move");
         require(orders.get(1).orderType() == OrderType.CONVOY
-                && orders.get(1).target() == Province.Lon && orders.get(1).auxiliaryTarget() == Province.Bel,
+                        && orders.get(1).target() == Province.Lon && orders.get(1).auxiliaryTarget() == Province.Bel,
                 "Translate convoy endpoints");
         require(orders.get(2).orderType() == OrderType.SUPPORT
-                && orders.get(2).target() == Province.Lon && orders.get(2).auxiliaryTarget() == Province.Bel,
+                        && orders.get(2).target() == Province.Lon && orders.get(2).auxiliaryTarget() == Province.Bel,
                 "Translate support-move endpoints");
         require(orders.get(3).target() == Province.Par && orders.get(3).auxiliaryTarget() == null,
                 "Translate support-hold target");
         require(!positions.getFirst().annotations().getFirst().successful()
-                && positions.getFirst().annotations().get(2).reason().contains("DISLODGED"),
+                        && positions.getFirst().annotations().get(2).reason().contains("DISLODGED"),
                 "Preserve source results independently of the next board");
         var retreat = positions.get(1);
         require(retreat.board().locations().containsValue(Province.Par)
@@ -56,22 +56,22 @@ public final class WebDiplomacyParserSelfCheck {
                 && retreat.orders().get(1).target() == Province.BOT, "Keep exact retreat coast");
         require(positions.get(2).orders().isEmpty(), "Do not manufacture holds");
         require(positions.get(3).orders().getFirst().origin() == Province.BulEC
-                && positions.get(3).orders().getFirst().unitType() == UnitType.FLEET,
+                        && positions.get(3).orders().getFirst().unitType() == UnitType.FLEET,
                 "webDiplomacy Bulgaria North Coast is the internal east coast");
         require(positions.get(3).orders().get(2).orderType() == OrderType.DESTROY
-                && positions.get(3).orders().get(3).orderType() == OrderType.WAIVE,
+                        && positions.get(3).orders().get(3).orderType() == OrderType.WAIVE,
                 "Translate adjustments");
         require(positions.get(3).orders().get(2).unitType() == UnitType.ARMY,
                 "Infer a Destroy's omitted unit type using the existing source adapter");
         require(positions.getFirst().reportedCenters().equals(Set.of(Province.Par, Province.Bel))
-                && positions.getFirst().board().owners().equals(Map.of(Province.Par, Nation.FRANCE)),
+                        && positions.getFirst().board().owners().equals(Map.of(Province.Par, Nation.FRANCE)),
                 "Only parent supply-center rows contribute ownership and reported visibility");
         require(history.equals(GameHistoryJson.read(GameHistoryJson.write(history))),
                 "Snapshot archive round-trip lost information");
         GameHistory overlapping = new WebDiplomacyParser().parse(overlappingBundle());
         require(overlapping.positions().getLast().board() == null
-                && overlapping.positions().getLast().boardError().contains("Multiple units")
-                && overlapping.positions().getFirst().board() != null,
+                        && overlapping.positions().getLast().boardError().contains("Multiple units")
+                        && overlapping.positions().getFirst().board() != null,
                 "Overlapping terminal units must remain an explicit unavailable position");
         require(overlapping.equals(GameHistoryJson.read(GameHistoryJson.write(overlapping))),
                 "Unavailable boards and sparse center visibility must survive archiving");
@@ -129,7 +129,7 @@ public final class WebDiplomacyParserSelfCheck {
         expectInvalid(bundle(raw.substring(0, terminal) + tail), "Lost positive ownership at Finished");
     }
 
-    private static String mechanicsFixture(boolean adjacentConvoy) {
+    public static String mechanicsFixture(boolean adjacentConvoy) {
         String key = "1";
         for (int candidate = 1; ; candidate++) {
             String hash = SourceFingerprints.sha256Hex("7\nWEBDIPLOMACY\n" + candidate);
@@ -280,7 +280,7 @@ public final class WebDiplomacyParserSelfCheck {
                 + phase(1, "Diplomacy", movementUnits, "") + ","
                 + phase(1, "Builds", movementUnits, builds) + ","
                 + phase(1, "Finished", movementUnits + (overlapping
-                    ? "," + unit(Nation.FRANCE, UnitType.ARMY, Province.Mun, false) : ""), "") + "]}";
+                ? "," + unit(Nation.FRANCE, UnitType.ARMY, Province.Mun, false) : ""), "") + "]}";
     }
 
     private static String phase(int turn, String phase, String units, String orders) {

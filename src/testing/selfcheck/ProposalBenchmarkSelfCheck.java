@@ -22,6 +22,9 @@ import java.util.*;
  * Seed pairing, summary statistics, hybrid counters and complete benchmark receipts.
  * Integration checks use small budgets and the supplied frozen models.
  */
+
+@Deprecated(forRemoval = false)
+@SuppressWarnings("DeprecatedIsStillUsed")
 public final class ProposalBenchmarkSelfCheck {
 
     private static int checks;

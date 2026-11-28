@@ -20,6 +20,8 @@ import java.util.*;
  * Validation-only selection, board restoration and source-game statistics.
  * All examples here are temporary synthetic positions.
  */
+@Deprecated(forRemoval = false)
+@SuppressWarnings("DeprecatedIsStillUsed")
 public final class ValidationBenchmarkSelfCheck {
 
     private static int checks;

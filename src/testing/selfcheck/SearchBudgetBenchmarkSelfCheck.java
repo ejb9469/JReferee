@@ -25,6 +25,8 @@ import java.util.*;
 /**
  * Fixed pools, checkpoint prefixes, shared fresh samples and paired reports.
  */
+@Deprecated(forRemoval = false)
+@SuppressWarnings("DeprecatedIsStillUsed")
 public final class SearchBudgetBenchmarkSelfCheck {
 
     private static int checks;

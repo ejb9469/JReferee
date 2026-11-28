@@ -22,6 +22,7 @@ import java.util.function.Function;
 /**
  * Cache boundaries, response reports, processor wiring, and convergence targets.
  */
+@Deprecated(forRemoval = false)
 public final class SearchDiagnosticsSelfCheck {
 
     private static int checks;

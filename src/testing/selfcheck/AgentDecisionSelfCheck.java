@@ -28,6 +28,7 @@ import java.util.*;
  *
  * <u>Note:</u> This class may take a long time to run.
  */
+@Deprecated(forRemoval = false)
 public final class AgentDecisionSelfCheck {
 
     private static final UUID ID = UUID.fromString("12345678-1234-5678-1234-567812345678");
