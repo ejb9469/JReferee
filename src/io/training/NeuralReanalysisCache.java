@@ -21,8 +21,9 @@ import static io.training.SelfPlayFiles.object;
 
 /** Fresh search distributions on admitted TRAIN boards, with original source grouping. */
 public final class NeuralReanalysisCache {
-    public static final String SCHEMA = "jreferee-position-reanalysis-cache-v1";
-    public static final String SPLIT_RULE = "SOURCE_GAME:SHA256(7+LF+source+LF+key):first16hex_unsigned_mod100";
+
+    public static final String SCHEMA       = "jreferee-position-reanalysis-cache-v1";
+    public static final String SPLIT_RULE   = "SOURCE_GAME:SHA256(7+LF+source+LF+key):first16hex_unsigned_mod100";
 
     private NeuralReanalysisCache() { }
 
@@ -35,8 +36,8 @@ public final class NeuralReanalysisCache {
             require(projectionHash.matches("[0-9a-f]{64}") && !turns.isEmpty()
                     && turns.equals(turns.stream().distinct().sorted().toList()), "Invalid reanalysis selection");
             require(options.agents().values().stream().allMatch(seat ->
-                    seat.method() == AgentSettings.Method.DIL_PIKL
-                            && seat.rootGenerator() == AgentSettings.Generator.COHERENT_GRU_HYBRID),
+                            seat.method() == AgentSettings.Method.DIL_PIKL
+                                    && seat.rootGenerator() == AgentSettings.Generator.COHERENT_GRU_HYBRID),
                     "Reanalysis requires frozen hybrid DiL search");
         }
     }

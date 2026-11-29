@@ -91,7 +91,7 @@ Production code has no hash-override option.
 
 This reader performs no training. The old single-action movement trainer is
 not compatible with these targets. After verifying readback, use
-neural.self_play_train as described in neural/self-play-train.txt for
+neural.self_play_train as described in neural/self-play_train.txt for
 candidate-weighted, type-conditioned policy learning with a frozen human
 anchor. That trainer uses a separate checkpoint schema. Export it with
 neural.self_play_export, not neural.export; see neural/self-play-export.txt

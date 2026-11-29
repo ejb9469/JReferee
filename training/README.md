@@ -207,9 +207,19 @@ full self-play histories are needed initially.
 
 ## Catalog migration and checks
 
-If the old scripts were copied into a Windows checkout manually, Git will
-leave those untracked files in place. After installing the package, remove
-these obsolete root files; keep all `data/` directories and frozen runtimes:
+The obsolete root launchers and tests are deleted, including the copies recently
+committed on `master`. Updating a clean checkout removes those tracked files.
+The project README moved to `.github/README.md`, and the IntelliJ module moved to
+`.idea/JReferee.iml` with an updated `.idea/modules.xml`. Retain local SDK/library
+settings when updating existing IDE metadata. The tracked root contains only
+directories.
+
+Directory-local ignore rules keep `data/`, `out/`, saved games, and Python
+bytecode out of commits. Continue using the same model, ledger, and output paths;
+no existing data or frozen runtime is moved or deleted.
+
+If an older installation still has untracked copies of the seven retired scripts,
+remove only those copies after installing the package:
 
 ```powershell
 $obsolete = @(

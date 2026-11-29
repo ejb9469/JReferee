@@ -6,9 +6,9 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
 
 ## Policy/value self-training
 
-The maintained [`training`](training/README.md) package provides frozen protocols,
+The maintained [`training`](../training/README.md) package provides frozen protocols,
 resumable self-play rounds, joint policy/value fitting, persistent optimizers,
-and separate paired evaluation. Run `python -m training --help` from this directory.
+and separate paired evaluation. Run `python -m training --help` from the repository root.
 The human anchor and incumbent remain unchanged; subsequent campaigns can carry
 the learner forward with `python -m training continue`.
 
@@ -16,6 +16,18 @@ The root-level v6 Python/PowerShell launchers have been retired. Catalog tools
 remain available as `python -m training.catalog` and
 `python -m training.catalog_audit`. Completed v6 runs and their frozen runtimes
 are historical artifacts and are not migrated or rewritten.
+
+## Repository layout
+
+The repository root contains directories only. GitHub displays this README from
+`.github/README.md`; operational training instructions live in `training/README.md`.
+IntelliJ's module and project module list live in `.idea/`, with source paths
+relative to the repository root. Existing local SDK and library settings remain
+machine-specific.
+
+Keep databases, models, ledgers, and reports under `data/`, and compiled classes
+under `out/`. Directory-local ignore rules protect these artifacts and saved games.
+Run the Python modules and Java entry points from the repository root as before.
 
 
 ---

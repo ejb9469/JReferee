@@ -50,7 +50,7 @@ public final class WebDiplomacyV6SelfCheck {
                         "source_payload_sha256", source.sourceHash(), "content", raw,
                         "content_sha256", SourceFingerprints.sha256Hex(raw)));
                 require(result.get("status").equals("FINGERPRINTED")
-                        && Set.of("source", "game_key", "split", "source_payload_sha256", "content_sha256",
+                                && Set.of("source", "game_key", "split", "source_payload_sha256", "content_sha256",
                                 "status", "movement_frames", "trajectory_sha256", "prefix_sha256",
                                 "prefixes_sha256").equals(result.keySet()),
                         "Held-out fingerprinting exposed training content or failed");
@@ -59,8 +59,8 @@ public final class WebDiplomacyV6SelfCheck {
                 if (frames == 4)
                     prefixes = current;
                 require(current.size() == frames && current.equals(prefixes.subList(0, frames))
-                        && current.stream().allMatch(hash -> hash.matches("[0-9a-f]{64}"))
-                        && Objects.equals(result.get("prefix_sha256"), frames == 4 ? current.get(3) : null),
+                                && current.stream().allMatch(hash -> hash.matches("[0-9a-f]{64}"))
+                                && Objects.equals(result.get("prefix_sha256"), frames == 4 ? current.get(3) : null),
                         "Short history differs from the corresponding full-history prefix");
             }
         }

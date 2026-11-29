@@ -1,7 +1,6 @@
 package _app;
 
 import agents.execution.GameRunner;
-import io.catalog.SourceFingerprints;
 import io.json.JsonAccess;
 import io.json.JsonReader;
 import io.training.MovementFingerprints;
@@ -16,8 +15,9 @@ import java.util.*;
 
 /** Produces fresh frozen-policy targets from an explicitly admitted TRAIN cohort. */
 public final class WebDiplomacyReanalysisApp {
-    private static final JsonAccess JSON = new JsonAccess(ParseException::new);
-    private static final String INDEX = "45107d9f1ebe78f4572deef3504f88f24057a362cfab94421542b429eb0454cc";
+
+    private static final JsonAccess     JSON    = new JsonAccess(ParseException::new);
+    private static final String         INDEX   = "45107d9f1ebe78f4572deef3504f88f24057a362cfab94421542b429eb0454cc";
 
     private WebDiplomacyReanalysisApp() { }
 
@@ -29,22 +29,22 @@ public final class WebDiplomacyReanalysisApp {
         byte[] admissionBytes = bytes(admissionPath, 16 * 1024 * 1024);
         var admission = object(new String(admissionBytes, StandardCharsets.UTF_8));
         require("jreferee-webdiplomacy-reanalysis-admission-v1".equals(admission.get("schema"))
-                && Boolean.TRUE.equals(admission.get("complete")) && Boolean.TRUE.equals(admission.get("ready"))
-                && Boolean.TRUE.equals(admission.get("reference_fingerprints_complete"))
-                && INDEX.equals(admission.get("frozen_index_sha256"))
-                && "ALL".equals(admission.get("press_policy"))
-                && "FROZEN_ENGINE_SEARCH".equals(admission.get("target_source"))
-                && Boolean.FALSE.equals(admission.get("archived_order_targets"))
-                && Boolean.FALSE.equals(admission.get("terminal_value_targets"))
-                && JSON.integer(admission.get("split_seed"), "split_seed") == 7
-                && JSON.integer(admission.get("held_out_positions_exported"), "held_out_positions_exported") == 0,
+                        && Boolean.TRUE.equals(admission.get("complete")) && Boolean.TRUE.equals(admission.get("ready"))
+                        && Boolean.TRUE.equals(admission.get("reference_fingerprints_complete"))
+                        && INDEX.equals(admission.get("frozen_index_sha256"))
+                        && "ALL".equals(admission.get("press_policy"))
+                        && "FROZEN_ENGINE_SEARCH".equals(admission.get("target_source"))
+                        && Boolean.FALSE.equals(admission.get("archived_order_targets"))
+                        && Boolean.FALSE.equals(admission.get("terminal_value_targets"))
+                        && JSON.integer(admission.get("split_seed"), "split_seed") == 7
+                        && JSON.integer(admission.get("held_out_positions_exported"), "held_out_positions_exported") == 0,
                 "Incomplete or incompatible admission contract");
         Map<String, Map<String, Object>> admitted = new HashMap<>();
         for (Object raw : JSON.array(admission.get("games"), "games")) {
             var row = JSON.object(raw, "game");
             String key = text(row, "game_key");
             require("WEBDIPLOMACY".equals(row.get("source")) && "TRAIN".equals(row.get("split"))
-                    && MovementFingerprints.split("WEBDIPLOMACY", key).equals("TRAIN"),
+                            && MovementFingerprints.split("WEBDIPLOMACY", key).equals("TRAIN"),
                     "Held-out source in admission");
             require(admitted.putIfAbsent(key, row) == null, "Duplicate admitted source");
         }
@@ -99,7 +99,7 @@ public final class WebDiplomacyReanalysisApp {
                 "Held-out positions cannot be reanalyzed");
         var replay = WebDiplomacyReplayApp.replay(source);
         require(replay.counts().getOrDefault("movement_roots", 0) > 0
-                && Objects.equals(replay.counts().get("movement_roots"), replay.counts().get("movements_resolved")),
+                        && Objects.equals(replay.counts().get("movement_roots"), replay.counts().get("movements_resolved")),
                 "Incomplete movement replay");
         require(replay.findings().stream().allMatch(finding -> finding.phase().equals("Finished")
                         && Set.of("FINAL_UNIT_OVERLAP", "FINAL_SNAPSHOT_EXCLUDED").contains(finding.code())),
