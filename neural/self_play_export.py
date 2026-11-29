@@ -14,7 +14,7 @@ import torch
 from .cache import Example, digest, parse_json
 from .export import checked_file, i32, synthetic, text
 from .model import Batch, sampled_actions
-from .self_play_cache import SelfPlayCache, integer, require, sha
+from .self_play_cache import integer, open_policy_cache, require, sha
 from .self_play_data import PolicyData, type_features, type_specification
 from .self_play_model import MODEL_SCHEMA, SPEC_HASH, CandidateBatch, load_typed_policy, snapshot
 from .train import atomic_json
@@ -96,7 +96,7 @@ def export(checkpoint, training_path, cache_paths, anchor_path, output, examples
     require(output.parent.is_dir(), "Output parent must already exist")
     torch.set_num_threads(1)
     torch.use_deterministic_algorithms(True)
-    data = PolicyData([SelfPlayCache(path) for path in cache_paths], sha(snapshot(anchor_path)))
+    data = PolicyData([open_policy_cache(path) for path in cache_paths], sha(snapshot(anchor_path)))
     require(data.records["TRAIN"] and data.records["VALIDATION"], "Both policy splits are required")
     model, payload, checkpoint_hash = load_typed_policy(checkpoint, data.spec)
     training_raw = snapshot(training_path)

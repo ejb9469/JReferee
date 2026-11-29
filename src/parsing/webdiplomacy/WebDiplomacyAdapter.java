@@ -86,16 +86,25 @@ public final class WebDiplomacyAdapter {
     }
 
     public static SourceGame readFixture(String source) {
+        return readProjection(source, true);
+    }
 
+    /** Reads an explicitly split-labelled projection for isolated catalog fingerprinting. */
+    public static SourceGame readCatalogProjection(String source) {
+        return readProjection(source, false);
+    }
+
+    private static SourceGame readProjection(String source, boolean fixture) {
         Map<String, Object> raw = object(JsonReader.read(Objects.requireNonNull(source, "source")));
-        require(text(raw, "schema").equals("jreferee-webdiplomacy-mechanics-fixture-v1")
-                        && text(raw, "source").equals("WEBDIPLOMACY") && text(raw, "split").equals("TRAIN"),
-                "Expected a webDiplomacy TRAIN mechanics fixture");
+        require(text(raw, "schema").equals(fixture ? "jreferee-webdiplomacy-mechanics-fixture-v1"
+                        : "jreferee-webdiplomacy-catalog-projection-v1")
+                        && text(raw, "source").equals("WEBDIPLOMACY")
+                        && (!fixture || text(raw, "split").equals("TRAIN")),
+                "Unexpected webDiplomacy projection contract");
         String key = text(raw, "game_key");
         require(key.matches("[1-9][0-9]*"), "Invalid game key");
-        String splitHash = SourceFingerprints.sha256Hex("7\nWEBDIPLOMACY\n" + key);
-        require(Long.remainderUnsigned(Long.parseUnsignedLong(splitHash.substring(0, 16), 16), 100) < 80,
-                "Fixture belongs to a held-out split");
+        require(io.training.MovementFingerprints.split("WEBDIPLOMACY", key).equals(text(raw, "split")),
+                "Projection differs from the fixed source split");
         String sourceHash = text(raw, "source_payload_sha256");
         require(sourceHash.matches("[0-9a-f]{64}"), "Invalid source receipt");
         Map<String, Object> game = object(required(raw, "game"));

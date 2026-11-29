@@ -158,6 +158,7 @@ public final class WebDiplomacyReplayApp {
             if (root.reportedCenters().size() != 34)
                 report.add("sparse_movement_roots", 1);
             Game game = Game.fromState(new GameState_Movement(root.moment(), root.board()));
+            boolean successorVerified = false;
             try {
                 List<Order> orders = WebDiplomacyAdapter.movement(root, game.board());
                 if (!legal(game.snapshot(), root, orders, report))
@@ -172,7 +173,7 @@ public final class WebDiplomacyReplayApp {
                         if (finalOverlap)
                             report.find(frame, "FINAL_SNAPSHOT_EXCLUDED", "Overlapping source board retained as diagnostic evidence");
                         else
-                            compareUnits(frame, game.snapshot(), report);
+                            successorVerified = compareUnits(frame, game.snapshot(), report);
                         break;
                     }
                     if (frame.name().equals("Diplomacy") && game.phase().isAdjustment()) {
@@ -191,6 +192,8 @@ public final class WebDiplomacyReplayApp {
                     if (!ownersMatch)
                         report.find(frame, "OWNERSHIP_MISMATCH",
                                 "Source=" + frame.owners() + "; calculated=" + game.board().owners());
+                    if (unitsMatch && ownersMatch && frame.name().equals("Diplomacy"))
+                        successorVerified = true;
                     if (!unitsMatch || !ownersMatch || frame.name().equals("Diplomacy"))
                         break;
                     if (game.snapshot() instanceof GameState_Retreats retreats) {
@@ -214,8 +217,18 @@ public final class WebDiplomacyReplayApp {
             } catch (ParseException exception) {
                 report.find(root, "SOURCE_ORDER_ERROR", exception.getMessage());
             }
-            if (report.findings().size() == before)
+            if (report.findings().size() == before) {
                 report.add("roots_without_findings", 1);
+                if (successorVerified) {
+                    report.verifiedMovementTurns.add(root.turn());
+                    Map<Nation, Long> centers = root.owners().values().stream()
+                            .collect(java.util.stream.Collectors.groupingBy(
+                                    java.util.function.Function.identity(), java.util.stream.Collectors.counting()));
+                    if (root.units().stream().anyMatch(unit -> !unit.retreating())
+                            && centers.values().stream().noneMatch(count -> count >= 18))
+                        report.policyMovementTurns.add(root.turn());
+                }
+            }
         }
         return report;
 
@@ -303,6 +316,8 @@ public final class WebDiplomacyReplayApp {
         private final String sourceHash;
         private final Map<String, Integer> counts = new TreeMap<>();
         private final List<Finding> findings = new ArrayList<>();
+        private final Set<Integer> verifiedMovementTurns = new TreeSet<>();
+        private final Set<Integer> policyMovementTurns = new TreeSet<>();
 
         private Report(String key, String sourceHash) {
             this.key = key;
@@ -315,6 +330,14 @@ public final class WebDiplomacyReplayApp {
 
         public List<Finding> findings() {
             return Collections.unmodifiableList(findings);
+        }
+
+        public Set<Integer> verifiedMovementTurns() {
+            return Collections.unmodifiableSet(verifiedMovementTurns);
+        }
+
+        public Set<Integer> policyMovementTurns() {
+            return Collections.unmodifiableSet(policyMovementTurns);
         }
 
         private void add(String name, int count) {
@@ -339,7 +362,13 @@ public final class WebDiplomacyReplayApp {
                 out.append(':').append(entry.getValue());
                 comma = true;
             }
-            out.append("},\"findings\":[");
+            out.append("},\"verified_movement_turns\":[");
+            out.append(verifiedMovementTurns.stream().map(String::valueOf)
+                    .collect(java.util.stream.Collectors.joining(",")));
+            out.append("],\"policy_movement_turns\":[");
+            out.append(policyMovementTurns.stream().map(String::valueOf)
+                    .collect(java.util.stream.Collectors.joining(",")));
+            out.append("],\"findings\":[");
             for (int i = 0; i < findings.size(); i++) {
                 if (i > 0)
                     out.append(',');

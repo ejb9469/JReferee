@@ -1,6 +1,7 @@
 package io.training;
 
 import agents.execution.AgentSettings;
+import agents.execution.GameRunner;
 import agents.generation.*;
 import agents.search.*;
 import agents.simulation.Simulator;
@@ -81,6 +82,13 @@ public final class SelfPlayDataset {
         public Phase {
             decisions = List.copyOf(decisions);
         }
+    }
+
+    public static Configuration configuration(GameRunner.Options options) {
+        Map<Nation, Seat> seats = new EnumMap<>(Nation.class);
+        options.agents().forEach((power, settings) -> seats.put(power, seat(SelfPlayRecorder.settings(settings))));
+        return new Configuration(options.lastYear(), options.seed(), options.adjudicationTrials(),
+                options.adjudicationSeed(), seats);
     }
 
     public record GameExample(

@@ -15,6 +15,9 @@ Export the selected checkpoint to a NEW directory:
 The output parent must exist. --cache accepts all of the exact caches recorded
 by the checkpoint. Cache order is immaterial; missing, additional, duplicate or
 changed caches fail. training.json is consumed locally, not uploaded anywhere.
+For v6, include the exact position-reanalysis caches recorded by training
+alongside the self-play caches. Historical source caches contain TRAIN only;
+export parity still uses the fresh self-play VALIDATION cohort.
 Only the selected completed training run is accepted, including epoch 0 when
 no trained epoch improved validation. The anchor must be the same frozen file.
 

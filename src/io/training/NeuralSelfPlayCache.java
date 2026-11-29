@@ -3,6 +3,7 @@ package io.training;
 import agents.encoding.*;
 import agents.search.PaperSearchProfile;
 import agents.search.PolicyOutput;
+import game.GameState;
 import game.GameState_Movement;
 import io.json.JsonReader;
 import misc.scoring.ScoringSystem;
@@ -158,7 +159,13 @@ public final class NeuralSelfPlayCache {
 
     }
 
-    private record PolicyReport(long examples, long nonMovement, long nonDil, long zeroUnits) { }
+    record PolicyReport(long examples, long nonMovement, long nonDil, long zeroUnits) { }
+
+    public record PolicyRoot(GameState state, List<SelfPlayDataset.Decision> decisions) {
+        public PolicyRoot {
+            decisions = List.copyOf(decisions);
+        }
+    }
 
     private record PreparedPolicy(
             Path directory, PolicyReport policy, List<Map<String, Object>> shards
@@ -188,14 +195,22 @@ public final class NeuralSelfPlayCache {
             SelfPlayDataset.GameExample game, int gameIndex, Path output, EncodingPurpose split,
             List<Map<String, Object>> reports
     ) throws IOException {
+        return writePolicy(game.phases().stream()
+                        .map(phase -> new PolicyRoot(phase.state(), phase.decisions())).toList(),
+                game.configuration(), gameIndex, output, split, reports);
+    }
 
+    static PolicyReport writePolicy(
+            List<PolicyRoot> phases, SelfPlayDataset.Configuration configuration,
+            int gameIndex, Path output, EncodingPurpose split, List<Map<String, Object>> reports
+    ) throws IOException {
         long examples = 0, nonMovement = 0, nonDil = 0, zeroUnits = 0;
         Shard writer = null;
         Throwable failure = null;
         try {
-            for (int phaseIndex = 0; phaseIndex < game.phases().size(); phaseIndex++) {
+            for (int phaseIndex = 0; phaseIndex < phases.size(); phaseIndex++) {
                 GameWorkerTasks.checkInterrupted();
-                var phase = game.phases().get(phaseIndex);
+                var phase = phases.get(phaseIndex);
                 for (var decision : phase.decisions()) {
                     GameWorkerTasks.checkInterrupted();
                     if (!(phase.state() instanceof GameState_Movement movement)) {
@@ -225,7 +240,7 @@ public final class NeuralSelfPlayCache {
                         writer = new Shard(output, name, gameIndex);
                     }
                     writer.add(gameIndex, phaseIndex, encoding, input, decision,
-                            game.configuration().seats().get(decision.power()).output());
+                            configuration.seats().get(decision.power()).output());
                     examples++;
                 }
             }
@@ -246,7 +261,7 @@ public final class NeuralSelfPlayCache {
 
     }
 
-    private static Map<String, Object> specification() {
+    static Map<String, Object> specification() {
         return object(
                 "schema", SCHEMA, "movement_specification", JsonReader.read(NeuralMovementSpec.toJson()),
                 "movement_specification_sha256", NeuralMovementSpec.sha256(),
@@ -262,7 +277,7 @@ public final class NeuralSelfPlayCache {
                 "max_shard_examples", MAX_EXAMPLES, "max_packed_options_or_action_indices", MAX_PACKED);
     }
 
-    private static Map<String, Object> configuration(SelfPlayDataset.Configuration configuration) {
+    static Map<String, Object> configuration(SelfPlayDataset.Configuration configuration) {
         Map<String, Object> seats = new TreeMap<>();
         configuration.seats().forEach((power, seat) -> seats.put(power.name(), object(
                 "method", seat.method().name(), "candidates", seat.candidates(),

@@ -27,6 +27,10 @@ both policy splits, use a NEW output directory, for example:
 --cache accepts multiple cache directories. Duplicate games and mixed split
 seeds across them are rejected. Keep the same self-play split seed across
 rounds. The optimizer/randomization --seed is a separate setting.
+The v6 workflow also accepts jreferee-position-reanalysis-cache-v1 alongside
+self-play caches. These supply fresh engine-search TRAIN targets, retain the
+original historical source-game split, and never supply validation or value
+labels. See src/_app/v6-experiment.txt for preparation and the frozen protocol.
 CPU is the default. --device cuda requires an available compatible runtime;
 unsupported deterministic kernels fail rather than silently falling back.
 
