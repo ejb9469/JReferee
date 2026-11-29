@@ -14,7 +14,7 @@ import torch
 from .cache import Example, digest, parse_json
 from .export import checked_file, i32, synthetic, text
 from .model import Batch, sampled_actions
-from .self_play_cache import SelfPlayCache, integer, require, sha
+from .self_play_cache import integer, open_policy_cache, require, sha
 from .self_play_data import PolicyData, type_features, type_specification
 from .self_play_model import MODEL_SCHEMA, SPEC_HASH, CandidateBatch, load_typed_policy, snapshot
 from .train import atomic_json
@@ -59,79 +59,18 @@ def synthetic_cases(spec):
     return cases
 
 
-def verify_training(training, payload, checkpoint_hash, data):
-    require(training["schema"] == "jreferee-self-play-policy-training-v1"
-            and training["complete"] is True
-            and training["checkpoint_sha256"] == checkpoint_hash
-            and training["best_epoch"] == payload["epoch"]
-            and training["model_schema"] == MODEL_SCHEMA, "Training receipt and checkpoint differ")
-    for name in ("anchor_updated", "value_trained", "test_evaluated", "promotion_performed", "optimizer_resumed"):
-        require(training[name] is False, f"Unexpected training receipt flag: {name}")
-    for record in (training, payload):
-        require(record["specification_sha256"] == SPEC_HASH
-                and record["type_encoding"] == type_specification()
-                and record["anchor_sha256"] == data.anchor_sha256
-                and record["datasets"] == data.receipts(), "Checkpoint, training receipt and caches differ")
-    require(training["self_play_split_seed"] == payload["split_seed"] == str(data.split_seed)
-            and training["initial_policy"] == payload["initial_policy"]
-            and training["policy_roots"] == {split: len(rows) for split, rows in data.records.items()},
-            "Training cohort or warm-start identity differs")
-    selected = training["selected_validation"]
-    score = payload["validation_cross_entropy"]
-    require(training["best_validation_cross_entropy"] == score
-            and selected["split"] == "VALIDATION"
-            and selected["roots"] == len(data.records["VALIDATION"])
-            and type(selected["cross_entropy"]) in (int, float)
-            and math.isfinite(selected["cross_entropy"])
-            and math.isclose(selected["cross_entropy"], score, rel_tol=1e-6, abs_tol=1e-7),
-            "Selected validation receipt differs")
-
-
-@torch.no_grad()
-def export(checkpoint, training_path, cache_paths, anchor_path, output, examples=32):
-    integer(examples, 1, 256, "validation parity roots")
-    output = Path(output)
-    if output.exists() or output.is_symlink():
-        raise FileExistsError(output)
-    require(output.parent.is_dir(), "Output parent must already exist")
-    torch.set_num_threads(1)
-    torch.use_deterministic_algorithms(True)
-    data = PolicyData([SelfPlayCache(path) for path in cache_paths], sha(snapshot(anchor_path)))
-    require(data.records["TRAIN"] and data.records["VALIDATION"], "Both policy splits are required")
-    model, payload, checkpoint_hash = load_typed_policy(checkpoint, data.spec)
-    training_raw = snapshot(training_path)
-    training = parse_json(training_raw)
-    verify_training(training, payload, checkpoint_hash, data)
-    receipts = data.receipts()
-    integer(len(receipts), 1, 1024, "dataset receipts")
+def write_model(path, model, payload, checkpoint_hash, training_hash, receipts):
     receipt_bytes = b"".join(bytes.fromhex(row[key]) for row in receipts
                              for key in ("dataset_fingerprint", "cache_manifest_sha256"))
     cohort_hash = sha(COHORT_PREFIX + receipt_bytes)
-    training_hash = sha(training_raw)
-
-    cases = synthetic_cases(data.spec)
-    synthetic_count = len(cases)
-    rows = data.records["VALIDATION"]
-    indices = np.linspace(0, len(rows) - 1, min(examples, len(rows)), dtype=np.int64)
-    selected_roots = []
-    for index in indices:
-        row = rows[index]
-        cache = data.caches[row.cache]
-        cases.append(validation_case(cache.get_policy("VALIDATION", row.index)))
-        selected_roots.append({"dataset_fingerprint": cache.fingerprint, "policy_index": row.index})
-    for case in cases:
-        type_features(case)
-        require(len(case.example.options) <= 100000, "Parity root exceeds 100000 legal options")
-
-    output.mkdir()
     stream = io.BytesIO()
     stream.write(b"JREFTGR1")
     for value in (EXPORT_SCHEMA, MODEL_SCHEMA, payload["specification"],
                   json.dumps(type_specification(), separators=(",", ":"), sort_keys=True)):
         text(stream, value)
-    for value in (SPEC_HASH, checkpoint_hash, cohort_hash, training_hash, data.anchor_sha256):
+    for value in (SPEC_HASH, checkpoint_hash, cohort_hash, training_hash, payload["anchor_sha256"]):
         stream.write(bytes.fromhex(value))
-    stream.write(struct.pack(">q", data.split_seed))
+    stream.write(struct.pack(">q", int(payload["split_seed"])))
     i32(stream, len(receipts))
     stream.write(receipt_bytes)
     i32(stream, payload["epoch"])
@@ -144,13 +83,17 @@ def export(checkpoint, training_path, cache_paths, anchor_path, output, examples
         i32(stream, parameter.ndim)
         for dimension in parameter.shape:
             i32(stream, dimension)
-        stream.write(parameter.detach().numpy().astype(">f4").tobytes())
-    checked_file(output / "model.bin", stream.getvalue())
+        stream.write(parameter.detach().cpu().numpy().astype(">f4").tobytes())
+    checked_file(path, stream.getvalue())
+    return cohort_hash
 
+
+@torch.no_grad()
+def write_parity(path, model, model_hash, cases):
     stream = io.BytesIO()
     stream.write(b"JREFTCK1")
     stream.write(bytes.fromhex(SPEC_HASH))
-    stream.write(bytes.fromhex(digest(output / "model.bin")))
+    stream.write(bytes.fromhex(model_hash))
     i32(stream, len(cases))
     generator = torch.Generator().manual_seed(1729)
     conditionals = paths = 0
@@ -188,7 +131,78 @@ def export(checkpoint, training_path, cache_paths, anchor_path, output, examples
             stream.write(struct.pack(">d", math.fsum(joint)))
             paths += 1
         require(stream.tell() <= 64 * 1024 * 1024 - 32, "Parity file exceeds 64 MiB; reduce --examples")
-    checked_file(output / "parity.bin", stream.getvalue())
+    checked_file(path, stream.getvalue())
+    return paths, conditionals
+
+
+def verify_training(training, payload, checkpoint_hash, data):
+    require(training["schema"] == "jreferee-self-play-policy-training-v1"
+            and training["complete"] is True
+            and training["checkpoint_sha256"] == checkpoint_hash
+            and training["best_epoch"] == payload["epoch"]
+            and training["model_schema"] == MODEL_SCHEMA, "Training receipt and checkpoint differ")
+    for name in ("anchor_updated", "value_trained", "test_evaluated", "promotion_performed", "optimizer_resumed"):
+        require(training[name] is False, f"Unexpected training receipt flag: {name}")
+    for record in (training, payload):
+        require(record["specification_sha256"] == SPEC_HASH
+                and record["type_encoding"] == type_specification()
+                and record["anchor_sha256"] == data.anchor_sha256
+                and record["datasets"] == data.receipts(), "Checkpoint, training receipt and caches differ")
+    require(training["self_play_split_seed"] == payload["split_seed"] == str(data.split_seed)
+            and training["initial_policy"] == payload["initial_policy"]
+            and training["policy_roots"] == {split: len(rows) for split, rows in data.records.items()},
+            "Training cohort or warm-start identity differs")
+    selected = training["selected_validation"]
+    score = payload["validation_cross_entropy"]
+    require(training["best_validation_cross_entropy"] == score
+            and selected["split"] == "VALIDATION"
+            and selected["roots"] == len(data.records["VALIDATION"])
+            and type(selected["cross_entropy"]) in (int, float)
+            and math.isfinite(selected["cross_entropy"])
+            and math.isclose(selected["cross_entropy"], score, rel_tol=1e-6, abs_tol=1e-7),
+            "Selected validation receipt differs")
+
+
+@torch.no_grad()
+def export(checkpoint, training_path, cache_paths, anchor_path, output, examples=32):
+    integer(examples, 1, 256, "validation parity roots")
+    output = Path(output)
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
+    require(output.parent.is_dir(), "Output parent must already exist")
+    torch.set_num_threads(1)
+    torch.use_deterministic_algorithms(True)
+    data = PolicyData([open_policy_cache(path) for path in cache_paths], sha(snapshot(anchor_path)))
+    require(data.records["TRAIN"] and data.records["VALIDATION"], "Both policy splits are required")
+    model, payload, checkpoint_hash = load_typed_policy(checkpoint, data.spec)
+    training_raw = snapshot(training_path)
+    training = parse_json(training_raw)
+    verify_training(training, payload, checkpoint_hash, data)
+    receipts = data.receipts()
+    integer(len(receipts), 1, 1024, "dataset receipts")
+    receipt_bytes = b"".join(bytes.fromhex(row[key]) for row in receipts
+                             for key in ("dataset_fingerprint", "cache_manifest_sha256"))
+    cohort_hash = sha(COHORT_PREFIX + receipt_bytes)
+    training_hash = sha(training_raw)
+
+    cases = synthetic_cases(data.spec)
+    synthetic_count = len(cases)
+    rows = data.records["VALIDATION"]
+    indices = np.linspace(0, len(rows) - 1, min(examples, len(rows)), dtype=np.int64)
+    selected_roots = []
+    for index in indices:
+        row = rows[index]
+        cache = data.caches[row.cache]
+        cases.append(validation_case(cache.get_policy("VALIDATION", row.index)))
+        selected_roots.append({"dataset_fingerprint": cache.fingerprint, "policy_index": row.index})
+    for case in cases:
+        type_features(case)
+        require(len(case.example.options) <= 100000, "Parity root exceeds 100000 legal options")
+
+    output.mkdir()
+    require(write_model(output / "model.bin", model, payload, checkpoint_hash, training_hash, receipts)
+            == cohort_hash, "Export cohort differs")
+    paths, conditionals = write_parity(output / "parity.bin", model, digest(output / "model.bin"), cases)
     report = {
         "schema": EXPORT_SCHEMA, "complete": True, "model_schema": MODEL_SCHEMA,
         "specification_sha256": SPEC_HASH, "type_encoding": type_specification(),

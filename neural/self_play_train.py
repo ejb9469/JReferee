@@ -14,7 +14,7 @@ import torch
 from torch.utils import deterministic
 
 from .progress import Progress
-from .self_play_cache import POWERS, SPLITS, SelfPlayCache, integer, require, sha
+from .self_play_cache import POWERS, SPLITS, integer, open_policy_cache, require, sha
 from .self_play_data import PolicyData, candidate_chunks, type_specification
 from .self_play_model import (
     MODEL_SCHEMA, SPEC_HASH, CandidateBatch, joint_log_probabilities, load_start,
@@ -343,7 +343,7 @@ def main(argv=None):
     caches = []
     for path in args.cache:
         progress.message("CACHE", f"Verifying {path}")
-        caches.append(SelfPlayCache(path))
+        caches.append(open_policy_cache(path))
     data = PolicyData(caches, anchor_hash)
     progress.summary("INFO", f"Frozen anchor SHA-256={anchor_hash}")
     progress.summary("INFO", f"Policy roots: TRAIN={len(data.records['TRAIN'])} "

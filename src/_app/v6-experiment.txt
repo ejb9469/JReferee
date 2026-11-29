@@ -1,0 +1,169 @@
+HISTORICAL v6: mixed-source position reanalysis and fresh self-play
+=================================================================
+
+The root-level v6 launcher and runner have been retired. The instructions below
+describe the completed experiment and its archived runtime. They are not
+commands for starting new training. Keep existing v6 data directories intact.
+
+New self-training uses python -m training; see training/README.md. It updates
+both policy and value networks, persists optimizers, feeds each learner back
+into subsequent self-play, and retains the incumbent separately.
+
+The maintained source tools are:
+  python -m training.catalog --help
+  python -m training.catalog_audit --help
+
+Their original admission, duplicate, and held-out safeguards are unchanged.
+Old caches retain their original semantics and cannot become movement-bootstrap
+value targets. The new learning loop currently uses fresh standard-start games.
+
+Original v6 protocol and archived execution
+------------------------------------------
+
+Run from the repository root. Existing prerequisites are JDK 25 or newer,
+out/production/JReferee, the two SQLite catalogs, the reviewed movement-v4
+games.jsonl, and the CUDA Python environment under .venv-cuda.
+
+Start with preparation if the reference coverage has not been measured:
+
+  .\run-v6.ps1 -PrepareOnly
+
+Preparation does not load the production model or use the GPU. It opens the
+catalogs read-only,
+verifies the frozen index and payload receipts, and creates a new v6-inputs
+directory. All press types are eligible. The legacy full audit's
+no_press_policy and demonstration-provenance blockers are not v6 gates.
+
+The isolated CatalogFingerprintApp reads correctly labelled TRAIN,
+VALIDATION and TEST projections. Held-out outputs contain only identities,
+receipts, fingerprint status and movement hashes/counts. They never contain
+boards, actions, outcomes, or replay diagnoses. Temporary projections are
+removed when preparation finishes. TrainingSourcePilotApp remains deprecated
+and TRAIN-only; the new path never relabels held-out games as TRAIN.
+
+Admission requires complete reference fingerprints, unchanged receipts, and
+raw/full-trajectory/four-frame-prefix duplicate clearance. TRAIN candidates
+must still have at least four movement frames.
+
+Valid references with fewer than four frames remain in the index. Each
+candidate is compared with the reference's entire available opening prefix;
+a match produces SHORT_REFERENCE_PREFIX_COLLISION and excludes the candidate.
+A one-frame reference matches the standard opening and excludes every
+candidate. Prefixes from one through four frames are retained as hashes only.
+
+Missing or invalid reference fingerprints block the entire cohort. Inspect
+summary.unfingerprinted_references in admission.json for coverage failures
+and summary.short_references for valid shorter histories. Neither fitting
+nor source-position export proceeds with incomplete reference coverage.
+
+Mechanics gate
+--------------
+
+Strict replay-clear TRAIN games are eligible. Games whose findings consist
+only of FINAL_UNIT_OVERLAP and FINAL_SNAPSHOT_EXCLUDED at Finished can supply
+earlier independently verified roots. Each retained root must have resolved
+orders and a successfully compared successor. Its final excluded transition
+cannot contribute a root. Other mechanics findings keep the game out.
+
+Every eligible game contributes up to four evenly spaced verified movement
+positions, through 1930. This deterministic rule limits domination by long
+games and is fixed before fitting. It never samples by press label or by
+training/evaluation results. The cache retains source identity, raw receipt,
+original TRAIN membership, literal press type and selected source turns.
+Empty boards and already-terminal solo boards cannot supply policy targets;
+the position sampler excludes them while retaining other verified roots.
+
+Targets and split
+-----------------
+
+WebDiplomacyReanalysisApp repeats the source mechanics/receipt checks and runs
+the frozen v5 hybrid DiL agent independently for every living power at each
+selected position. Archived orders are used only to verify mechanics.
+Training targets are the new complete-action search distributions. Historical
+orders, participant claims and terminal outcomes are not training labels.
+Human/submitted-order provenance remains unknown.
+
+The new reanalysis cache has its own schema. It shares the existing numeric
+policy encoder and validators, contains TRAIN policy examples only, and has
+no value targets. Source games cannot be re-split or duplicated across caches.
+Self-play caches retain their existing logical-game 90/10 split with seed 7.
+Only fresh self-play VALIDATION games select the checkpoint.
+
+Frozen experiment
+-----------------
+
+The runner copies and hashes the Python runtime, Java classpath JARs, v5 Python
+checkpoint and Java export, anchor, value model, admission and source fixtures.
+It finds the v5 Java export by checkpoint/anchor receipts, or accepts an
+explicit -ReferenceExport. Before collection it requires CUDA and verifies
+the frozen v5 Java parity fixture.
+
+Default existing paths:
+  Python:         .venv-cuda/Scripts/python.exe
+  JavaHome:       C:\Program Files\Java\jdk-25
+  InitialPolicy:  data/movement-self-play-v5/policy.pt
+  Anchor:         data/movement-linear-v1/policy.bin
+  Value:          data/value-java-v1/model.bin
+
+The launcher takes bin/java.exe and bin/javac.exe from the same JavaHome
+directory and passes the runtime path to preparation and the frozen run.
+Use -JavaHome for another JDK 25 or newer installation.
+
+Pass -InitialPolicy, -ReferenceExport, -Anchor or -Value if the established v5
+experiment used different artifacts. -Value baseline is supported only when
+that is the intended unchanged evaluation baseline. Do not replace the CUDA
+environment's PyTorch installation with neural/requirements.txt.
+
+To continue from an existing ready admission:
+
+  .\run-v6.ps1 -Admission data/v6-inputs-REPLACE/admission.json
+
+The launcher asks for the first unused seed in the existing seed ledger.
+Reserve N + 176 consecutive seeds, where N is the admitted source-game count:
+64 self-play seeds, N reanalysis streams, and 56 paired seeds at each budget.
+Previous historical seed usage cannot be inferred from this checkout. No
+seed is automatically recycled, retried with another value, or re-split.
+
+Protocol:
+  - All admitted source games, up to four positions each.
+  - 64 new standard-start v5 self-play games.
+  - Collection search: four candidates, eight iterations; one rollout.
+  - Three CUDA policy epochs, initialized from v5; fresh optimizer.
+  - Existing full-action expected log-loss; uniform weighting over roots.
+  - Existing strict validation-CE selection including epoch zero.
+  - Frozen human anchor and supervised value weights.
+  - Java export and numerical parity before playing comparisons.
+  - Two paired budgets: 4 candidates/8 iterations and 8 candidates/16 iterations.
+  - Eight complete seven-power rotations per budget; 224 evaluation games.
+  - Cutoff 1930; focal SoS including explicit cutoff scores.
+  - No evaluation archives enter any training cache.
+  - No automatic promotion or result-conditioned extension.
+
+Java workers default to four, with up to 1 GiB heap each. Use -Workers to
+change bounded parallelism. Fingerprint batches use at most four workers.
+CUDA accelerates policy fitting; the Java engine/search runs on CPUs.
+
+The PowerShell launcher invokes PolicyMatchWorkerApp directly so Ctrl+C can
+run its existing JVM shutdown/descendant cleanup. The Python process wrapper
+is restricted to leaf collection/readback processes.
+The initial v6_run.py invocation only freezes inputs. The launcher then starts
+the frozen runtime/v6_run.py with --execute and later --summarize as separate
+native commands, checking each exit status before advancing.
+
+Artifacts and failure behavior
+------------------------------
+
+protocol.json is frozen before collection. Collection logs are under logs/.
+collection.json binds the mixed numeric-cache cohort. model/ and java/ hold
+the selected policy and export. execution.json records readiness for native
+paired matches. summary.json appears only after both paired matches have
+been replay-verified against the frozen protocol.
+
+The summary uses whole-rotation standard errors and a 95% t interval with
+seven degrees of freedom. Positive mean alone is inconclusive. A lower bound
+above zero at both fixed budgets is reported as positive evidence for this
+specified experiment. No model becomes the default automatically.
+
+Existing paths are never overwritten. A failed run preserves partial
+artifacts and logs. Do not combine failed/repeated runs as independent data.
+There is no automatic resume or cleanup of partial runs.

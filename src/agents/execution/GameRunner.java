@@ -249,9 +249,9 @@ public final class GameRunner {
                         simulation,
                         nation,
                         options,
-                        seed(options.seed(), root.moment(), nation, 0),
-                        seed(options.seed(), root.moment(), nation, 1),
-                        seed(options.seed(), root.moment(), nation, 2),
+                        decisionSeed(options.seed(), root.moment(), nation, 0),
+                        decisionSeed(options.seed(), root.moment(), nation, 1),
+                        decisionSeed(options.seed(), root.moment(), nation, 2),
                         performance
                 );
 
@@ -305,7 +305,7 @@ public final class GameRunner {
 
     // Ending and random streams \\
 
-    private static Nation solo(GameState state) {
+    public static Nation solo(GameState state) {
 
         Map<Nation, Integer> counts = new EnumMap<>(Nation.class);
 
@@ -320,13 +320,15 @@ public final class GameRunner {
 
     }
 
-    private static long seed(
+    public static long decisionSeed(
             long seed,
             GameMoment moment,
             Nation nation,
             int stream
     ) {
 
+        if (stream < 0 || stream > 2)
+            throw new IllegalArgumentException("Unknown decision stream");
         long phase = (long) moment.year() * GamePhase.values().length
                 + moment.gamePhase().ordinal();
 

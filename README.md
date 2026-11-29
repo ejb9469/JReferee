@@ -4,6 +4,19 @@
 
 The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* Java (natively: OpenJDK25).
 
+## Policy/value self-training
+
+The maintained [`training`](training/README.md) package provides frozen protocols,
+resumable self-play rounds, joint policy/value fitting, persistent optimizers,
+and separate paired evaluation. Run `python -m training --help` from this directory.
+The human anchor and incumbent remain unchanged; subsequent campaigns can carry
+the learner forward with `python -m training continue`.
+
+The root-level v6 Python/PowerShell launchers have been retired. Catalog tools
+remain available as `python -m training.catalog` and
+`python -m training.catalog_audit`. Completed v6 runs and their frozen runtimes
+are historical artifacts and are not migrated or rewritten.
+
 
 ---
 

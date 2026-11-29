@@ -174,6 +174,46 @@ def board_rows(flat):
     return tuple(tuple(flat[start:start + 4]) for start in range(0, 300, 4))
 
 
+def policy_specification(spec):
+    return {
+        "schema": SCHEMA, "movement_specification": spec,
+        "movement_specification_sha256": MOVEMENT_HASH, "type_fields": list(TYPE_FIELDS),
+        "profile_ids": ["NONE", "OPENING", "STANDARD"],
+        "output_ids": ["NONE", "FINAL", "AVERAGE"], "target": "COMPLETE_ACTION_DISTRIBUTION",
+        "loss": "NEGATIVE_EXPECTED_SUM_OF_CONDITIONAL_LOG_PROBABILITIES_WITH_FULL_LEGAL_MASKS",
+        "type_transform": "RAW_FLOAT64", "temperature_schedule": "ADAPTIVE",
+        "max_shard_examples": 256, "max_packed_options_or_action_indices": 1_000_000,
+    }
+
+
+def check_configuration(config):
+    fields(config, "last_year game_seed adjudication_trials adjudication_seed seats", "configuration")
+    integer(config["last_year"], 1901, (1 << 31) - 1, "last year")
+    long_text(config["game_seed"]); long_text(config["adjudication_seed"])
+    integer(config["adjudication_trials"], 1, (1 << 31) - 1, "adjudication trials")
+    fields(config["seats"], " ".join(POWERS[1:]), "seats")
+    for seat in config["seats"].values():
+        fields(seat, "method candidates iterations rollouts rollout_limit output root continuation "
+               "movement_models value_model", "seat")
+        require(seat["method"] in ("PRIOR", "BEST_RESPONSE", "DIL_PIKL")
+                and seat["output"] in ("FINAL", "AVERAGE")
+                and seat["root"] in ("UNIFORM", "PLAUSIBLE", "COHERENT_GRU_HYBRID")
+                and seat["continuation"] in ("UNIFORM", "PLAUSIBLE"), "Unsupported seat")
+        for name in ("candidates", "iterations", "rollouts", "rollout_limit"):
+            integer(seat[name], 1, (1 << 31) - 1, name)
+        models = seat["movement_models"]
+        require(type(models) is dict and set(models) in (
+            set(), {"anchor"}, {"anchor", "gru", "checkpoint", "dataset"}), "Invalid movement models")
+        for value in models.values():
+            checked_hash(value)
+        require(seat["root"] != "COHERENT_GRU_HYBRID" or len(models) == 4, "Missing hybrid models")
+        if seat["value_model"] is not None:
+            fields(seat["value_model"], "model checkpoint dataset", "value model")
+            require(seat["method"] != "PRIOR", "PRIOR has a value model")
+            for value in seat["value_model"].values():
+                checked_hash(value)
+
+
 class SelfPlayCache:
     """Own checked bytes. Returned examples contain immutable tuples, not file views."""
 
@@ -206,15 +246,7 @@ class SelfPlayCache:
         value_spec = parse(spec_raw)
         self._spec = value_spec["board_specification"]
         policy_spec = parse(self._read("policy-specification.json", m["policy_specification"], 1024 * 1024))
-        expected_spec = {
-            "schema": SCHEMA, "movement_specification": self._spec,
-            "movement_specification_sha256": MOVEMENT_HASH, "type_fields": list(TYPE_FIELDS),
-            "profile_ids": ["NONE", "OPENING", "STANDARD"],
-            "output_ids": ["NONE", "FINAL", "AVERAGE"], "target": "COMPLETE_ACTION_DISTRIBUTION",
-            "loss": "NEGATIVE_EXPECTED_SUM_OF_CONDITIONAL_LOG_PROBABILITIES_WITH_FULL_LEGAL_MASKS",
-            "type_transform": "RAW_FLOAT64", "temperature_schedule": "ADAPTIVE",
-            "max_shard_examples": 256, "max_packed_options_or_action_indices": 1_000_000,
-        }
+        expected_spec = policy_specification(self._spec)
         require(json.dumps(policy_spec, sort_keys=True) == json.dumps(expected_spec, sort_keys=True),
                 "Unknown policy specification")
         self.specification = freeze(policy_spec)
@@ -314,32 +346,7 @@ class SelfPlayCache:
             require(g["termination"] in ("SOLO", "ARTIFICIAL_CUTOFF") and g["value_status"] == expected
                     and (g["termination"] != "ARTIFICIAL_CUTOFF" or g["value_positions"] == 0),
                     "Invalid value admission")
-            config = fields(g["configuration"], "last_year game_seed adjudication_trials adjudication_seed seats",
-                            "configuration")
-            integer(config["last_year"], 1901, (1 << 31) - 1, "last year")
-            long_text(config["game_seed"]); long_text(config["adjudication_seed"])
-            integer(config["adjudication_trials"], 1, (1 << 31) - 1, "adjudication trials")
-            fields(config["seats"], " ".join(POWERS[1:]), "seats")
-            for seat in config["seats"].values():
-                fields(seat, "method candidates iterations rollouts rollout_limit output root continuation "
-                       "movement_models value_model", "seat")
-                require(seat["method"] in ("PRIOR", "BEST_RESPONSE", "DIL_PIKL")
-                        and seat["output"] in ("FINAL", "AVERAGE")
-                        and seat["root"] in ("UNIFORM", "PLAUSIBLE", "COHERENT_GRU_HYBRID")
-                        and seat["continuation"] in ("UNIFORM", "PLAUSIBLE"), "Unsupported seat")
-                for name in ("candidates", "iterations", "rollouts", "rollout_limit"):
-                    integer(seat[name], 1, (1 << 31) - 1, name)
-                models = seat["movement_models"]
-                require(type(models) is dict and set(models) in (
-                    set(), {"anchor"}, {"anchor", "gru", "checkpoint", "dataset"}), "Invalid movement models")
-                for value in models.values():
-                    checked_hash(value)
-                require(seat["root"] != "COHERENT_GRU_HYBRID" or len(models) == 4, "Missing hybrid models")
-                if seat["value_model"] is not None:
-                    fields(seat["value_model"], "model checkpoint dataset", "value model")
-                    require(seat["method"] != "PRIOR", "PRIOR has a value model")
-                    for value in seat["value_model"].values():
-                        checked_hash(value)
+            check_configuration(g["configuration"])
 
     def _arrays(self, directory, receipts, layout, metadata_name):
         fields(receipts, " ".join(layout) + " " + metadata_name, "numeric files")
@@ -606,6 +613,20 @@ def validate_disjoint(caches):
             require(game["game_id"] not in ids and game["logical_key"] not in keys
                     and game["archive_sha256"] not in hashes, "Duplicate game across caches")
             ids.add(game["game_id"]); keys.add(game["logical_key"]); hashes.add(game["archive_sha256"])
+
+
+def open_policy_cache(root):
+    path = Path(root) / "manifest.json"
+    require(path.is_file() and not path.is_symlink(), "Invalid policy cache manifest")
+    with path.open("rb") as stream:
+        raw = stream.read(1024 * 1024 + 1)
+    require(len(raw) <= 1024 * 1024, "Policy cache manifest exceeds its size bound")
+    manifest = parse(raw)
+    require(type(manifest) is dict, "Invalid policy cache manifest")
+    if manifest.get("schema") == "jreferee-position-reanalysis-cache-v1":
+        from .reanalysis_cache import ReanalysisCache
+        return ReanalysisCache(root)
+    return SelfPlayCache(root)
 
 
 def main():

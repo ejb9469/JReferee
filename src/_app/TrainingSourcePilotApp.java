@@ -4,6 +4,7 @@ import game.*;
 import io.catalog.SourceFingerprints;
 import io.json.JsonAccess;
 import io.json.JsonReader;
+import io.training.MovementFingerprints;
 import parsing.ParseException;
 import parsing.diplobn.DiploBNParser;
 import parsing.webdiplomacy.WebDiplomacyAdapter;
@@ -126,35 +127,8 @@ public final class TrainingSourcePilotApp {
      * excluded. Shared four-frame prefixes are conservative collision gates.
      */
     public static Fingerprint fingerprint(List<GameState_Movement> states) {
-
-        require(!states.isEmpty(), "No movement snapshots");
-        require(boardKey(states.getFirst().board()).equals(boardKey(StandardGameFactory.create1901().board())),
-                "Fingerprint history does not start from standard Classic");
-        List<String> hashes = new ArrayList<>();
-        for (int turn = 0; turn < states.size(); turn++) {
-            GameState_Movement state = states.get(turn);
-            GamePhase phase = turn % 2 == 0 ? GamePhase.SPRING_MOVEMENT : GamePhase.FALL_MOVEMENT;
-            require(state.moment().equals(new GameMoment(1901 + turn / 2, phase)),
-                    "Fingerprint history has a missing or repeated movement snapshot");
-            hashes.add(hash("jreferee-movement-board-v1\n" + state.moment().year()
-                    + "\n" + phase.name() + "\n" + boardKey(state.board())));
-        }
-        String trajectory = hash("jreferee-movement-trajectory-v1\n" + String.join("\n", hashes));
-        String prefix = hashes.size() < 4 ? null
-                : hash("jreferee-movement-prefix-4-v1\n" + String.join("\n", hashes.subList(0, 4)));
-        return new Fingerprint(hashes.size(), trajectory, prefix);
-
-    }
-
-    private static String boardKey(BoardState board) {
-
-        List<String> units = board.locations().entrySet().stream().map(entry ->
-                "U\t" + entry.getKey().owner().name() + "\t" + entry.getKey().unitType().name()
-                        + "\t" + entry.getValue().name()).sorted().toList();
-        List<String> centers = board.owners().entrySet().stream().map(entry ->
-                "C\t" + entry.getKey().name() + "\t" + entry.getValue().name()).sorted().toList();
-        return String.join("\n", units) + "\n" + String.join("\n", centers);
-
+        var result = MovementFingerprints.fingerprint(states);
+        return new Fingerprint(result.frames(), result.trajectory(), result.prefix());
     }
 
     private static String text(Map<String, Object> value, String key) {
