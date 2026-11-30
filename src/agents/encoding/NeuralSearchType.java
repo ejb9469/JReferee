@@ -22,7 +22,7 @@ public record NeuralSearchType(
 
         populationLambdas = List.copyOf(populationLambdas);
         populationProbabilities = List.copyOf(populationProbabilities);
-        if (profileId < 1 || profileId > 2 || outputId < 1 || outputId > 2
+        if (profileId < 1 || profileId > 4 || outputId < 1 || outputId > 2
                 || populationLambdas.size() != 4 || populationProbabilities.size() != 4)
             throw new IllegalArgumentException("Invalid search-type IDs or dimensions");
         positive(playingLambda);

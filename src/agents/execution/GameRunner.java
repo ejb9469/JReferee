@@ -305,7 +305,7 @@ public final class GameRunner {
 
     // Ending and random streams \\
 
-    private static Nation solo(GameState state) {
+    public static Nation solo(GameState state) {
 
         Map<Nation, Integer> counts = new EnumMap<>(Nation.class);
 

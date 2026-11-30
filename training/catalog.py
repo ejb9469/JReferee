@@ -1,4 +1,4 @@
-"""Freeze replay-cleared webDiplomacy TRAIN positions for the v6 experiment."""
+"""Freeze replay-cleared webDiplomacy TRAIN positions with held-out collision protection."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 
-import webdiplomacy_catalog_audit as audit
+from . import catalog_audit as audit
 from neural.reanalysis_cache import ADMISSION_SCHEMA, FROZEN_INDEX, check_admission
 from neural.self_play_cache import parse
 

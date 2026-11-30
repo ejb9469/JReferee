@@ -44,11 +44,19 @@ public final class SelfPlayDataset {
             AgentSettings.Method method, int candidates, int iterations, int rollouts,
             int rolloutLimit, PolicyOutput output, AgentSettings.Generator root,
             AgentSettings.Generator continuation, Map<String, String> movementModels,
-            Optional<ValueModel> valueModel
+            Optional<ValueModel> valueModel, boolean bootstrap
     ) {
         public Seat {
             movementModels = Map.copyOf(movementModels);
             Objects.requireNonNull(valueModel, "valueModel");
+        }
+
+        public Seat(AgentSettings.Method method, int candidates, int iterations, int rollouts,
+                    int rolloutLimit, PolicyOutput output, AgentSettings.Generator root,
+                    AgentSettings.Generator continuation, Map<String, String> movementModels,
+                    Optional<ValueModel> valueModel) {
+            this(method, candidates, iterations, rollouts, rolloutLimit, output,
+                    root, continuation, movementModels, valueModel, false);
         }
     }
 
@@ -274,12 +282,17 @@ public final class SelfPlayDataset {
                     hashText(raw.get("checkpoint_sha256")), hashText(raw.get("dataset_fingerprint"))));
         }
         require(method != AgentSettings.Method.PRIOR || value.isEmpty(), "PRIOR has an unused value model");
-        String evaluator = method == AgentSettings.Method.PRIOR ? "UNUSED"
+        boolean bootstrap = agents.evaluation.BootstrapEvaluator.NAME.equals(text(row, "evaluator"));
+        require(!bootstrap || value.isPresent() && method == AgentSettings.Method.DIL_PIKL
+                && continuation == AgentSettings.Generator.UNIFORM && positive(row, "rollout_count") == 1,
+                "Invalid bootstrap evaluator settings");
+        String evaluator = bootstrap ? agents.evaluation.BootstrapEvaluator.NAME
+                : method == AgentSettings.Method.PRIOR ? "UNUSED"
                 : value.isEmpty() ? "YEAR_END_STOP_NOW_SOS" : "NEURAL_YEAR_END_WITH_EXACT_SOLO_CUTOFF";
         require(evaluator.equals(text(row, "evaluator")), "Evaluator metadata differs");
         return new Seat(method, candidates, positive(row, "iterations"), positive(row, "rollout_count"),
                 positive(row, "rollout_limit"), PolicyOutput.valueOf(text(row, "configured_output")),
-                root, continuation, models, value);
+                root, continuation, models, value, bootstrap);
 
     }
 
@@ -325,9 +338,11 @@ public final class SelfPlayDataset {
         Nation power = Nation.valueOf(text(row, "power"));
         require(root.aliveNations().contains(power), "Eliminated seat has a decision");
         Seat seat = configuration.seats().get(power);
+        boolean priorPhase = seat.method() == AgentSettings.Method.PRIOR
+                || seat.bootstrap() && !(root instanceof GameState_Movement);
         require(seat.method().name().equals(text(row, "method")), "Seat method differs");
         Optional<PaperSearchProfile> type = Optional.empty();
-        if (seat.method() == AgentSettings.Method.DIL_PIKL) {
+        if (seat.method() == AgentSettings.Method.DIL_PIKL && !priorPhase) {
             PaperSearchProfile profile = PaperSearchProfile.forState(root);
             equivalent(row.get("type"), object("profile", profile.name(),
                             "playing_lambda", profile.agentLambda(), "population_lambdas", profile.population().values(),
@@ -344,7 +359,7 @@ public final class SelfPlayDataset {
                 && rolloutSeed == seed(configuration.seed(), root.moment(), power, 1)
                 && selectionSeed == seed(configuration.seed(), root.moment(), power, 2), "Decision seeds differ");
         Map<String, Object> rawPools = map(row.get("pools"));
-        Set<Nation> expected = seat.method() == AgentSettings.Method.PRIOR ? Set.of(power) : root.aliveNations();
+        Set<Nation> expected = priorPhase ? Set.of(power) : root.aliveNations();
         require(rawPools.keySet().equals(nationNames(expected)), "Root pool coverage differs");
         Map<Nation, List<ActionCandidate>> pools = new EnumMap<>(Nation.class);
         CatalogActionValidator validator = new CatalogActionValidator();
@@ -380,7 +395,7 @@ public final class SelfPlayDataset {
         require(policy.sample(new Random(selectionSeed)) == policy.candidates().get(selected),
                 "Selection does not match its seed and policy");
         Optional<SearchResult> search = Optional.empty();
-        if (seat.method() == AgentSettings.Method.PRIOR) {
+        if (priorPhase) {
             require(row.get("search") == null, "PRIOR has search values");
             equivalent(probabilities, ActionDistribution.fromPriors(policy.candidates()).probabilities(),
                     "PRIOR probabilities differ");

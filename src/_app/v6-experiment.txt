@@ -1,5 +1,24 @@
-v6: mixed-source position reanalysis and fresh self-play
-=====================================================
+HISTORICAL v6: mixed-source position reanalysis and fresh self-play
+=================================================================
+
+The root-level v6 launcher and runner have been retired. The instructions below
+describe the completed experiment and its archived runtime. They are not
+commands for starting new training. Keep existing v6 data directories intact.
+
+New self-training uses python -m training; see training/README.md. It updates
+both policy and value networks, persists optimizers, feeds each learner back
+into subsequent self-play, and retains the incumbent separately.
+
+The maintained source tools are:
+  python -m training.catalog --help
+  python -m training.catalog_audit --help
+
+Their original admission, duplicate, and held-out safeguards are unchanged.
+Old caches retain their original semantics and cannot become movement-bootstrap
+value targets. The new learning loop currently uses fresh standard-start games.
+
+Original v6 protocol and archived execution
+------------------------------------------
 
 Run from the repository root. Existing prerequisites are JDK 25 or newer,
 out/production/JReferee, the two SQLite catalogs, the reviewed movement-v4

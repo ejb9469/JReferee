@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 from contextlib import redirect_stdout
 
-import v6_prepare as prepare
+from training import catalog as prepare
 from neural.reanalysis_cache import check_admission
 
 

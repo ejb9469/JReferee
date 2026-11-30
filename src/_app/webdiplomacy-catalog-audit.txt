@@ -1,0 +1,100 @@
+WEBDIPLOMACY FULL-CATALOG TRAIN AUDIT
+
+Purpose
+-------
+Run a read-only, uncapped diagnostic over every webDiplomacy catalog game
+assigned to TRAIN by the existing source/key split. It reports counts at the
+raw-receipt, source-contract, projection, Java fingerprint, semantic TRAIN
+duplicate and mechanics-replay gates. It does not admit games or export data.
+
+The audit compares catalog metadata with the frozen
+data/training-movement-v4/games.jsonl index, whose reviewed SHA-256 is:
+  45107d9f1ebe78f4572deef3504f88f24057a362cfab94421542b429eb0454cc
+
+Never change the seed, split rule or frozen index to make more games eligible.
+No per-press-label sample cap, replacement or outcome-based candidate choice
+is used. The four-per-label cohort in the earlier report was diagnostic only.
+
+Build and run
+-------------
+Run from the project root with JDK 25, Python 3 and the existing SQLite
+catalogs. Python uses only its standard library; no CUDA environment, model
+or network access is used.
+
+In PowerShell, compile the diagnostic classes into a fresh output directory:
+
+  $base = 'out\production\JReferee'
+  $classes = Join-Path 'out' ('webdiplomacy-full-audit-' + [guid]::NewGuid().ToString('N'))
+  $sources = @(
+      'src\parsing\webdiplomacy\WebDiplomacyAdapter.java'
+      'src\_app\WebDiplomacyReplayApp.java'
+      'src\_app\TrainingSourcePilotApp.java'
+  )
+  New-Item -ItemType Directory -Path $classes | Out-Null
+  & javac --release 25 -encoding UTF-8 -classpath $base -d $classes @sources
+  if ($LASTEXITCODE -ne 0) { throw 'Audit compilation failed.' }
+  $classpath = "$classes;$base"
+  & .\.venv\Scripts\python.exe -m training.catalog_audit `
+      --classpath $classpath --workers 2
+  if ($LASTEXITCODE -notin @(0, 2)) { throw 'Full-catalog audit failed.' }
+
+Defaults:
+  --diplobn data/diplobn-catalog.sqlite
+  --webdiplomacy data/webdiplomacy-catalog.sqlite
+  --index data/training-movement-v4/games.jsonl
+  --output data/webdiplomacy-full-audit-<new-guid>.json
+
+Pass explicit paths with --diplobn, --webdiplomacy, --index or --output when
+the local layout differs. Existing output paths are refused. Reports contain
+game keys and hashes, but no raw payloads, account fields, titles or URLs;
+keep the report local with the catalogs.
+
+The JVM work is divided into batches of at most 1,000 requests and run with
+the requested --workers count (1-4). Each JVM is capped at a 1 GiB heap.
+This parallelism applies only to local parsing, fingerprinting and replay.
+The catalog reads remain read-only and source scraping remains serial.
+CUDA has no role in this data audit; reserve it for model fitting.
+
+Audit boundaries
+----------------
+Catalog identity and raw payload hashes are captured for both source catalogs.
+The frozen index file must match its pinned receipt. The original index entries
+must still exist unchanged in the catalogs with the same receipts. If a
+catalog entry is missing or changed, the audit reports the mismatch and reads
+no payloads. A changed index file aborts before catalog payload reads.
+
+All new webDiplomacy identities are counted by the fixed TRAIN/VALIDATION/TEST
+split. Only new TRAIN candidate payloads and TRAIN semantic-reference payloads
+are opened. The reference set is every frozen-index TRAIN row plus new
+DiploBN TRAIN catalog rows. No VALIDATION or TEST payload is opened.
+Entries imported after the initial catalog snapshot are counted; rerun the
+audit if that count is nonzero.
+
+Exact raw hash collisions are screened using metadata from every split. New
+webDiplomacy TRAIN candidates with a raw collision are counted and skipped
+before payload reading. Other candidates are checked for raw receipt integrity,
+embedded document hashes, the scraper's Classic/Finished/Members/non-sandbox
+selection contract, mechanics translation, movement fingerprints and replay.
+All candidates are processed; the former four-per-press-label cap is removed.
+
+The report keeps held-out semantic clearance blocked because the frozen index
+contains no held-out semantic fingerprints. It records
+human_only_verified=false: playerTypes=Members does not prove human-only
+participation. Submitted-order provenance remains UNKNOWN because source
+order rows do not distinguish player-submitted orders from default Holds.
+The report lists archived Hold and non-Hold row counts by phase for review;
+neither count establishes which orders were submitted.
+For a no-press policy subset, only the exact pressType value NoPress passes.
+Other literal press labels are counted separately for possible later
+press-conditioned handling.
+The default-Hold behavior is documented against webDiplomacy revision
+25fdcc7068510cef7e0a1ed4f3c9baaf9c86ba58 in src/_app/webdiplomacy-replay.txt.
+
+Replay clearance covers only evaluated mechanics. Finished ownership remains
+unverified as a terminal value label. No candidate is admitted; no training
+cache, export, model, frozen anchor, index, seed ledger or catalog is changed.
+
+Exit 0 means the read-only audit completed with the frozen baseline intact and
+no later imports arrived during the snapshot. Exit 2 means the baseline differs
+or later imports require a rerun. Java, parsing and I/O failures propagate as
+errors; incomplete reports are never written.

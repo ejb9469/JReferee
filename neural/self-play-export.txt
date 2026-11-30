@@ -1,8 +1,11 @@
 TYPE-CONDITIONED POLICY: PYTHON TO JAVA
 
-Use the existing neural/requirements.txt environment, from the project root.
+Use the existing neural environment, from the project root. Preserve a working
+CUDA PyTorch installation instead of reinstalling neural/requirements.txt.
 Do not use neural.export for a typed checkpoint. The supervised export format
 and its existing Java behavior remain supported separately.
+The persistent training package exports its own policy/value snapshots;
+see training/README.md. This document describes the legacy policy-only runner.
 
 Run the numerical export checks:
 
@@ -63,8 +66,10 @@ Inference and integration
 GruMovementPolicy.load recognizes both versioned binary formats.
 A typed model rejects prepare(input) without a type. Use prepare(input,type)
 or conditioned(type); there is no default zero adapter or guessed search type.
-NeuralSearchType validates two profile IDs, two output IDs, five positive
+NeuralSearchType validates four profile IDs, two output IDs, five positive
 finite lambdas and four nonnegative population probabilities summing to one.
+IDs 1/2 retain the deployment profiles. IDs 3/4 identify LOW/HIGH training
+populations, with two zero-weight padding slots in the existing adapter.
 Its 11 features match Python: double log10 followed by float32 conversion,
 float32 population weights, then FINAL/AVERAGE one-hot. No clipping.
 
@@ -81,7 +86,9 @@ the loaded linear model. AgentSettings admits it only for DIL_PIKL with
 COHERENT_GRU_HYBRID roots. At every root it binds PaperSearchProfile.forState
 and the configured output, exactly as the solver and recorder do. This binding
 also applies to opposing root pools; it does not sample a new type or alter
-the solver's population. Rollouts and non-movement fallbacks are unchanged.
+the solver's population. Legacy rollouts and non-movement fallbacks are unchanged.
+The dedicated learning collector instead binds sampled TrainingSearchProfile
+types. Explicit bootstrap-value agents use uniform auxiliary actions.
 Candidate priors still come exclusively from the frozen full-mask anchor.
 Selecting an older supervised model retains the old unconditioned path.
 Existing supervised-only inspection tools do not accept a typed model as a

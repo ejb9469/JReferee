@@ -2,6 +2,7 @@ package testing.selfcheck;
 
 import agents.encoding.*;
 import agents.evaluation.NeuralValueModel;
+import agents.evaluation.BootstrapEvaluator;
 import domain.*;
 import game.*;
 import io.training.NeuralValueFiles;
@@ -36,10 +37,13 @@ public final class NeuralValueParitySelfCheck {
             throw new IOException("Export receipt exceeds 1 MiB");
         Map<String, Object> report = ValueDatasetJson.parse(Files.readString(receiptPath));
         boolean learned = NeuralValueModel.SELF_PLAY_SCHEMA.equals(report.get("schema"));
-        require((learned ? NeuralValueModel.SELF_PLAY_SCHEMA : NeuralValueModel.SCHEMA).equals(report.get("schema"))
-                && (learned ? NeuralValueModel.SELF_PLAY_MODEL_SCHEMA : "jreferee-value-network-v1")
+        boolean bootstrap = NeuralValueModel.BOOTSTRAP_SCHEMA.equals(report.get("schema"));
+        require((bootstrap ? NeuralValueModel.BOOTSTRAP_SCHEMA
+                : learned ? NeuralValueModel.SELF_PLAY_SCHEMA : NeuralValueModel.SCHEMA).equals(report.get("schema"))
+                && (bootstrap ? NeuralValueModel.BOOTSTRAP_MODEL_SCHEMA
+                : learned ? NeuralValueModel.SELF_PLAY_MODEL_SCHEMA : "jreferee-value-network-v1")
                 .equals(report.get("model_schema"))
-                && ValueRewardContract.VERSION.equals(report.get("reward_contract"))
+                && (bootstrap ? BootstrapEvaluator.CONTRACT : ValueRewardContract.VERSION).equals(report.get("reward_contract"))
                 && Boolean.TRUE.equals(report.get("complete"))
                 && Boolean.FALSE.equals(report.get("test_opened")), "Incomplete or incompatible export");
 
@@ -48,12 +52,21 @@ public final class NeuralValueParitySelfCheck {
                         && Files.size(modelPath) == ValueDatasetJson.count(fileInfo(report, "model.bin"), "bytes"),
                 "Model receipt mismatch");
         require(model.checkpointSha256().equals(report.get("checkpoint_sha256"))
-                && model.datasetFingerprint().equals(report.get(learned ? "dataset_cohort_sha256" : "dataset_fingerprint"))
+                && model.datasetFingerprint().equals(report.get(
+                        learned || bootstrap ? "dataset_cohort_sha256" : "dataset_fingerprint"))
                 && model.selfPlay().isPresent() == learned
+                && model.bootstrap().isPresent() == bootstrap
                 && NeuralValueModel.specificationSha256().equals(report.get("specification_sha256"))
                 && model.epoch() == ValueDatasetJson.count(report, "epoch")
                 && model.hidden() == ValueDatasetJson.count(report, "hidden"), "Export identities disagree");
-        if (learned)
+        if (bootstrap) {
+            var source = model.bootstrap().orElseThrow();
+            require(source.trainingReportSha256().equals(report.get("training_report_sha256"))
+                    && source.initialCheckpointSha256().equals(report.get("initial_value_sha256"))
+                    && source.protocolSha256().equals(report.get("protocol_sha256"))
+                    && source.lastYear() == ValueDatasetJson.count(report, "last_year"),
+                    "Bootstrap provenance differs");
+        } else if (learned)
             selfPlay(report, model);
         else
             require(model.cacheManifestSha256().equals(report.get("cache_manifest_sha256")), "Cache receipt differs");
@@ -244,7 +257,9 @@ public final class NeuralValueParitySelfCheck {
                 header.position(header.position() + 4 + header.getInt(header.position()));
             int specHash = header.position();
             boolean learned = new String(original, 0, 8, StandardCharsets.US_ASCII).equals("JREFSVL1");
-            int epoch = learned ? specHash + 172 + 64 * header.getInt(specHash + 168) : specHash + 128;
+            boolean bootstrap = new String(original, 0, 8, StandardCharsets.US_ASCII).equals("JREFBVL1");
+            int epoch = bootstrap ? specHash + 196
+                    : learned ? specHash + 172 + 64 * header.getInt(specHash + 168) : specHash + 128;
             int hidden = epoch + 4;
             int firstName = hidden + 8;
             int firstRank = firstName + 4 + header.getInt(firstName);
@@ -257,7 +272,7 @@ public final class NeuralValueParitySelfCheck {
                 expect(IOException.class, () -> NeuralValueModel.load(path));
             }
             corrupt = original.clone();
-            ByteBuffer.wrap(corrupt).putInt(epoch, learned ? -1 : 0);
+            ByteBuffer.wrap(corrupt).putInt(epoch, learned || bootstrap ? -1 : 0);
             reseal(corrupt);
             Files.write(path, corrupt);
             expect(IOException.class, () -> NeuralValueModel.load(path));

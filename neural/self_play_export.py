@@ -59,6 +59,82 @@ def synthetic_cases(spec):
     return cases
 
 
+def write_model(path, model, payload, checkpoint_hash, training_hash, receipts):
+    receipt_bytes = b"".join(bytes.fromhex(row[key]) for row in receipts
+                             for key in ("dataset_fingerprint", "cache_manifest_sha256"))
+    cohort_hash = sha(COHORT_PREFIX + receipt_bytes)
+    stream = io.BytesIO()
+    stream.write(b"JREFTGR1")
+    for value in (EXPORT_SCHEMA, MODEL_SCHEMA, payload["specification"],
+                  json.dumps(type_specification(), separators=(",", ":"), sort_keys=True)):
+        text(stream, value)
+    for value in (SPEC_HASH, checkpoint_hash, cohort_hash, training_hash, payload["anchor_sha256"]):
+        stream.write(bytes.fromhex(value))
+    stream.write(struct.pack(">q", int(payload["split_seed"])))
+    i32(stream, len(receipts))
+    stream.write(receipt_bytes)
+    i32(stream, payload["epoch"])
+    i32(stream, model.hidden)
+    parameters = list(model.named_parameters())
+    i32(stream, len(parameters))
+    for name, parameter in parameters:
+        require(torch.isfinite(parameter).all().item(), f"Nonfinite parameter: {name}")
+        text(stream, name)
+        i32(stream, parameter.ndim)
+        for dimension in parameter.shape:
+            i32(stream, dimension)
+        stream.write(parameter.detach().cpu().numpy().astype(">f4").tobytes())
+    checked_file(path, stream.getvalue())
+    return cohort_hash
+
+
+@torch.no_grad()
+def write_parity(path, model, model_hash, cases):
+    stream = io.BytesIO()
+    stream.write(b"JREFTCK1")
+    stream.write(bytes.fromhex(SPEC_HASH))
+    stream.write(bytes.fromhex(model_hash))
+    i32(stream, len(cases))
+    generator = torch.Generator().manual_seed(1729)
+    conditionals = paths = 0
+    for case in cases:
+        example = case.example
+        stream.write(example.board.tobytes())
+        stream.write(example.context.astype(">i4").tobytes())
+        i32(stream, len(example.locations))
+        offset = 0
+        for location, count in zip(example.locations, example.counts):
+            stream.write(bytes([int(location)]))
+            i32(stream, int(count))
+            stream.write(example.options[offset:offset + count].tobytes())
+            offset += count
+        stream.write(struct.pack(">ii9d", *case.type_ids, *case.types))
+        stream.write(struct.pack(">11f", *type_features(case)))
+        prepared_batch = batch(case)
+        prepared = model.prepare(prepared_batch)
+        actions = [example.targets.tolist(), (example.counts - 1).tolist()]
+        for mode in ("greedy", "sample"):
+            actions.append(sampled_actions(
+                prepared_batch, model.decode(prepared_batch, prepared, mode, generator))[0][0])
+        actions = list(dict.fromkeys(tuple(action) for action in actions))
+        i32(stream, len(actions))
+        for action in actions:
+            teacher = batch(replace(case, example=replace(example, targets=np.asarray(action, dtype=np.int64))))
+            decoded = model.decode(teacher, prepared)
+            stream.write(np.asarray(action, dtype=">i4").tobytes())
+            joint = []
+            for slot, (logp, _) in enumerate(decoded):
+                require(torch.isfinite(logp).all().item(), "Nonfinite parity log probabilities")
+                stream.write(logp.numpy().astype(">f4").tobytes())
+                joint.append(float(logp[action[slot]].item()))
+                conditionals += 1
+            stream.write(struct.pack(">d", math.fsum(joint)))
+            paths += 1
+        require(stream.tell() <= 64 * 1024 * 1024 - 32, "Parity file exceeds 64 MiB; reduce --examples")
+    checked_file(path, stream.getvalue())
+    return paths, conditionals
+
+
 def verify_training(training, payload, checkpoint_hash, data):
     require(training["schema"] == "jreferee-self-play-policy-training-v1"
             and training["complete"] is True
@@ -124,71 +200,9 @@ def export(checkpoint, training_path, cache_paths, anchor_path, output, examples
         require(len(case.example.options) <= 100000, "Parity root exceeds 100000 legal options")
 
     output.mkdir()
-    stream = io.BytesIO()
-    stream.write(b"JREFTGR1")
-    for value in (EXPORT_SCHEMA, MODEL_SCHEMA, payload["specification"],
-                  json.dumps(type_specification(), separators=(",", ":"), sort_keys=True)):
-        text(stream, value)
-    for value in (SPEC_HASH, checkpoint_hash, cohort_hash, training_hash, data.anchor_sha256):
-        stream.write(bytes.fromhex(value))
-    stream.write(struct.pack(">q", data.split_seed))
-    i32(stream, len(receipts))
-    stream.write(receipt_bytes)
-    i32(stream, payload["epoch"])
-    i32(stream, model.hidden)
-    parameters = list(model.named_parameters())
-    i32(stream, len(parameters))
-    for name, parameter in parameters:
-        require(torch.isfinite(parameter).all().item(), f"Nonfinite parameter: {name}")
-        text(stream, name)
-        i32(stream, parameter.ndim)
-        for dimension in parameter.shape:
-            i32(stream, dimension)
-        stream.write(parameter.detach().numpy().astype(">f4").tobytes())
-    checked_file(output / "model.bin", stream.getvalue())
-
-    stream = io.BytesIO()
-    stream.write(b"JREFTCK1")
-    stream.write(bytes.fromhex(SPEC_HASH))
-    stream.write(bytes.fromhex(digest(output / "model.bin")))
-    i32(stream, len(cases))
-    generator = torch.Generator().manual_seed(1729)
-    conditionals = paths = 0
-    for case in cases:
-        example = case.example
-        stream.write(example.board.tobytes())
-        stream.write(example.context.astype(">i4").tobytes())
-        i32(stream, len(example.locations))
-        offset = 0
-        for location, count in zip(example.locations, example.counts):
-            stream.write(bytes([int(location)]))
-            i32(stream, int(count))
-            stream.write(example.options[offset:offset + count].tobytes())
-            offset += count
-        stream.write(struct.pack(">ii9d", *case.type_ids, *case.types))
-        stream.write(struct.pack(">11f", *type_features(case)))
-        prepared_batch = batch(case)
-        prepared = model.prepare(prepared_batch)
-        actions = [example.targets.tolist(), (example.counts - 1).tolist()]
-        for mode in ("greedy", "sample"):
-            actions.append(sampled_actions(
-                prepared_batch, model.decode(prepared_batch, prepared, mode, generator))[0][0])
-        actions = list(dict.fromkeys(tuple(action) for action in actions))
-        i32(stream, len(actions))
-        for action in actions:
-            teacher = batch(replace(case, example=replace(example, targets=np.asarray(action, dtype=np.int64))))
-            decoded = model.decode(teacher, prepared)
-            stream.write(np.asarray(action, dtype=">i4").tobytes())
-            joint = []
-            for slot, (logp, _) in enumerate(decoded):
-                require(torch.isfinite(logp).all().item(), "Nonfinite parity log probabilities")
-                stream.write(logp.numpy().astype(">f4").tobytes())
-                joint.append(float(logp[action[slot]].item()))
-                conditionals += 1
-            stream.write(struct.pack(">d", math.fsum(joint)))
-            paths += 1
-        require(stream.tell() <= 64 * 1024 * 1024 - 32, "Parity file exceeds 64 MiB; reduce --examples")
-    checked_file(output / "parity.bin", stream.getvalue())
+    require(write_model(output / "model.bin", model, payload, checkpoint_hash, training_hash, receipts)
+            == cohort_hash, "Export cohort differs")
+    paths, conditionals = write_parity(output / "parity.bin", model, digest(output / "model.bin"), cases)
     report = {
         "schema": EXPORT_SCHEMA, "complete": True, "model_schema": MODEL_SCHEMA,
         "specification_sha256": SPEC_HASH, "type_encoding": type_specification(),

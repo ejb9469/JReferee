@@ -1,7 +1,6 @@
 package _app;
 
 import agents.execution.GameRunner;
-//import io.catalog.SourceFingerprints;
 import io.json.JsonAccess;
 import io.json.JsonReader;
 import io.training.MovementFingerprints;

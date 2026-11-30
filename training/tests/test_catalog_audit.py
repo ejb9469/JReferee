@@ -6,7 +6,7 @@ import sqlite3
 import tempfile
 from unittest.mock import patch
 
-import webdiplomacy_catalog_audit as audit
+from training import catalog_audit as audit
 
 
 class WebDiplomacyCatalogAuditTest(unittest.TestCase):
