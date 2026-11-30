@@ -323,3 +323,36 @@ def main(argv=None):
     parser.add_argument("--initial-policy", type=Path, required=True)
     parser.add_argument("--anchor", type=Path, required=True, help="Frozen linear policy.bin; hashed, never trained")
     parser.add_argument("--output", type=Path)
+    parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("-v", "--verbose", action="store_true")
+    defaults = Settings()
+    for name in ("epochs", "batch_size", "candidate_batch_size", "max_options", "seed", "threads"):
+        parser.add_argument("--" + name.replace("_", "-"), type=int, default=getattr(defaults, name))
+    for name in ("learning_rate", "weight_decay", "gradient_clip"):
+        parser.add_argument("--" + name.replace("_", "-"), type=float, default=getattr(defaults, name))
+    parser.add_argument("--device", choices=("cpu", "cuda"), default="cpu")
+    parser.add_argument("--no-fill-uninitialized-memory", dest="fill_uninitialized_memory",
+                        action="store_false", default=True,
+                        help="CUDA only: skip protective allocation filling in the audited policy batches")
+    args = parser.parse_args(argv)
+    require((args.verify_only and args.output is None) or (not args.verify_only and args.output is not None),
+            "Use --verify-only without --output, or supply a new --output for training")
+    settings = Settings(**{name: getattr(args, name) for name in asdict(defaults)})
+    progress = Progress(args.verbose)
+    anchor_hash = sha(snapshot(args.anchor))
+    caches = []
+    for path in args.cache:
+        progress.message("CACHE", f"Verifying {path}")
+        caches.append(open_policy_cache(path))
+    data = PolicyData(caches, anchor_hash)
+    progress.summary("INFO", f"Frozen anchor SHA-256={anchor_hash}")
+    progress.summary("INFO", f"Policy roots: TRAIN={len(data.records['TRAIN'])} "
+                     f"VALIDATION={len(data.records['VALIDATION'])}")
+    if args.verify_only:
+        verify(data, args.initial_policy, settings, progress)
+    else:
+        fit(data, args.initial_policy, args.output, settings, progress)
+
+
+if __name__ == "__main__":
+    main()

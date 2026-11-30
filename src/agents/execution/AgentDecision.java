@@ -53,14 +53,14 @@ public record AgentDecision(
                 throw new IllegalArgumentException("Invalid decision pool for " + nation);
             checked.put(nation, copy);
         });
-        Set<Nation> expected = settings.method() == AgentSettings.Method.PRIOR
+        Set<Nation> expected = settings.priorPhase(state)
                 ? Set.of(distribution.power()) : state.aliveNations();
         if (!checked.keySet().equals(expected)
                 || !distribution.candidates().equals(checked.get(distribution.power())))
             throw new IllegalArgumentException("Decision pools do not match the root and returned policy");
         pools = Collections.unmodifiableMap(checked);
 
-        if (searchResult.isPresent() != (settings.method() != AgentSettings.Method.PRIOR))
+        if (searchResult.isPresent() == settings.priorPhase(state))
             throw new IllegalArgumentException("Search result does not match the agent method");
         if (searchResult.isPresent() && !searchResult.orElseThrow().distribution().equals(distribution))
             throw new IllegalArgumentException("Search and decision policies differ");

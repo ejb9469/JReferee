@@ -131,7 +131,7 @@ public final class GruPolicySelfCheck {
     }
 
     private static NeuralSearchType readType(DataInputStream in) throws IOException {
-        int profile = count(in, 1, 2), output = count(in, 1, 2);
+        int profile = count(in, 1, 4), output = count(in, 1, 2);
         double playing = in.readDouble();
         List<Double> lambdas = new ArrayList<>(), probabilities = new ArrayList<>();
         for (int index = 0; index < 4; index++) lambdas.add(in.readDouble());

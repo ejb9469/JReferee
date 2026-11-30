@@ -1,6 +1,7 @@
 package io.training;
 
 import agents.execution.*;
+import agents.evaluation.BootstrapEvaluator;
 import agents.generation.ActionCandidate;
 import agents.search.PaperSearchProfile;
 import contracts.OrderForm;
@@ -145,6 +146,8 @@ public final class SelfPlayRecorder {
                 "rollout_generator", settings.rolloutGenerator().name(),
                 "movement_models", identities, "value_model", value,
                 "evaluator", settings.method() == AgentSettings.Method.PRIOR ? "UNUSED"
+                        : settings.valueModel().flatMap(model -> model.bootstrap()).isPresent()
+                        ? BootstrapEvaluator.NAME
                         : value == null ? "YEAR_END_STOP_NOW_SOS" : "NEURAL_YEAR_END_WITH_EXACT_SOLO_CUTOFF");
 
     }
@@ -194,7 +197,8 @@ public final class SelfPlayRecorder {
     public static Map<String, Object> decision(AgentDecision decision) {
 
         Object type = null;
-        if (decision.settings().method() == AgentSettings.Method.DIL_PIKL) {
+        if (decision.settings().method() == AgentSettings.Method.DIL_PIKL
+                && !decision.settings().priorPhase(decision.state())) {
             PaperSearchProfile profile = PaperSearchProfile.forState(decision.state());
             type = object("profile", profile.name(), "playing_lambda", profile.agentLambda(),
                     "population_lambdas", profile.population().values(),

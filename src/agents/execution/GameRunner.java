@@ -31,7 +31,7 @@ public final class GameRunner {
 
     // Configuration and results \\
 
-    public enum EndReason {
+    public enum EndReason {  // can be expanded later
         SOLO,
         YEAR_LIMIT
     }
@@ -305,7 +305,7 @@ public final class GameRunner {
 
     // Ending and random streams \\
 
-    private static Nation solo(GameState state) {
+    public static Nation solo(GameState state) {
 
         Map<Nation, Integer> counts = new EnumMap<>(Nation.class);
 
