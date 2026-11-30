@@ -55,9 +55,6 @@ public record AgentSettings(
             throw new IllegalArgumentException("Agent budgets must be at least 1");
         if (valueModel.isPresent() && method == Method.PRIOR)
             throw new IllegalArgumentException("PRIOR does not use a value evaluator");
-        if (valueModel.flatMap(NeuralValueModel::bootstrap).isPresent()
-                && (method != Method.DIL_PIKL || rolloutGenerator != Generator.UNIFORM || rolloutCount != 1))
-            throw new IllegalArgumentException("Bootstrap agents require DiL search and uniform auxiliary phases");
         if (rolloutGenerator == Generator.COHERENT_GRU_HYBRID)
             throw new IllegalArgumentException(
                     "Learned generation is movement-root only; rollouts must be UNIFORM or PLAUSIBLE");
@@ -115,12 +112,6 @@ public record AgentSettings(
                 Optional.of(Objects.requireNonNull(model, "model")));
     }
 
-    public boolean priorPhase(GameState state) {
-        return this.method == Method.PRIOR
-                || this.valueModel.flatMap(NeuralValueModel::bootstrap).isPresent()
-                && !(state instanceof GameState_Movement);
-    }
-
     public Evaluator createEvaluator(GameRunner.Options options, long seed) {
 
         return createEvaluator(options, seed, AgentPerformance.disabled());
@@ -139,9 +130,6 @@ public record AgentSettings(
         if (this.valueModel.isPresent()) {
             if (options.scoring() != ScoringSystem.SUM_OF_SQUARES)
                 throw new IllegalArgumentException("The neural value model requires SUM_OF_SQUARES");
-            if (this.valueModel.orElseThrow().bootstrap().isPresent())
-                return new BootstrapEvaluator(this.valueModel.orElseThrow(), factory,
-                        options.lastYear(), this.rolloutLimit, seed);
             return new NeuralRolloutEvaluator(this.valueModel.orElseThrow(), options.lastYear(),
                     generator, factory, this.rolloutCount, this.rolloutLimit, seed,
                     performance.timings());
@@ -237,7 +225,7 @@ public record AgentSettings(
             ActionDistribution distribution;
             Optional<SearchResult> searchResult;
 
-            if (priorPhase(root)) {
+            if (this.method == Method.PRIOR) {
                 try (var generation = performance.timings().measure("candidate generation")) {
                     LegalOrderCatalog catalog = new LegalOrderGenerator().generate(root, power);
                     distribution = ActionDistribution.fromPriors(recording.generate(

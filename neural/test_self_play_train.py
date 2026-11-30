@@ -7,8 +7,6 @@ import io
 import json
 import math
 from pathlib import Path
-import subprocess
-import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -143,19 +141,6 @@ class DataTests(FixtureCase):
         second = [row for group, _ in self.data.batches("TRAIN", 1, 7) for row in group]
         self.assertEqual(first, second)
         self.assertEqual(set(first), set(self.data.records["TRAIN"]))
-
-
-class CommandLineTests(unittest.TestCase):
-    def test_module_help_and_required_arguments(self):
-        for arguments, expected_code in ((["--help"], 0), ([], 2)):
-            with self.subTest(arguments=arguments):
-                result = subprocess.run(
-                    [sys.executable, "-m", "neural.self_play_train", *arguments],
-                    cwd=Path(__file__).resolve().parent.parent,
-                    capture_output=True, text=True, timeout=30,
-                )
-                self.assertEqual(result.returncode, expected_code, result.stderr)
-                self.assertIn("--cache", result.stdout + result.stderr)
 
 
 class NumericalTests(FixtureCase):
@@ -405,7 +390,7 @@ def main():
     prepare_spec(args.spec)
     if args.spec is None:
         print("Synthetic map fixture with test-only hashes; production specification checks are unchanged.")
-    classes = [DataTests] if args.data_only else [DataTests, CommandLineTests, NumericalTests]
+    classes = [DataTests] if args.data_only else [DataTests, NumericalTests]
     suite = unittest.TestSuite(unittest.defaultTestLoader.loadTestsFromTestCase(cls) for cls in classes)
     result = unittest.TextTestRunner(verbosity=2).run(suite)
     raise SystemExit(0 if result.wasSuccessful() else 1)

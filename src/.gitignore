@@ -1,6 +1,0 @@
-*.class
-*.sqlite*
-.DS_Store
-placeholder.txt
-out/
-bin/

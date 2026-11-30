@@ -1,4 +1,4 @@
-"""Read-only, full-catalog diagnostics for webDiplomacy training candidates."""
+"""Run an uncapped, read-only audit of webDiplomacy training candidates."""
 
 import argparse
 from collections import Counter, defaultdict
@@ -192,9 +192,8 @@ def train_reference_population(previous, current):
 def no_press_status(metadata):
     if not metadata or metadata.get("press_type_status") != "LITERAL":
         return "BLOCKED_PRESS_TYPE_UNAVAILABLE"
-    if metadata.get("press_type") == "NoPress":
-        return "PASS_EXACT_NOPRESS"
-    return "OUTSIDE_NO_PRESS_POLICY"
+    return "PASS_EXACT_NOPRESS" if metadata.get("press_type") == "NoPress" \
+        else "OUTSIDE_NO_PRESS_POLICY"
 
 
 def source_selection_failures(game):
@@ -629,9 +628,8 @@ def attach_engine_results(rows, results):
         }
         if row["source"] == "WEBDIPLOMACY":
             row["replay_report"] = result.get("replay")
-        row["gates"]["engine_fingerprint"] = (
+        row["gates"]["engine_fingerprint"] = \
             "PASS" if result["status"] == "FINGERPRINTED" else "BLOCKED_INVALID_SOURCE"
-        )
         if row["source"] == "WEBDIPLOMACY" and result["status"] == "FINGERPRINTED":
             row["gates"]["replay"] = replay_status(result.get("replay"))
 
@@ -655,10 +653,8 @@ def replay_status(replay):
 
 
 def semantic_clearance(identity, candidate_fingerprint, fingerprinted_rows, references_complete):
-    if (
-        not isinstance(candidate_fingerprint, dict)
-        or candidate_fingerprint.get("status") != "FINGERPRINTED"
-    ):
+    if not isinstance(candidate_fingerprint, dict) \
+            or candidate_fingerprint.get("status") != "FINGERPRINTED":
         return "BLOCKED_NO_CANDIDATE_FINGERPRINT", [], []
     trajectory = candidate_fingerprint.get("trajectory_sha256")
     prefix = candidate_fingerprint.get("prefix_sha256")
@@ -834,9 +830,8 @@ def audit(diplobn_path, webdiplomacy_path, index_path, classpath, output,
                             for identity, fingerprint in original_source.items()),
                         f"Captured {source} entries changed or disappeared during the audit")
                 latest.update(latest_source)
-                catalog_snapshots[source]["later_imports_not_included"] = (
+                catalog_snapshots[source]["later_imports_not_included"] = \
                     len(latest_source) - len(original_source)
-                )
 
         require(index_path.read_bytes() == index_raw, "Frozen game index changed during the audit")
 
@@ -1024,13 +1019,8 @@ def main(argv=None):
     report = audit(
         args.diplobn, args.webdiplomacy, args.index,
         args.classpath, output, java=args.java, workers=args.workers)
-    if (
-        report["baseline_unchanged"]
-        and report["full_train_audit_performed"]
-        and not report["rerun_recommended"]
-    ):
-        return 0
-    return 2
+    return 0 if report["baseline_unchanged"] and report["full_train_audit_performed"] \
+        and not report["rerun_recommended"] else 2
 
 
 if __name__ == "__main__":

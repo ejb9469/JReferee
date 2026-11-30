@@ -43,8 +43,8 @@ def plain(value):
 
 def type_features(example):
     require(len(example.types) == 9 and len(example.type_ids) == 2, "Invalid type feature shape")
-    integer(example.type_ids[0], 1, 4, "profile ID")
-    integer(example.type_ids[1], 1, 2, "output ID")
+    for value in example.type_ids:
+        integer(value, 1, 2, "type ID")
     lambdas, weights = example.types[:5], example.types[5:]
     require(all(type(x) in (int, float) and math.isfinite(x) and x > 0 for x in lambdas),
             "Type lambdas must be finite and positive")

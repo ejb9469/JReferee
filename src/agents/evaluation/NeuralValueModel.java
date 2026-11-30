@@ -26,16 +26,6 @@ public class NeuralValueModel {
     public static final String SCHEMA = "jreferee-value-java-v1";
     public static final String SELF_PLAY_SCHEMA = "jreferee-self-play-value-java-v1";
     public static final String SELF_PLAY_MODEL_SCHEMA = "jreferee-self-play-value-network-v1";
-    public static final String BOOTSTRAP_SCHEMA = "jreferee-bootstrap-value-java-v1";
-    public static final String BOOTSTRAP_MODEL_SCHEMA = "jreferee-bootstrap-value-network-v1";
-
-    public record Bootstrap(String trainingReportSha256, String initialCheckpointSha256,
-                            String protocolSha256, int lastYear) {
-        public Bootstrap {
-            if (lastYear < 1902 || lastYear == Integer.MAX_VALUE)
-                throw new IllegalArgumentException("Invalid bootstrap value horizon");
-        }
-    }
 
     public record Dataset(String fingerprint, String manifestSha256) { }
 
@@ -63,12 +53,11 @@ public class NeuralValueModel {
     private final           String                  sha256, checkpointSha256, datasetFingerprint;
     private final           Optional<String>        cacheManifestSha256;        // TODO: Optional<> used as a field is apparently ill-advised,
     private final           Optional<SelfPlay>      selfPlay;                   //      ... this is sensitive infrastructure, so it is probably best to heed this advice.
-    private final           Optional<Bootstrap>     bootstrap;
 
     private NeuralValueModel(
             Map<String, double[][]> weights, int hidden, int epoch,
             String sha256, String checkpoint, String dataset,
-            Optional<String> cache, Optional<SelfPlay> selfPlay, Optional<Bootstrap> bootstrap
+            Optional<String> cache, Optional<SelfPlay> selfPlay
     ) {
 
         this.weights = Map.copyOf(weights);
@@ -79,7 +68,6 @@ public class NeuralValueModel {
         this.datasetFingerprint = dataset;
         this.cacheManifestSha256 = cache;
         this.selfPlay = selfPlay;
-        this.bootstrap = bootstrap;
 
         for (int row = 0; row < 75; row++)
             this.adjacency[row][row] = 1;
@@ -110,29 +98,22 @@ public class NeuralValueModel {
 
             String magic = new String(input.readNBytes(8), StandardCharsets.US_ASCII);
             boolean learned = magic.equals("JREFSVL1");
-            boolean bootstrapped = magic.equals("JREFBVL1");
-            if ((!learned && !bootstrapped && !magic.equals("JREFVAL1"))
+            if ((!learned && !magic.equals("JREFVAL1"))
+                    || !NeuralValueFiles.text(input).equals(learned ? SELF_PLAY_SCHEMA : SCHEMA)
                     || !NeuralValueFiles.text(input).equals(
-                    bootstrapped ? BOOTSTRAP_SCHEMA : learned ? SELF_PLAY_SCHEMA : SCHEMA)
-                    || !NeuralValueFiles.text(input).equals(
-                    bootstrapped ? BOOTSTRAP_MODEL_SCHEMA : learned ? SELF_PLAY_MODEL_SCHEMA : "jreferee-value-network-v1")
-                    || !NeuralValueFiles.text(input).equals(
-                    bootstrapped ? BootstrapEvaluator.CONTRACT : ValueRewardContract.VERSION)
+                    learned ? SELF_PLAY_MODEL_SCHEMA : "jreferee-value-network-v1")
+                    || !NeuralValueFiles.text(input).equals(ValueRewardContract.VERSION)
                     || !NeuralValueFiles.text(input).equals(NeuralValueEncoding.specificationJson())
                     || !NeuralValueFiles.identity(input).equals(specificationSha256()))
                 throw new IOException("Unsupported value architecture, reward or specification");
 
             String checkpoint = NeuralValueFiles.identity(input);
             String dataset = NeuralValueFiles.identity(input);
-            Optional<String> cache = learned || bootstrapped
-                    ? Optional.empty() : Optional.of(NeuralValueFiles.identity(input));
+            Optional<String> cache = learned ? Optional.empty() : Optional.of(NeuralValueFiles.identity(input));
             Optional<SelfPlay> selfPlay = learned ? Optional.of(readSelfPlay(input, dataset)) : Optional.empty();
-            Optional<Bootstrap> bootstrap = bootstrapped ? Optional.of(new Bootstrap(
-                    NeuralValueFiles.identity(input), NeuralValueFiles.identity(input),
-                    NeuralValueFiles.identity(input), input.readInt())) : Optional.empty();
             int epoch = input.readInt(), hidden = input.readInt();
 
-            if (epoch < (learned || bootstrapped ? 0 : 1) || epoch > 10000 || hidden < 16 || hidden > 512)
+            if (epoch < (learned ? 0 : 1) || epoch > 10000 || hidden < 16 || hidden > 512)
                 throw new IOException("Invalid value epoch or hidden size");
 
             Map<String, int[]> shapes = shapes(hidden);
@@ -166,7 +147,7 @@ public class NeuralValueModel {
                 throw new IOException("Trailing value model data");
 
             return new NeuralValueModel(weights, hidden, epoch,
-                    NeuralValueFiles.sha256(file), checkpoint, dataset, cache, selfPlay, bootstrap);
+                    NeuralValueFiles.sha256(file), checkpoint, dataset, cache, selfPlay);
 
         } catch (EOFException exception) {
             throw new IOException("Truncated value model: " + path, exception);
@@ -342,7 +323,6 @@ public class NeuralValueModel {
                 new IllegalStateException("Self-play values use cohort and training receipts"));
     }
     public Optional<SelfPlay> selfPlay() { return this.selfPlay; }
-    public Optional<Bootstrap> bootstrap() { return this.bootstrap; }
     public int epoch() { return this.epoch; }
     public int hidden() { return this.hidden; }
 

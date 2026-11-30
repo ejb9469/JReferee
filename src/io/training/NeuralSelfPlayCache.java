@@ -59,9 +59,6 @@ public final class NeuralSelfPlayCache {
             progress.accept("Replaying " + archives.size() + " games with up to " + workers + " workers.");
         List<SelfPlayDataset.GameExample> games = SelfPlayDataset.openAll(archives, workers).stream()
                 .sorted(Comparator.comparing(SelfPlayDataset.GameExample::logicalKey)).toList();
-        if (games.stream().flatMap(game -> game.configuration().seats().values().stream())
-                .anyMatch(SelfPlayDataset.Seat::bootstrap))
-            throw new IllegalArgumentException("Bootstrap agents require the versioned learning target format");
         GameWorkerTasks.checkInterrupted();
         Files.createDirectory(output);
         Files.createDirectory(output.resolve("policy"));
