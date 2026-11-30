@@ -65,7 +65,7 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
    1. Including: legal-order generation, candidate-plan construction, learned movement policies, search, simulation, and position evaluation.
    2. These components can be combined to run and record complete no-press games, or used independently in controlled experiments.
    3. See '7. Parsing & IO' for note re: coupled package `io.training`
-   4. Python machinery resides in `neural/` (above `src`)
+   4. Python machinery resides in `neural/` and `training/` (above `src`)
 
 ---
 
