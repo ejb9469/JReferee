@@ -114,7 +114,7 @@ article {
 }
 
 .single .map {
-    --map-min-width: 21rem;
+    --map-min-width: 31.5rem;
 }
 
 .panel .game-records {
@@ -204,8 +204,8 @@ pre {
 
 :host svg {
     display: block;
-    width: 50%;
-    min-width: var(--map-min-width, 16rem);
+    width: 75%;
+    min-width: var(--map-min-width, 24rem);
     height: auto;
 }
 
