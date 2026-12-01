@@ -37,13 +37,15 @@ public final class NeuralValueParitySelfCheck {
             throw new IOException("Export receipt exceeds 1 MiB");
         Map<String, Object> report = ValueDatasetJson.parse(Files.readString(receiptPath));
         boolean learned = NeuralValueModel.SELF_PLAY_SCHEMA.equals(report.get("schema"));
-        boolean bootstrap = NeuralValueModel.BOOTSTRAP_SCHEMA.equals(report.get("schema"));
-        require((bootstrap ? NeuralValueModel.BOOTSTRAP_SCHEMA
+        boolean ending = NeuralValueModel.ENDING_SCHEMA.equals(report.get("schema"));
+        boolean bootstrap = ending || NeuralValueModel.BOOTSTRAP_SCHEMA.equals(report.get("schema"));
+        require((ending ? NeuralValueModel.ENDING_SCHEMA : bootstrap ? NeuralValueModel.BOOTSTRAP_SCHEMA
                 : learned ? NeuralValueModel.SELF_PLAY_SCHEMA : NeuralValueModel.SCHEMA).equals(report.get("schema"))
-                && (bootstrap ? NeuralValueModel.BOOTSTRAP_MODEL_SCHEMA
+                && (ending ? NeuralValueModel.ENDING_MODEL_SCHEMA : bootstrap ? NeuralValueModel.BOOTSTRAP_MODEL_SCHEMA
                 : learned ? NeuralValueModel.SELF_PLAY_MODEL_SCHEMA : "jreferee-value-network-v1")
                 .equals(report.get("model_schema"))
-                && (bootstrap ? BootstrapEvaluator.CONTRACT : ValueRewardContract.VERSION).equals(report.get("reward_contract"))
+                && (ending ? BootstrapEvaluator.ENDING_CONTRACT
+                : bootstrap ? BootstrapEvaluator.CONTRACT : ValueRewardContract.VERSION).equals(report.get("reward_contract"))
                 && Boolean.TRUE.equals(report.get("complete"))
                 && Boolean.FALSE.equals(report.get("test_opened")), "Incomplete or incompatible export");
 
@@ -64,7 +66,9 @@ public final class NeuralValueParitySelfCheck {
             require(source.trainingReportSha256().equals(report.get("training_report_sha256"))
                             && source.initialCheckpointSha256().equals(report.get("initial_value_sha256"))
                             && source.protocolSha256().equals(report.get("protocol_sha256"))
-                            && source.lastYear() == ValueDatasetJson.count(report, "last_year"),
+                            && source.gameEnder().equals(ending
+                            ? GameEnder.from(ValueDatasetJson.object(report.get("game_ender")))
+                            : GameEnder.fixed(Math.toIntExact(ValueDatasetJson.count(report, "last_year")))),
                     "Bootstrap provenance differs");
         } else if (learned)
             selfPlay(report, model);
@@ -257,8 +261,9 @@ public final class NeuralValueParitySelfCheck {
                 header.position(header.position() + 4 + header.getInt(header.position()));
             int specHash = header.position();
             boolean learned = new String(original, 0, 8, StandardCharsets.US_ASCII).equals("JREFSVL1");
-            boolean bootstrap = new String(original, 0, 8, StandardCharsets.US_ASCII).equals("JREFBVL1");
-            int epoch = bootstrap ? specHash + 196
+            boolean ending = new String(original, 0, 8, StandardCharsets.US_ASCII).equals("JREFBVL2");
+            boolean bootstrap = ending || new String(original, 0, 8, StandardCharsets.US_ASCII).equals("JREFBVL1");
+            int epoch = ending ? specHash + 196 + header.getInt(specHash + 192) : bootstrap ? specHash + 196
                     : learned ? specHash + 172 + 64 * header.getInt(specHash + 168) : specHash + 128;
             int hidden = epoch + 4;
             int firstName = hidden + 8;

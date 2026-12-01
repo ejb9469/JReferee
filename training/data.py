@@ -12,7 +12,9 @@ from neural.self_play_cache import (
 )
 from neural.self_play_data import type_features, validate_targets
 from .artifacts import read_bytes, read_json, receipt
-from .settings import GAME_SCHEMA, REQUEST_SCHEMA, TARGET
+from .settings import (
+    GAME_SCHEMA, REQUEST_SCHEMA, TARGET, EMERGENCY_YEAR, ending_year, stopping_draw, stopping_weight,
+)
 
 
 def distribution(values, count):
@@ -72,7 +74,8 @@ class GameTargets:
                 and manifest.get("replay_verified") is True
                 and manifest.get("historical_payloads_opened") is False
                 and manifest.get("evaluation_only") is False
-                and manifest.get("termination") in ("SOLO", "HORIZON"), "Incompatible bootstrap targets")
+                and manifest.get("termination") in ("SOLO", "HORIZON", "STOCHASTIC_END"),
+                "Incompatible bootstrap targets")
         files = manifest["files"]
         require(type(files) is dict and set(files) == {
             "request.json", "movement-specification.json", "value-specification.json",
@@ -80,12 +83,14 @@ class GameTargets:
         for name, pin in files.items():
             require(pin == receipt(self.path / name), f"Learning payload changed: {name}")
         self.request = request = read_json(self.path / "request.json", files["request.json"])
-        fields(request, "schema seed split round protocol_sha256 last_year candidates iterations "
+        fields(request, "schema seed split round protocol_sha256 game_ender candidates iterations "
                "value_samples auxiliary_candidates exploration profile anchor policy value", "learning request")
         require(request.get("schema") == REQUEST_SCHEMA and (expected is None or request == expected),
                 "Learning game differs from its assigned request")
         require(request["profile"] in ("LOW", "HIGH"), "Unknown training lambda population")
-        for name, low, high in (("last_year", 1902, 2000), ("candidates", 2, 256),
+        self.last_year = ending_year(request["game_ender"])
+        require(manifest["game_ender"] == request["game_ender"], "Learning ending rule differs")
+        for name, low, high in (("candidates", 2, 256),
                                 ("iterations", 2, 10000), ("value_samples", 1, 256),
                                 ("auxiliary_candidates", 1, 256)):
             integer(request[name], low, high, name)
@@ -125,9 +130,25 @@ class GameTargets:
                     (len(policy.options) for policy in position.policies), default=0))
         require(len(self.offsets) == integer(manifest["positions"], 1, 200, "positions")
                 and sum(self.policy_counts) == manifest["policy_roots"], "Learning target counts differ")
-        require(manifest["termination"] != "HORIZON"
-                or len(self.offsets) == 2 * (request["last_year"] - 1900),
-                "Incomplete finite-horizon game")
+        history = read_json(self.path / "history.json", files["history.json"])
+        final = history["final_state"]
+        moment = final["moment"]
+        year, phase = moment["year"], moment["phase"]
+        integer(year, 1901, self.last_year or EMERGENCY_YEAR, "final year")
+        owners = list(final["board"]["centers"].values())
+        solo = max(owners.count(power) for power in POWERS) >= 18
+        stochastic = phase == "SPRING_MOVEMENT" and stopping_draw(self.seed, year) < stopping_weight(year, self.last_year)
+        horizon = self.last_year is not None and phase == "WINTER_ADJUSTMENT" and year == self.last_year
+        require(solo or stochastic or horizon, "Game stops before its ending boundary")
+        require(manifest["termination"] == ("SOLO" if solo else "STOCHASTIC_END" if stochastic else "HORIZON"),
+                "Learning ending classification differs")
+        require(len(self.offsets) == 2 * (year - 1901) + (0 if phase == "SPRING_MOVEMENT" else 2),
+                "Incomplete movement history")
+        for step in history["phases"]:
+            before = step["before"]["moment"]
+            require(before["phase"] != "SPRING_MOVEMENT"
+                    or stopping_draw(self.seed, before["year"]) >= stopping_weight(before["year"], self.last_year),
+                    "Recorded play after a stochastic ending")
         self.verify()
 
     def verify(self):
@@ -147,19 +168,23 @@ class GameTargets:
     def decode(self, row, index):
         fields(row, "index board context policies value_target samples", "learning position")
         require(row["index"] == index and row["context"] == [1 + index % 2, 1901 + index // 2]
-                and row["context"][1] <= self.request["last_year"], "Movement chronology differs")
+                and row["context"][1] <= (self.last_year or EMERGENCY_YEAR), "Movement chronology differs")
+        if index % 2 == 0:
+            require(stopping_draw(self.seed, row["context"][1])
+                    >= stopping_weight(row["context"][1], self.last_year),
+                    "Movement root follows a stochastic ending")
         encoded = board(row["board"], self.spec, nonterminal=True)
         target = distribution(row["value_target"], 7)
         samples = row["samples"]
         require(type(samples) is list and len(samples) == self.request["value_samples"],
                 "Missing fresh bootstrap observations")
         for sample in samples:
-            fields(sample, "actions board context termination values", "bootstrap sample")
+            fields(sample, "actions board context termination values stopping_weight continuation", "bootstrap sample")
             next_board = board(sample["board"], self.spec)
             values = distribution(sample["values"], 7)
             phase, year = sample["context"]
             integer(phase, 1, 3, "successor phase")
-            integer(year, 1901, self.request["last_year"], "successor year")
+            integer(year, 1901, self.last_year or EMERGENCY_YEAR, "successor year")
             counts = [sum(cell[3] == power for cell in next_board) for power in range(1, 8)]
             terminal = sample["termination"]
             if terminal == "CONTINUATION":
@@ -169,15 +194,26 @@ class GameTargets:
                 living = {cell[1] for cell in next_board if cell[0]} | {cell[3] for cell in next_board if cell[3]}
                 require(all(values[power - 1] == 0 for power in range(1, 8) if power not in living),
                         "Eliminated power received continuation value")
+                continued = distribution(sample["continuation"], 7)
+                require(all(continued[power - 1] == 0 for power in range(1, 8) if power not in living),
+                        "Eliminated power received a continuation prediction")
+                weight = stopping_weight(year, self.last_year) if phase == 1 else 0.0
+                stopped = [count * count / sum(c * c for c in counts) for count in counts]
+                expected = [weight * a + (1 - weight) * b for a, b in zip(stopped, continued)]
+                require(sample["stopping_weight"] == weight
+                        and all(abs(a - b) <= 1e-10 for a, b in zip(values, expected)),
+                        "Bootstrap ending weights or expected values differ")
             else:
                 require(terminal in ("SOLO", "HORIZON") and phase == 3 and year == row["context"][1],
                         "Invalid bootstrap terminal boundary")
                 require((terminal == "SOLO") == (max(counts) >= 18)
-                        and (terminal != "HORIZON" or year == self.request["last_year"]),
+                        and (terminal != "HORIZON" or year == self.last_year),
                         "Terminal reward differs from its horizon or solo")
                 expected = ([float(count >= 18) for count in counts] if terminal == "SOLO"
                             else [count * count / sum(c * c for c in counts) for count in counts])
                 require(all(abs(a - b) <= 1e-10 for a, b in zip(values, expected)), "Incorrect terminal SoS reward")
+                require(sample["stopping_weight"] == 1 and sample["continuation"] == [],
+                        "Terminal bootstrap has a continuation")
         require(all(abs(target[power] - math.fsum(sample["values"][power] for sample in samples)
                         / len(samples)) <= 1e-10 for power in range(7)), "Bootstrap target differs from fresh samples")
         require(type(row["policies"]) is list, "Invalid policies")

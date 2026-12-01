@@ -65,7 +65,7 @@ public final class ArchiveReplayServer implements AutoCloseable {
         Path root = source.toRealPath();
         Map<String, Object> manifest = document(root.resolve("manifest.json"));
         Map<String, Object> overview;
-        if (PolicyMatchApp.SCHEMA.equals(manifest.get("schema"))) {
+        if (Set.of(PolicyMatchApp.SCHEMA, PolicyMatchApp.ENDING_SCHEMA).contains(manifest.get("schema"))) {
             progress.accept("Verifying the completed match before serving it.");
             manifest = ValueDatasetJson.parse(PolicyMatchApp.verify(root, progress));
             var receipts = ValueDatasetJson.object(manifest.get("files"));
@@ -84,10 +84,11 @@ public final class ArchiveReplayServer implements AutoCloseable {
                         List.of(archive(root, reference), archive(root, candidate))));
             }
             overview = object("mode", "MATCH", "lastYear", plan.get("last_year"),
+                    "gameEnder", GameEnder.fromFields(plan).specification(),
                     "rotations", manifest.get("rotations"), "overall", manifest.get("overall"),
                     "endings", manifest.get("endings"),
                     "referenceSettings", plan.get("reference_seat"), "candidateSettings", plan.get("candidate_seat"));
-        } else if (SelfPlayFiles.SCHEMA.equals(manifest.get("schema"))) {
+        } else if (Set.of(SelfPlayFiles.SCHEMA, SelfPlayFiles.ENDING_SCHEMA).contains(manifest.get("schema"))) {
             progress.accept("Verifying the completed game.");
             var game = SelfPlayDataset.open(root);
             entries.add(new Entry(object("id", 0, "power", Nation.ENGLAND.name(),
@@ -96,7 +97,8 @@ public final class ArchiveReplayServer implements AutoCloseable {
             cachedReplay = json(object("entry", entries.getFirst().description(),
                     "games", List.of(display(game, "GAME"))));
             cachedId = 0;
-            overview = object("mode", "GAME", "lastYear", game.configuration().lastYear(),
+            overview = object("mode", "GAME", "lastYear", game.configuration().gameEnder().lastYear(),
+                    "gameEnder", game.configuration().gameEnder().specification(),
                     "termination", game.outcome().termination().name());
         } else {
             throw new IllegalArgumentException("Expected a completed self-play game or policy match");
@@ -201,7 +203,8 @@ public final class ArchiveReplayServer implements AutoCloseable {
                 "value", seat.valueModel().map(value -> object("model", value.model(),
                         "checkpoint", value.checkpoint(), "dataset", value.dataset())).orElse(null))));
         return object("label", label, "id", game.id().toString(), "archiveSha256", game.fingerprint(),
-                "seed", Long.toString(game.configuration().seed()), "lastYear", game.configuration().lastYear(),
+                "seed", Long.toString(game.configuration().seed()), "lastYear", game.configuration().gameEnder().lastYear(),
+                "gameEnder", game.configuration().gameEnder().specification(),
                 "termination", game.outcome().termination().name(),
                 "winner", game.outcome().centerCounts().entrySet().stream().filter(entry -> entry.getValue() >= 18)
                         .map(entry -> entry.getKey().name()).findFirst().orElse(null),

@@ -6,6 +6,7 @@ import agents.execution.*;
 import agents.search.PolicyOutput;
 import domain.Nation;
 import game.StandardGameFactory;
+import game.GameEnder;
 import io.training.SelfPlayFiles;
 import io.training.SelfPlayRecorder;
 import misc.scoring.ScoringSystem;
@@ -32,9 +33,9 @@ public final class SelfPlayGameApp {
         if (args.length != 8)
             throw new IllegalArgumentException(
                     "Usage: SelfPlayGameApp <value-model.bin|baseline> <anchor.bin> <gru-model.bin> "
-                            + "<last-year> <candidates> <iterations> <seed> <new-output-directory>"
+                            + "<last-year|DIPLODOCUS_V1> <candidates> <iterations> <seed> <new-output-directory>"
                             + "\n   or: SelfPlayGameApp --verify <directory>");
-        int lastYear = Integer.parseInt(args[3]);
+        GameEnder gameEnder = GameEnder.parse(args[3]);
         int candidates = Integer.parseInt(args[4]);
         int iterations = Integer.parseInt(args[5]);
         long seed = Long.parseLong(args[6]);
@@ -42,7 +43,7 @@ public final class SelfPlayGameApp {
         if (Files.exists(directory, LinkOption.NOFOLLOW_LINKS))
             throw new FileAlreadyExistsException(directory.toString());
         GameRunner.Options options = options(args[0], Path.of(args[1]), Path.of(args[2]),
-                lastYear, candidates, iterations, seed);
+                gameEnder, candidates, iterations, seed);
         UUID id = gameId(options);
 
         System.out.println("BEGIN PERSISTENT SELF-PLAY");
@@ -70,8 +71,15 @@ public final class SelfPlayGameApp {
             String valuePath, Path anchorPath, Path gruPath,
             int lastYear, int candidates, int iterations, long seed
     ) throws IOException {
+        return options(valuePath, anchorPath, gruPath, GameEnder.fixed(lastYear), candidates, iterations, seed);
+    }
 
-        if (lastYear < 1902)
+    static GameRunner.Options options(
+            String valuePath, Path anchorPath, Path gruPath,
+            GameEnder gameEnder, int candidates, int iterations, long seed
+    ) throws IOException {
+
+        if (!gameEnder.stochastic() && gameEnder.fixedYear() < 1902)
             throw new IllegalArgumentException("Use at least 1902 to exercise nonterminal values");
         AgentModels movement = AgentModels.load(anchorPath, Optional.of(gruPath));
         Optional<NeuralValueModel> value = valuePath.equals("baseline")
@@ -84,7 +92,7 @@ public final class SelfPlayGameApp {
         for (Nation power : Nation.values())
             seats.put(power, settings);
         GameRunner.Options options = new GameRunner.Options(
-                lastYear, seed, ScoringSystem.SUM_OF_SQUARES,
+                gameEnder, seed, ScoringSystem.SUM_OF_SQUARES,
                 MovementProcessor.Policy.JUDGE, 1, Justice.SHUFFLE_SEED_DEFAULT, seats);
         settings.createEvaluator(options, 0);
         return options;

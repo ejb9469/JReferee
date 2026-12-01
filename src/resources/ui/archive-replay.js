@@ -47,8 +47,8 @@ async function start() {
         ? `${catalog.title}: ${catalog.overview.rotations} rotations; final SoS delta `
             + `${percent(overall.mean_delta)} percentage points; rotation SE `
             + `${overall.standard_error === null ? "unavailable" : percent(overall.standard_error) + " points"}. `
-            + `Safety year ${catalog.overview.lastYear}; includes explicit cutoff scores.`
-        : `${catalog.title}: ${catalog.overview.termination}; safety year ${catalog.overview.lastYear}.`;
+            + endingDescription(catalog.overview)
+        : `${catalog.title}: ${catalog.overview.termination}; ${endingDescription(catalog.overview)}`;
     $("#entry").addEventListener("change", () => loadEntry().catch(fail));
     $("#moment").addEventListener("change", () => show(Number($("#moment").value)));
     $("#previous").addEventListener("click", () => show(selected - 1));
@@ -65,6 +65,12 @@ async function start() {
             : selected + (event.key === "ArrowLeft" ? -1 : 1));
     });
     await loadEntry();
+}
+
+function endingDescription(overview) {
+    return overview.gameEnder?.rule === "DIPLODOCUS_V1"
+        ? "Random year-start ending: 20% in 1909-1912, 40% from 1913. Scores follow that rule."
+        : `Fixed final year ${overview.lastYear}; includes explicit cutoff scores.`;
 }
 
 async function loadEntry() {

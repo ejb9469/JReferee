@@ -141,14 +141,25 @@ public record AgentSettings(
                 throw new IllegalArgumentException("The neural value model requires SUM_OF_SQUARES");
             if (this.valueModel.orElseThrow().bootstrap().isPresent())
                 return new BootstrapEvaluator(this.valueModel.orElseThrow(), factory,
-                        options.lastYear(), this.rolloutLimit, seed);
-            return new NeuralRolloutEvaluator(this.valueModel.orElseThrow(), options.lastYear(),
+                        options.gameEnder(), this.rolloutLimit, seed);
+            return new NeuralRolloutEvaluator(this.valueModel.orElseThrow(), options.gameEnder(),
                     generator, factory, this.rolloutCount, this.rolloutLimit, seed,
                     performance.timings());
         }
-        return new RolloutEvaluator(new ScoringEvaluator(options.scoring()),
+        Evaluator rollout = new RolloutEvaluator(new ScoringEvaluator(options.scoring()),
                 generator, factory,
                 this.rolloutCount, this.rolloutLimit, seed, performance.timings());
+        if (!options.gameEnder().stochastic())
+            return rollout;
+        return state -> {
+            options.gameEnder().checkYear(state.moment().year());
+            Evaluator scoring = new ScoringEvaluator(options.scoring());
+            if (options.gameEnder().terminal(state))
+                return scoring.evaluate(state);
+            Map<Nation, Double> continued = rollout.evaluate(state);
+            return options.gameEnder().stoppingWeight(state.moment()) == 0 ? continued
+                    : options.gameEnder().expectation(state.moment().year(), scoring.evaluate(state), continued);
+        };
 
     }
 

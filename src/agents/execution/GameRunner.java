@@ -24,7 +24,9 @@ import java.util.function.Consumer;
  *
  * Every living nation decides from an independent copy of the same starting
  * position. The real game advances only after all actions are collected.
- * A solo takes precedence over the final-year cutoff.
+ * A solo takes precedence over the configured ending rule.
+ *
+ * @author Evan B.
  */
 public final class GameRunner {
 
@@ -33,14 +35,15 @@ public final class GameRunner {
 
     public enum EndReason {  // can be expanded later
         SOLO,
-        YEAR_LIMIT
+        YEAR_LIMIT,
+        STOCHASTIC_END
     }
 
     /**
      * Settings for every seat and every real or speculative game.
      */
     public record Options(
-            int lastYear,
+            GameEnder gameEnder,
             long seed,
             ScoringSystem scoring,
             MovementProcessor.Policy movementPolicy,
@@ -54,9 +57,7 @@ public final class GameRunner {
             Objects.requireNonNull(scoring, "scoring");
             Objects.requireNonNull(movementPolicy, "movementPolicy");
 
-            if (lastYear < Constants.STARTING_YEAR
-                    || lastYear == Integer.MAX_VALUE)
-                throw new IllegalArgumentException("Invalid final year");
+            Objects.requireNonNull(gameEnder, "gameEnder");
 
             if (adjudicationTrials < 1)
                 throw new IllegalArgumentException(
@@ -71,6 +72,16 @@ public final class GameRunner {
 
             agents = Collections.unmodifiableMap(new EnumMap<>(checked));
 
+        }
+
+        public Options(int lastYear, long seed, ScoringSystem scoring, MovementProcessor.Policy movementPolicy,
+                       int adjudicationTrials, long adjudicationSeed, Map<Nation, AgentSettings> agents) {
+            this(GameEnder.fixed(lastYear), seed, scoring, movementPolicy, adjudicationTrials,
+                    adjudicationSeed, agents);
+        }
+
+        public int lastYear() {
+            return this.gameEnder.fixedYear();
         }
 
         /**
@@ -134,10 +145,12 @@ public final class GameRunner {
 
             if (reason == EndReason.SOLO) {
                 validEnding = solo(state) != null;
-            } else {
+            } else if (reason == EndReason.YEAR_LIMIT) {
                 validEnding = solo(state) == null
-                        && state instanceof GameState_Adjustments
-                        && state.moment().year() == options.lastYear();
+                        && options.gameEnder().horizon(state);
+            } else {
+                validEnding = solo(state) == null && options.gameEnder().stochastic()
+                        && options.gameEnder().ended(state, options.seed());
             }
 
             if (!validEnding)
@@ -210,9 +223,7 @@ public final class GameRunner {
         Objects.requireNonNull(decisionObserver, "decisionObserver");
         Objects.requireNonNull(performance, "performance");
 
-        if (initial.moment().year() > options.lastYear())
-            throw new IllegalArgumentException(
-                    "Initial position is beyond the final year");
+        options.gameEnder().checkYear(initial.moment().year());
 
         new ScoringEvaluator(options.scoring()).evaluate(initial);
 
@@ -229,9 +240,8 @@ public final class GameRunner {
 
             if (solo(root) != null) {
                 reason = EndReason.SOLO;
-            } else if (root instanceof GameState_Adjustments
-                    && root.moment().year() == options.lastYear()) {
-                reason = EndReason.YEAR_LIMIT;
+            } else if (options.gameEnder().ended(root, options.seed())) {
+                reason = options.gameEnder().stochastic() ? EndReason.STOCHASTIC_END : EndReason.YEAR_LIMIT;
             }
 
             if (reason != null)
@@ -288,8 +298,8 @@ public final class GameRunner {
                 next = simulator.advance(archive, actions, resolvedAt);
             }
 
-            if (next.moment().compareTo(root.moment()) <= 0
-                    || next.moment().year() > options.lastYear())
+            options.gameEnder().checkYear(next.moment().year());
+            if (next.moment().compareTo(root.moment()) <= 0)
                 throw new IllegalStateException(
                         "Recorded game advanced outside its phase or year limits");
 
@@ -307,16 +317,7 @@ public final class GameRunner {
 
     public static Nation solo(GameState state) {
 
-        Map<Nation, Integer> counts = new EnumMap<>(Nation.class);
-
-        state.board().owners().values().forEach(
-                nation -> counts.merge(nation, 1, Integer::sum));
-
-        for (Nation nation : Nation.values())
-            if (counts.getOrDefault(nation, 0) >= 18)
-                return nation;
-
-        return null;
+        return GameEnder.winner(state);
 
     }
 

@@ -3,6 +3,7 @@ package _app;
 import agents.evaluation.NeuralValueModel;
 import agents.execution.*;
 import domain.Nation;
+import game.GameEnder;
 import io.training.*;
 
 import java.nio.charset.StandardCharsets;
@@ -25,14 +26,14 @@ public final class LearningMatchApp {
         if (args.length != (pair ? 14 : 12) || !pair && !args[0].equals("--prepare"))
             throw new IllegalArgumentException("Usage: LearningMatchApp --prepare "
                     + "<reference-value> <candidate-value> <anchor> <reference-policy> <candidate-policy> "
-                    + "<last-year> <candidates> <iterations> <first-seed> <rotations> <directory>"
+                    + "<last-year|DIPLODOCUS_V1> <candidates> <iterations> <first-seed> <rotations> <directory>"
                     + "\n   or: --pair <index> <plan-sha256> <same arguments>"
                     + "\n   or: --finish <directory>");
         int index = pair ? Integer.parseInt(args[1]) : -1;
         String hash = pair ? args[2] : "";
         args = Arrays.copyOfRange(args, pair ? 3 : 1, args.length);
         GameRunner.Options reference = SelfPlayGameApp.options(
-                args[0], Path.of(args[2]), Path.of(args[3]), Integer.parseInt(args[5]),
+                args[0], Path.of(args[2]), Path.of(args[3]), GameEnder.parse(args[5]),
                 Integer.parseInt(args[6]), Integer.parseInt(args[7]), Long.parseLong(args[8]));
         AgentSettings base = reference.agents().get(Nation.ENGLAND);
         AgentSettings candidate = new AgentSettings(

@@ -1,15 +1,44 @@
 """The finite, versioned learning schedule frozen at initialization."""
 
 from dataclasses import dataclass
+import hashlib
 import math
 
 from neural.self_play_cache import integer, require
 
 
-SCHEMA = "jreferee-policy-value-learning-v1"
-TARGET = "jreferee-movement-bootstrap-sos-v1"
-GAME_SCHEMA = "jreferee-bootstrap-game-v1"
-REQUEST_SCHEMA = "jreferee-bootstrap-game-request-v1"
+SCHEMA = "jreferee-policy-value-learning-v2"
+TARGET = "jreferee-movement-bootstrap-sos-v2"
+GAME_SCHEMA = "jreferee-bootstrap-game-v2"
+REQUEST_SCHEMA = "jreferee-bootstrap-game-request-v2"
+DIPLODOCUS = "DIPLODOCUS_V1"
+EMERGENCY_YEAR = 2000
+
+
+def ending_specification(last_year):
+    if last_year is None:
+        return {"rule": DIPLODOCUS}
+    integer(last_year, 1902, EMERGENCY_YEAR, "last_year")
+    return {"rule": "FIXED_YEAR", "last_year": last_year}
+
+
+def ending_year(specification):
+    require(type(specification) is dict, "Expected game ending specification")
+    if specification == {"rule": DIPLODOCUS}:
+        return None
+    require(set(specification) == {"rule", "last_year"} and specification["rule"] == "FIXED_YEAR",
+            "Unknown game ending rule")
+    return integer(specification["last_year"], 1902, EMERGENCY_YEAR, "last_year")
+
+
+def stopping_weight(year, last_year):
+    integer(year, 1901, EMERGENCY_YEAR, "ending year")
+    return 0.0 if last_year is not None or year < 1909 else 0.2 if year < 1913 else 0.4
+
+
+def stopping_draw(seed, year):
+    raw = hashlib.sha256(f"jreferee-game-ending-v1:{seed}:{year}".encode("ascii")).digest()
+    return (int.from_bytes(raw[:8], "big") >> 11) / (1 << 53)
 
 
 @dataclass(frozen=True)
@@ -17,7 +46,7 @@ class Settings:
     rounds: int = 3
     train_games: int = 32
     validation_games: int = 24
-    last_year: int = 1930
+    last_year: int | None = None
     candidates: int = 8
     iterations: int = 32
     value_samples: int = 8
@@ -47,7 +76,7 @@ class Settings:
     def __post_init__(self):
         bounds = {
             "rounds": (1, 1000), "train_games": (1, 512), "validation_games": (2, 512),
-            "last_year": (1902, 2000), "candidates": (2, 256), "iterations": (2, 10000),
+            "candidates": (2, 256), "iterations": (2, 10000),
             "value_samples": (1, 256), "auxiliary_candidates": (1, 256), "replay_rounds": (1, 1000),
             "buffer_positions": (4, 1_280_000), "epochs": (1, 10000), "max_train_generation_ratio": (1, 6),
             "batch_size": (1, 4096), "value_batch_size": (1, 4096),
@@ -57,6 +86,7 @@ class Settings:
         }
         for name, (low, high) in bounds.items():
             integer(getattr(self, name), low, high, name)
+        ending_specification(self.last_year)
         require(type(self.development) is bool, "Development setting must be boolean")
         require(self.development or self.validation_games >= 24,
                 "Production fitting requires at least 24 independent validation games per round")
@@ -70,6 +100,14 @@ class Settings:
                 "The current evaluation contract uses the same root and auxiliary candidate budget")
         require(self.train_games * min(self.rounds, self.replay_rounds) + self.validation_games <= 1024,
                 "Replay exceeds the existing 1024-dataset policy export bound")
+
+    @property
+    def game_ender(self):
+        return ending_specification(self.last_year)
+
+    @property
+    def ending_argument(self):
+        return DIPLODOCUS if self.last_year is None else str(self.last_year)
 
     @property
     def seed_count(self):

@@ -28,7 +28,7 @@ import java.util.*;
 import static io.training.SelfPlayFiles.object;
 
 /**
- * Typed, replay-checked reading of v1 movement-start JUDGE archives.
+ * Typed, replay-checked reading of fixed-year and stochastic movement-start JUDGE archives.
  * No policy models, search, training, or TEST datasets are opened.
  */
 public final class SelfPlayDataset {
@@ -61,11 +61,21 @@ public final class SelfPlayDataset {
     }
 
     public record Configuration(
-            int lastYear, long seed, int adjudicationTrials, long adjudicationSeed,
+            GameEnder gameEnder, long seed, int adjudicationTrials, long adjudicationSeed,
             Map<Nation, Seat> seats
     ) {
         public Configuration {
+            Objects.requireNonNull(gameEnder, "gameEnder");
             seats = Map.copyOf(seats);
+        }
+
+        public Configuration(int lastYear, long seed, int adjudicationTrials, long adjudicationSeed,
+                             Map<Nation, Seat> seats) {
+            this(GameEnder.fixed(lastYear), seed, adjudicationTrials, adjudicationSeed, seats);
+        }
+
+        public int lastYear() {
+            return this.gameEnder.fixedYear();
         }
     }
 
@@ -95,7 +105,7 @@ public final class SelfPlayDataset {
     public static Configuration configuration(GameRunner.Options options) {
         Map<Nation, Seat> seats = new EnumMap<>(Nation.class);
         options.agents().forEach((power, settings) -> seats.put(power, seat(SelfPlayRecorder.settings(settings))));
-        return new Configuration(options.lastYear(), options.seed(), options.adjudicationTrials(),
+        return new Configuration(options.gameEnder(), options.seed(), options.adjudicationTrials(),
                 options.adjudicationSeed(), seats);
     }
 
@@ -153,11 +163,13 @@ public final class SelfPlayDataset {
     private static GameExample decode(SelfPlayFiles.Snapshot snapshot) throws IOException {
 
         Map<String, Object> run = parse(snapshot.run());
+        GameEnder gameEnder = GameEnder.fromFields(run);
         fields(run, "schema", "game_id", "source", "communication", "reward_contract",
-                "initial_state", "seats", "last_year", "game_seed", "ruleset_id", "scoring",
+                "initial_state", "seats", gameEnder.stochastic() ? "game_ender" : "last_year",
+                "game_seed", "ruleset_id", "scoring",
                 "movement_policy", "adjudication_trials", "adjudication_seed",
                 "type_assignment", "seed_derivation");
-        require(SelfPlayFiles.SCHEMA.equals(text(run, "schema"))
+        require((gameEnder.stochastic() ? SelfPlayFiles.ENDING_SCHEMA : SelfPlayFiles.SCHEMA).equals(text(run, "schema"))
                 && "JREFEREE_SELF_PLAY".equals(text(run, "source"))
                 && "NO_PRESS".equals(text(run, "communication"))
                 && ValueRewardContract.VERSION.equals(text(run, "reward_contract"))
@@ -167,8 +179,6 @@ public final class SelfPlayDataset {
                 "Unsupported type or seed assignment");
         require("JUDGE".equals(text(run, "movement_policy")),
                 "This reader supports only JUDGE archives");
-        int lastYear = positive(run, "last_year");
-        require(lastYear >= Constants.STARTING_YEAR && lastYear < Integer.MAX_VALUE, "Invalid last year");
         int trials = positive(run, "adjudication_trials");
         long adjudicationSeed = longValue(run, "adjudication_seed");
         require(text(run, "ruleset_id").equals("jreferee-agent-v1:JUDGE:" + trials + ":" + adjudicationSeed),
@@ -178,10 +188,10 @@ public final class SelfPlayDataset {
         require(rawSeats.keySet().equals(nationNames(EnumSet.allOf(Nation.class))), "Missing seat settings");
         for (Nation power : Nation.values())
             seats.put(power, seat(map(rawSeats.get(power.name()))));
-        Configuration configuration = new Configuration(lastYear, longValue(run, "game_seed"),
+        Configuration configuration = new Configuration(gameEnder, longValue(run, "game_seed"),
                 trials, adjudicationSeed, seats);
         GameState initial = initial(map(run.get("initial_state")));
-        require(initial.moment().year() <= lastYear, "Initial position is beyond the cutoff");
+        gameEnder.checkYear(initial.moment().year());
         Game game = Game.fromState(initial, new MovementProcessor(MovementProcessor.Policy.JUDGE,
                 trials, adjudicationSeed), new RetreatProcessor(), new AdjustmentProcessor());
         List<Phase> phases = new ArrayList<>();
@@ -194,7 +204,7 @@ public final class SelfPlayDataset {
                 fields(row, "index", "state", "decisions", "board_after");
                 require(integer(row, "index") == phases.size(), "Phase index differs");
                 GameState root = game.snapshot();
-                require(!terminal(root, lastYear), "Recorded a decision after the ending");
+                require(!gameEnder.ended(root, configuration.seed()), "Recorded a decision after the ending");
                 checkState(row.get("state"), root);
                 Map<Nation, LegalOrderCatalog> catalogs = new EnumMap<>(Nation.class);
                 for (Nation power : root.aliveNations())
@@ -208,8 +218,8 @@ public final class SelfPlayDataset {
                 }
                 require(joint.keySet().equals(root.aliveNations()), "Decision coverage differs");
                 GameState successor = simulator.advance(game, joint);
-                require(successor.moment().compareTo(root.moment()) > 0
-                        && successor.moment().year() <= lastYear, "Invalid phase progression");
+                gameEnder.checkYear(successor.moment().year());
+                require(successor.moment().compareTo(root.moment()) > 0, "Invalid phase progression");
                 equivalent(row.get("board_after"), SelfPlayRecorder.state(successor).get("board"),
                         "Adjudicated board differs");
                 phases.add(new Phase(root, decisions, successor));
@@ -220,7 +230,7 @@ public final class SelfPlayDataset {
         fields(ending, "game_id", "runner_reason", "termination", "value_target_eligible",
                 "eventual_sos_target", "cutoff_scores", "winner", "final_state",
                 "center_counts", "phase_count", "decision_count");
-        require(terminal(end, lastYear), "Archive stops before a terminal boundary");
+        require(gameEnder.ended(end, configuration.seed()), "Archive stops before a terminal boundary");
         checkState(ending.get("final_state"), end);
         Map<Nation, Integer> counts = counts(end);
         Map<String, Object> namedCounts = new TreeMap<>();
@@ -229,24 +239,27 @@ public final class SelfPlayDataset {
         Optional<Nation> winner = counts.entrySet().stream().filter(entry -> entry.getValue() >= 18)
                 .map(Map.Entry::getKey).findFirst();
         boolean solo = winner.isPresent();
-        require(text(ending, "runner_reason").equals(solo ? "SOLO" : "YEAR_LIMIT")
-                && text(ending, "termination").equals(solo ? "SOLO" : "ARTIFICIAL_CUTOFF")
+        boolean completed = solo || gameEnder.stochastic();
+        String termination = solo ? "SOLO" : completed ? "RULE_LIMIT" : "ARTIFICIAL_CUTOFF";
+        require(text(ending, "runner_reason").equals(solo ? "SOLO" : completed ? "STOCHASTIC_END" : "YEAR_LIMIT")
+                && text(ending, "termination").equals(termination)
                 && Objects.equals(ending.get("winner"), winner.map(Enum::name).orElse(null))
-                && Boolean.valueOf(solo).equals(ending.get("value_target_eligible")), "Ending classification differs");
+                && Boolean.valueOf(completed).equals(ending.get("value_target_eligible")), "Ending classification differs");
         Map<Nation, Double> scores = ScoringSystem.SUM_OF_SQUARES.rewards(counts);
-        Map<String, Object> rawScores = map(ending.get(solo ? "eventual_sos_target" : "cutoff_scores"));
+        Map<String, Object> rawScores = map(ending.get(completed ? "eventual_sos_target" : "cutoff_scores"));
         require(rawScores.keySet().equals(nationNames(EnumSet.allOf(Nation.class))), "Missing score components");
         for (Nation power : Nation.values())
             require(Math.abs(number(rawScores.get(power.name())) - scores.get(power)) <= 1e-12,
                     "Final SoS differs for " + power);
-        require(ending.get(solo ? "cutoff_scores" : "eventual_sos_target") == null, "Mixed target kinds");
+        require(ending.get(completed ? "cutoff_scores" : "eventual_sos_target") == null, "Mixed target kinds");
         require(integer(ending, "phase_count") == phases.size()
                         && integer(ending, "decision_count") == phases.stream().mapToInt(p -> p.decisions().size()).sum(),
                 "Final counts differ");
         ValueOutcome outcome = new ValueOutcome(
-                solo ? ValueOutcome.Termination.SOLO : ValueOutcome.Termination.ARTIFICIAL_CUTOFF,
+                ValueOutcome.Termination.valueOf(termination),
                 ValueOutcome.Evidence.REPLAY_VERIFIED, end.moment(), counts,
-                Optional.of("SUM_OF_SQUARES"), Optional.of("lastYear=" + lastYear),
+                Optional.of("SUM_OF_SQUARES"), Optional.of(gameEnder.stochastic()
+                ? GameEnder.DIPLODOCUS : "lastYear=" + gameEnder.fixedYear()),
                 "self-play replay; archive=" + snapshot.fingerprint());
         Map<String, Object> identity = new TreeMap<>(run);
         identity.remove("game_id");
@@ -472,11 +485,6 @@ public final class SelfPlayDataset {
                 + (state instanceof GameState_Retreats retreats ? retreats.movementResult().dislodgements().size() : 0);
         require(units <= 34, "More than 34 units");
         equivalent(raw, SelfPlayRecorder.state(state), "Recorded state differs from replay");
-    }
-
-    private static boolean terminal(GameState state, int lastYear) {
-        return counts(state).values().stream().anyMatch(count -> count >= 18)
-                || state instanceof GameState_Adjustments && state.moment().year() == lastYear;
     }
 
     private static Map<Nation, Integer> counts(GameState state) {

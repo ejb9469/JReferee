@@ -133,7 +133,7 @@ def initialize(output, settings, java_home, classpath, initial_policy, anchor, v
         "schema": SCHEMA, "run_id": run_id, "settings": asdict(settings), "seeds": seeds,
         "rounds": rounds, "evaluation": evaluation, "java": java, "java_receipt": receipt(java),
         "python_environment": python_environment(),
-        "classpath": jars, "inputs": pins, "target_contract": TARGET,
+        "classpath": jars, "inputs": pins, "target_contract": TARGET, "game_ender": settings.game_ender,
         "policy_initialization": "PARENT_LEARNER" if parent else "FROZEN_INCUMBENT",
         "value_initialization": "PARENT_LEARNER" if parent else "FROZEN_INCUMBENT_WEIGHTS",
         "anchor_updated": False, "automatic_promotion": False,
@@ -163,8 +163,8 @@ def continue_learning(source, output, settings=None):
     with locked(source / ".run.lock"):
         plan, previous = load(source)
         settings = previous if settings is None else settings
-        require(settings.last_year == previous.last_year and settings.seed == previous.seed,
-                "Continuation requires the same value horizon and policy split-seed contract")
+        require(settings.game_ender == previous.game_ender and settings.seed == previous.seed,
+                "Continuation requires the same ending rule and policy split-seed contract")
         parent, _ = snapshot_path(source, previous.rounds)
         classpath = os.pathsep.join(str(relative_file(source, pin["file"])) for pin in plan["classpath"])
         return initialize(output, settings, Path(plan["java"]).parent.parent, classpath,
@@ -181,6 +181,7 @@ def load(run):
             and plan["target_contract"] == TARGET and plan["automatic_promotion"] is False,
             "Incompatible learning protocol")
     settings = Settings(**plan["settings"])
+    require(plan["game_ender"] == settings.game_ender, "Frozen ending rule differs")
     rounds, evaluation = settings.schedule(int(plan["seeds"]["first"]))
     require(plan["rounds"] == rounds and plan["evaluation"] == evaluation
             and plan["seeds"]["count"] == settings.seed_count
@@ -290,7 +291,7 @@ def initial_snapshot(run, plan, settings):
     write_json(directory / "training.json", {
         "schema": "jreferee-bootstrap-initialization-v1", "complete": True,
         "initial_value": source, "weights_changed": False, "training_performed": False,
-        "target_contract": TARGET, "protocol_sha256": protocol, "last_year": settings.last_year,
+        "target_contract": TARGET, "protocol_sha256": protocol, "game_ender": settings.game_ender,
         "parent": plan["parent"], "optimizer_carried_forward": plan["parent"] is not None,
     })
     cases, count = value_cases(specification=specification)
@@ -299,6 +300,8 @@ def initial_snapshot(run, plan, settings):
     parity(run, plan, directory)
     process(java_command(run, plan) + ["testing.selfcheck.BootstrapLearningSelfCheck"],
             directory / "bootstrap-selfcheck.log", run, "BOOTSTRAP CONTRACT")
+    process(java_command(run, plan) + ["testing.selfcheck.GameEnderSelfCheck"],
+            directory / "ending-selfcheck.log", run, "ENDING CONTRACT")
     seal_snapshot(run, 0, directory, identity)
     return snapshot_path(run, 0)
 
@@ -309,7 +312,7 @@ def request_for(run, plan, settings, round_number, game, parent):
 
     return {
         "schema": REQUEST_SCHEMA, "seed": game["seed"], "split": game["split"], "round": round_number,
-        "protocol_sha256": receipt(Path(run) / "protocol.json")["sha256"], "last_year": settings.last_year,
+        "protocol_sha256": receipt(Path(run) / "protocol.json")["sha256"], "game_ender": settings.game_ender,
         "candidates": settings.candidates, "iterations": settings.iterations,
         "value_samples": settings.value_samples, "auxiliary_candidates": settings.auxiliary_candidates,
         "exploration": settings.exploration, "profile": settings.profile,

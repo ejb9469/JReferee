@@ -10,7 +10,7 @@ from .experiment import (
     attempt, completed, java_command, load, publish, snapshot_path, status,
 )
 from .runtime import parallel, process
-from .settings import SCHEMA
+from .settings import SCHEMA, ending_specification
 
 
 T_975 = (
@@ -62,7 +62,8 @@ def evaluate(run):
                     and result["incumbent_policy"] == receipt(run / "assets/incumbent/policy-java/model.bin")
                     and result["incumbent_value"] == receipt(run / "assets/incumbent/value.bin")
                     and result["incumbent_updated"] is False and result["promotion_performed"] is False
-                    and result["evaluation_archives_used_for_training"] is False,
+                    and result["evaluation_archives_used_for_training"] is False
+                    and result["game_ender"] == settings.game_ender,
                     "Evaluation differs from its frozen challenger or protocol")
             if result["state"] == "COMPLETED":
                 match = relative_file(run, result["match"])
@@ -95,6 +96,7 @@ def evaluate(run):
             "incumbent_policy": receipt(run / "assets/incumbent/policy-java/model.bin"),
             "incumbent_value": receipt(run / "assets/incumbent/value.bin"),
             "incumbent_updated": False, "promotion_performed": False, "evaluation_archives_used_for_training": False,
+            "game_ender": settings.game_ender,
         }
         if candidate_meta["inference_identities"] == initial_meta["inference_identities"]:
             result = {**common, "state": "SKIPPED_NO_TRAINED_CHANGE", "games": 0,
@@ -113,7 +115,7 @@ def evaluate(run):
         arguments = [
             run / "assets/incumbent/value.bin", candidate / "value-java/model.bin",
             run / "assets/anchor.bin", run / "assets/incumbent/policy-java/model.bin",
-            candidate / "policy-java/model.bin", settings.last_year, settings.candidates,
+            candidate / "policy-java/model.bin", settings.ending_argument, settings.candidates,
             settings.evaluation_iterations, plan["evaluation"]["first_seed"], settings.rotations, match,
         ]
         java = java_command(run, plan)
@@ -122,9 +124,13 @@ def evaluate(run):
                     work / "prepare.log", run, "EVALUATION PLAN")
             publish(container, match / "plan.json")
         match_plan = read_json(match / "plan.json")
+        require(("game_ender" in match_plan) != ("last_year" in match_plan),
+                "Evaluation ending contract is missing or ambiguous")
+        ending = (match_plan["game_ender"] if "game_ender" in match_plan
+                  else ending_specification(match_plan["last_year"]))
         require(match_plan["comparison"] == "POLICY_VALUE" and match_plan["evaluation_only"] is True
                 and match_plan["first_pair_seed"] == plan["evaluation"]["first_seed"]
-                and match_plan["last_year"] == settings.last_year and match_plan["rotations"] == settings.rotations,
+                and ending == settings.game_ender and match_plan["rotations"] == settings.rotations,
                 "Evaluation schedule differs")
         for role, policy_path, value_path in (
             ("reference", run / "assets/incumbent/policy-java/model.bin", run / "assets/incumbent/value.bin"),

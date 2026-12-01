@@ -18,15 +18,82 @@ from training.artifacts import read_json, receipt, write_json
 from training.data import GameTargets, ReplayData
 from training.evaluation import evaluate
 from training.experiment import execute, initialize, load, read_collection, snapshot_path
-from training.models import identities, load_value
+from training.models import identities, load_value, import_value
 from training.runtime import jdk, process
-from training.settings import Settings
+from training.settings import Settings, stopping_draw, stopping_weight
 from training.tests.fixtures import models
 
 
 @unittest.skipUnless(os.environ.get("JAVA_HOME") and os.environ.get("JREFEREE_TEST_CLASSPATH"),
                      "Set JAVA_HOME and JREFEREE_TEST_CLASSPATH for the real-engine integration")
 class IntegrationTest(unittest.TestCase):
+    def test_stochastic_learning_weights_model_contract_and_paired_endings(self):
+        with tempfile.TemporaryDirectory(prefix="jreferee-stochastic-test-") as temporary:
+            root = Path(temporary)
+            fixtures = root / "fixtures"
+            java, _ = jdk(os.environ["JAVA_HOME"])
+            classpath = os.environ["JREFEREE_TEST_CLASSPATH"]
+            process([java, "-Xmx1g", "-cp", classpath, "testing.selfcheck.BootstrapLearningSelfCheck",
+                     "--fixtures", fixtures], root / "fixtures.log", root, "FIXTURES")
+            models(fixtures)
+            settings = Settings(development=True, device="cpu", rounds=1, train_games=2, validation_games=2,
+                                candidates=2, auxiliary_candidates=2, iterations=2, value_samples=2,
+                                evaluation_iterations=2, rotations=2, workers=2, threads=1,
+                                batch_size=8, value_batch_size=8, warmup_steps=0, epochs=1)
+            run = root / "run"
+            plan = initialize(run, settings, os.environ["JAVA_HOME"], classpath, fixtures / "policy.pt",
+                              fixtures / "anchor.bin", fixtures / "value.bin", fixtures / "policy-java",
+                              root / "seeds.sqlite3", 80000)
+            execute(run)
+            games = read_collection(run, plan, settings, 1)
+            weighted = [(game, index) for game in games
+                        for index, line in enumerate((game.path / "positions.jsonl").read_text(
+                            encoding="utf-8").splitlines())
+                        if any(sample["termination"] == "CONTINUATION" and sample["stopping_weight"] > 0
+                               for sample in json.loads(line)["samples"])]
+            self.assertTrue(weighted, "Real collection did not exercise an annual stopping expectation")
+            final, _ = snapshot_path(run, 1)
+            protocol = receipt(run / "protocol.json")["sha256"]
+            with self.assertRaisesRegex(ValueError, "contract"):
+                load_value(final / "value.pt", protocol, 1902)
+            restored, _, _ = import_value(final / "value-java/model.bin")
+            trained, _, _ = load_value(final / "value.pt", protocol, None)
+            self.assertTrue(all(torch.equal(a, b) for a, b in zip(restored.parameters(), trained.parameters())))
+            evaluation = evaluate(run)
+            match = run / evaluation["match"]
+            manifest = read_json(match / "manifest.json")
+            self.assertEqual(read_json(match / "plan.json")["game_ender"], settings.game_ender)
+            self.assertEqual(manifest["schema"], "jreferee-policy-match-v2")
+            for counts in manifest["endings"].values():
+                self.assertEqual(counts["cutoff_games"], 0)
+                self.assertEqual(counts["games"], counts["solo_games"] + counts["stochastic_games"])
+            rows = [json.loads(line) for line in (match / "games.jsonl").read_text(encoding="utf-8").splitlines()]
+            self.assertTrue(any(row["termination"] == "RULE_LIMIT" for row in rows))
+            for row in rows:
+                seed = int(row["game_seed"])
+                stop = next(year for year in range(1909, 2001)
+                            if stopping_draw(seed, year) < stopping_weight(year, None))
+                if row["termination"] == "RULE_LIMIT":
+                    self.assertEqual((row["final_year"], row["final_phase"]), (stop, "SPRING_MOVEMENT"))
+                else:
+                    self.assertLess(row["final_year"], stop)
+            self.assertEqual(evaluate(run), evaluation)
+            victim, index = weighted[0]
+            bad = root / "bad-targets"
+            shutil.copytree(victim.path, bad)
+            lines = (bad / "positions.jsonl").read_text(encoding="utf-8").splitlines()
+            row = json.loads(lines[index])
+            sample = next(sample for sample in row["samples"]
+                          if sample["termination"] == "CONTINUATION" and sample["stopping_weight"] > 0)
+            sample["stopping_weight"] = 0.0
+            lines[index] = json.dumps(row)
+            (bad / "positions.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+            altered = read_json(bad / "manifest.json")
+            altered["files"]["positions.jsonl"] = receipt(bad / "positions.jsonl")
+            write_json(bad / "manifest.json", altered, replace=True)
+            with self.assertRaisesRegex(ValueError, "ending weights"):
+                GameTargets(bad)
+
     def test_two_rounds_resume_independent_validation_joint_match_and_tampering(self):
         with tempfile.TemporaryDirectory(prefix="jreferee-learning-test-") as temporary:
             root = Path(temporary)

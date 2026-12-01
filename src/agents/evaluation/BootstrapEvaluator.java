@@ -11,45 +11,66 @@ import java.util.*;
 import java.util.function.Function;
 
 /**
- * Undiscounted finite-horizon values at the next movement decision.
+ * Values at the next movement, conditional on surviving its year-start draw.
  * Retreats and adjustments use uniform candidate sampling in this contract.
  */
 public final class BootstrapEvaluator implements Evaluator {
 
     public static final String CONTRACT = "jreferee-movement-bootstrap-sos-v1";
+    public static final String ENDING_CONTRACT = "jreferee-movement-bootstrap-sos-v2";
     public static final String NAME = "BOOTSTRAP_NEXT_MOVEMENT_UNIFORM_AUXILIARY";
 
-    public record Observation(GameState state, Map<Nation, Double> values, String termination) {
+    public record Observation(GameState state, Map<Nation, Double> values, String termination,
+                              double stoppingWeight, Map<Nation, Double> continuation) {
         public Observation {
             Objects.requireNonNull(state, "state");
             values = Map.copyOf(values);
+            continuation = Map.copyOf(continuation);
             if (!Set.of("CONTINUATION", "SOLO", "HORIZON").contains(termination))
                 throw new IllegalArgumentException("Unknown bootstrap termination");
             checkValues(values);
+            if (!Double.isFinite(stoppingWeight) || stoppingWeight < 0 || stoppingWeight > 1)
+                throw new IllegalArgumentException("Invalid stopping weight");
+            if (termination.equals("CONTINUATION"))
+                checkValues(continuation);
+            else if (!continuation.isEmpty() || stoppingWeight != 1)
+                throw new IllegalArgumentException("Terminal observations have no continuation");
         }
     }
 
     private final Evaluator leaf;
     private final Function<GameState, Game> factory;
-    private final int lastYear, candidates;
+    private final GameEnder gameEnder;
+    private final int candidates;
     private final long seed;
 
     public BootstrapEvaluator(Evaluator leaf, Function<GameState, Game> factory,
                               int lastYear, int candidates, long seed) {
+        this(leaf, factory, GameEnder.fixed(lastYear), candidates, seed);
+    }
+
+    public BootstrapEvaluator(Evaluator leaf, Function<GameState, Game> factory,
+                              GameEnder gameEnder, int candidates, long seed) {
         this.leaf = Objects.requireNonNull(leaf, "leaf");
         this.factory = Objects.requireNonNull(factory, "factory");
-        if (lastYear < 1902 || lastYear == Integer.MAX_VALUE || candidates < 1)
+        if (candidates < 1)
             throw new IllegalArgumentException("Invalid bootstrap horizon or auxiliary budget");
-        this.lastYear = lastYear;
+        this.gameEnder = Objects.requireNonNull(gameEnder, "gameEnder");
         this.candidates = candidates;
         this.seed = seed;
     }
 
     public BootstrapEvaluator(NeuralValueModel model, Function<GameState, Game> factory,
                               int lastYear, int candidates, long seed) {
-        this(state -> model.predict(state.moment(), state.board()), factory, lastYear, candidates, seed);
-        if (model.bootstrap().isEmpty() || model.bootstrap().orElseThrow().lastYear() != lastYear)
-            throw new IllegalArgumentException("Bootstrap value horizon differs from the game");
+        this(model, factory, GameEnder.fixed(lastYear), candidates, seed);
+    }
+
+    public BootstrapEvaluator(NeuralValueModel model, Function<GameState, Game> factory,
+                              GameEnder gameEnder, int candidates, long seed) {
+        this(state -> model.predict(state.moment(), state.board()), factory, gameEnder, candidates, seed);
+        if (model.bootstrap().isEmpty()
+                || !model.bootstrap().orElseThrow().gameEnder().equals(gameEnder))
+            throw new IllegalArgumentException("Bootstrap value ending rule differs from the game");
     }
 
     @Override
@@ -59,24 +80,24 @@ public final class BootstrapEvaluator implements Evaluator {
 
     public Observation observe(GameState state) {
         Objects.requireNonNull(state, "state");
-        if (state.moment().year() > this.lastYear)
-            throw new IllegalArgumentException("Bootstrap position exceeds the horizon");
+        this.gameEnder.checkYear(state.moment().year());
         Game game = Objects.requireNonNull(this.factory.apply(state), "game");
         if (game.getSnapshot() != null || !game.snapshot().equals(state))
             throw new IllegalStateException("Bootstrap game differs from its input");
         Random random = new Random(this.seed);
         Simulator simulator = new Simulator();
         GameState current = state;
-        while (!terminal(current, this.lastYear) && !(current instanceof GameState_Movement)) {
+        while (!this.gameEnder.terminal(current) && !(current instanceof GameState_Movement)) {
             GameState next = simulator.advance(game, auxiliary(current, this.candidates, random));
-            if (next.moment().compareTo(current.moment()) <= 0 || next.moment().year() > this.lastYear)
+            this.gameEnder.checkYear(next.moment().year());
+            if (next.moment().compareTo(current.moment()) <= 0)
                 throw new IllegalStateException("Auxiliary transition exceeded its boundary");
             current = next;
         }
-        if (terminal(current, this.lastYear))
+        if (this.gameEnder.terminal(current))
             return new Observation(current,
                     new ScoringEvaluator(ScoringSystem.SUM_OF_SQUARES).evaluate(current),
-                    GameRunner.solo(current) != null ? "SOLO" : "HORIZON");
+                    GameRunner.solo(current) != null ? "SOLO" : "HORIZON", 1, Map.of());
         Map<Nation, Double> predicted = this.leaf.evaluate(current);
         checkValues(predicted);
         double mass = current.aliveNations().stream().mapToDouble(predicted::get).sum();
@@ -85,12 +106,14 @@ public final class BootstrapEvaluator implements Evaluator {
         Map<Nation, Double> values = new EnumMap<>(Nation.class);
         for (Nation nation : Nation.values())
             values.put(nation, current.aliveNations().contains(nation) ? predicted.get(nation) / mass : 0.0);
-        return new Observation(current, values, "CONTINUATION");
+        double weight = this.gameEnder.stoppingWeight(current.moment());
+        Map<Nation, Double> expected = weight == 0 ? values : this.gameEnder.expectation(
+                current.moment().year(), GameEnder.scores(current), values);
+        return new Observation(current, expected, "CONTINUATION", weight, values);
     }
 
     public static boolean terminal(GameState state, int lastYear) {
-        return !(state instanceof GameState_Retreats) && GameRunner.solo(state) != null
-                || state instanceof GameState_Adjustments && state.moment().year() == lastYear;
+        return GameEnder.fixed(lastYear).terminal(state);
     }
 
     public static Map<Nation, ActionCandidate> auxiliary(GameState state, int limit, Random random) {

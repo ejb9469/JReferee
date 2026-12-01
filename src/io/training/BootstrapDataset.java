@@ -28,16 +28,17 @@ import static io.training.SelfPlayFiles.object;
  */
 public final class BootstrapDataset {
 
-    public static final String SCHEMA           = "jreferee-bootstrap-game-v1";
-    public static final String REQUEST_SCHEMA   = "jreferee-bootstrap-game-request-v1";
+    public static final String SCHEMA           = "jreferee-bootstrap-game-v2";
+    public static final String REQUEST_SCHEMA   = "jreferee-bootstrap-game-request-v2";
 
     private BootstrapDataset() { }
 
     public record Request(Map<String, Object> document, long seed, String split, int round,
-                          String protocol, int lastYear, PolicyValueSearch.Settings search,
+                          String protocol, GameEnder gameEnder, PolicyValueSearch.Settings search,
                           Path anchor, Path policy, Path value) {
         public Request {
             document = Map.copyOf(document);
+            Objects.requireNonNull(gameEnder, "gameEnder");
             if (seed < 0 || round < 1 || !Set.of("TRAIN", "VALIDATION").contains(split)
                     || !protocol.matches("[0-9a-f]{64}"))
                 throw new IllegalArgumentException("Invalid learning game identity");
@@ -49,7 +50,7 @@ public final class BootstrapDataset {
             throw new IOException("Invalid learning request file");
         Map<String, Object> row = ValueDatasetJson.parse(Files.readString(path, StandardCharsets.UTF_8));
         if (!row.keySet().equals(Set.of("schema", "seed", "split", "round", "protocol_sha256",
-                "last_year", "candidates", "iterations", "value_samples", "auxiliary_candidates",
+                "game_ender", "candidates", "iterations", "value_samples", "auxiliary_candidates",
                 "exploration", "profile", "anchor", "policy", "value"))
                 || !REQUEST_SCHEMA.equals(row.get("schema")))
             throw new IOException("Unsupported learning game request");
@@ -60,7 +61,8 @@ public final class BootstrapDataset {
                 TrainingSearchProfile.valueOf(ValueDatasetJson.text(row, "profile")));
         return new Request(row, Long.parseLong(ValueDatasetJson.text(row, "seed")),
                 ValueDatasetJson.text(row, "split"), number(row, "round"),
-                ValueDatasetJson.text(row, "protocol_sha256"), number(row, "last_year"), settings,
+                ValueDatasetJson.text(row, "protocol_sha256"),
+                GameEnder.from(ValueDatasetJson.object(row.get("game_ender"))), settings,
                 pinned(row, "anchor"), pinned(row, "policy"), pinned(row, "value"));
     }
 
@@ -96,7 +98,7 @@ public final class BootstrapDataset {
                 .protocolSha256().equals(request.protocol()))
             throw new IllegalArgumentException("Value snapshot belongs to another learning protocol");
         PolicyValueSearch search = new PolicyValueSearch(
-                movement, value, BootstrapDataset::game, request.lastYear(), request.search());
+                movement, value, BootstrapDataset::game, request.gameEnder(), request.search());
         Files.createDirectory(output);
         writeJson(output.resolve("request.json"), request.document());
         Files.writeString(output.resolve("movement-specification.json"), NeuralMovementSpec.toJson(),
@@ -110,11 +112,10 @@ public final class BootstrapDataset {
         int positions = 0, policies = 0;
         try (BufferedWriter records = Files.newBufferedWriter(output.resolve("positions.jsonl"),
                 StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW)) {
-            while (!BootstrapEvaluator.terminal(game.snapshot(), request.lastYear())) {
+            while (!request.gameEnder().ended(game.snapshot(), request.seed())) {
                 GameWorkerTasks.checkInterrupted();
                 GameState root = game.snapshot();
-                if (root.moment().year() > request.lastYear())
-                    throw new IllegalStateException("Learning game exceeded its horizon");
+                request.gameEnder().checkYear(root.moment().year());
                 Map<Nation, ActionCandidate> actions;
                 long seed = GameRunner.decisionSeed(request.seed(), root.moment(), Nation.ENGLAND, 0);
                 if (root instanceof GameState_Movement state) {
@@ -138,11 +139,13 @@ public final class BootstrapDataset {
         Game replay = game(initial);
         for (Step step : steps) {
             GameWorkerTasks.checkInterrupted();
-            if (!sameState(replay.snapshot(), step.before())
+            if (request.gameEnder().ended(replay.snapshot(), request.seed())
+                    || !sameState(replay.snapshot(), step.before())
                     || !sameState(simulator.advance(replay, step.actions()), step.after()))
                 throw new IOException("Learning game failed replay at " + step.before().moment());
         }
-        if (!sameState(replay.snapshot(), game.snapshot()) || positions == 0 || policies == 0)
+        if (!sameState(replay.snapshot(), game.snapshot())
+                || !request.gameEnder().ended(replay.snapshot(), request.seed()) || positions == 0 || policies == 0)
             throw new IOException("Learning game has incomplete targets or replay");
         List<Map<String, Object>> history = steps.stream().map(step -> object(
                 "before", SelfPlayRecorder.state(step.before()),
@@ -158,13 +161,15 @@ public final class BootstrapDataset {
                 "value-specification.json", "positions.jsonl", "history.json"))
             files.put(name, receipt(output.resolve(name)));
         writeJson(output.resolve("manifest.pending"), object(
-                "schema", SCHEMA, "complete", true, "target_contract", BootstrapEvaluator.CONTRACT,
+                "schema", SCHEMA, "complete", true, "target_contract", BootstrapEvaluator.ENDING_CONTRACT,
                 "discount", 1, "value_estimator", "FRESH_PRODUCT_POPULATION_SAMPLES",
                 "policy_target", "SAMPLED_LAMBDA_AVERAGE_SEARCH_POLICY",
                 "split", request.split(), "seed", Long.toString(request.seed()), "round", request.round(),
                 "protocol_sha256", request.protocol(), "positions", positions, "policy_roots", policies,
                 "replay_verified", true, "historical_payloads_opened", false, "evaluation_only", false,
-                "termination", GameRunner.solo(game.snapshot()) != null ? "SOLO" : "HORIZON",
+                "game_ender", request.gameEnder().specification(),
+                "termination", GameRunner.solo(game.snapshot()) != null ? "SOLO"
+                        : request.gameEnder().stochastic() ? "STOCHASTIC_END" : "HORIZON",
                 "files", files));
         Files.move(output.resolve("manifest.pending"), output.resolve("manifest.json"),
                 StandardCopyOption.ATOMIC_MOVE);
@@ -205,7 +210,9 @@ public final class BootstrapDataset {
             sample.actions().forEach((nation, action) -> actions.put(nation.name(), action));
             return object("actions", actions, "board", rows(encoded.board(), 4),
                     "context", List.of(encoded.phase(), encoded.year()),
-                    "termination", next.termination(), "values", values(next.values()));
+                    "termination", next.termination(), "values", values(next.values()),
+                    "stopping_weight", next.stoppingWeight(),
+                    "continuation", next.continuation().isEmpty() ? List.of() : values(next.continuation()));
         }).toList();
         return object("index", index, "board", rows(input.board(), 4),
                 "context", List.of(input.phase(), input.year()), "policies", policies,

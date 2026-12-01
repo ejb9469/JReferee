@@ -1,5 +1,6 @@
 package io.training;
 
+import game.GameEnder;
 import io.json.JsonAccess;
 import io.json.JsonEscaper;
 import io.json.JsonReader;
@@ -19,6 +20,7 @@ import java.util.*;
 public final class SelfPlayFiles implements AutoCloseable {
 
     public static final String SCHEMA = "jreferee-self-play-v1";
+    public static final String ENDING_SCHEMA = "jreferee-self-play-v2";
     private static final int MAX_FILE_BYTES = 64 * 1024 * 1024;
     private static final List<String> PAYLOADS = List.of("run.json", "phases.jsonl", "outcome.json");
     private static final JsonAccess JSON = new JsonAccess(
@@ -27,6 +29,7 @@ public final class SelfPlayFiles implements AutoCloseable {
     private final Path directory;
     private final BufferedWriter phases;
     private final String gameId;
+    private final String schema;
     private int phaseCount;
     private int decisionCount;
     private boolean closed;
@@ -41,7 +44,8 @@ public final class SelfPlayFiles implements AutoCloseable {
 
         this.directory = Objects.requireNonNull(directory, "directory");
         this.gameId = text(run, "game_id");
-        require(SCHEMA.equals(text(run, "schema")), "Unsupported run schema");
+        this.schema = text(run, "schema");
+        require(Set.of(SCHEMA, ENDING_SCHEMA).contains(this.schema), "Unsupported run schema");
         String document = json(run);
         Files.createDirectory(directory);
         write("run.json", document);
@@ -86,7 +90,7 @@ public final class SelfPlayFiles implements AutoCloseable {
             byte[] bytes = read(this.directory.resolve(name));
             receipts.put(name, object("bytes", bytes.length, "sha256", hash(bytes)));
         }
-        Map<String, Object> manifest = object("schema", SCHEMA, "game_id", this.gameId,
+        Map<String, Object> manifest = object("schema", this.schema, "game_id", this.gameId,
                 "files", receipts);
         Summary summary = verifyPayloads(this.directory, manifest).summary();
         write("manifest.pending", json(manifest));
@@ -117,11 +121,12 @@ public final class SelfPlayFiles implements AutoCloseable {
 
     private static Snapshot verifyPayloads(Path directory, Map<String, Object> manifest) throws IOException {
 
-        require(SCHEMA.equals(text(manifest, "schema")), "Unsupported archive schema");
+        String schema = text(manifest, "schema");
+        require(Set.of(SCHEMA, ENDING_SCHEMA).contains(schema), "Unsupported archive schema");
         Map<String, Object> receipts = JSON.object(manifest.get("files"), "files");
         require(receipts.keySet().equals(new HashSet<>(PAYLOADS)), "Unexpected archive payloads");
         Map<String, byte[]> payloads = new LinkedHashMap<>();
-        StringBuilder identity = new StringBuilder(SCHEMA);
+        StringBuilder identity = new StringBuilder(schema);
         for (String name : PAYLOADS) {
             Map<String, Object> receipt = JSON.object(receipts.get(name), name);
             byte[] bytes = read(directory.resolve(name));
@@ -134,7 +139,7 @@ public final class SelfPlayFiles implements AutoCloseable {
         Map<String, Object> outcome = parse(payloads.get("outcome.json"));
         String id = text(manifest, "game_id");
         UUID.fromString(id);
-        require(SCHEMA.equals(text(run, "schema")) && id.equals(text(run, "game_id"))
+        require(schema.equals(text(run, "schema")) && id.equals(text(run, "game_id"))
                 && id.equals(text(outcome, "game_id")), "Archive identities differ");
         int phases = 0, decisions = 0;
         String lines = utf8(payloads.get("phases.jsonl"));
@@ -151,12 +156,14 @@ public final class SelfPlayFiles implements AutoCloseable {
                 && decisions == integer(outcome, "decision_count"), "Archive counts differ");
         String termination = text(outcome, "termination");
         boolean solo = termination.equals("SOLO");
-        require(solo || termination.equals("ARTIFICIAL_CUTOFF"), "Unsupported termination");
+        boolean completed = solo || ENDING_SCHEMA.equals(schema) && termination.equals("RULE_LIMIT")
+                && !run.containsKey("last_year") && GameEnder.diplodocus().specification().equals(run.get("game_ender"));
+        require(completed || termination.equals("ARTIFICIAL_CUTOFF"), "Unsupported termination");
         require(outcome.containsKey("eventual_sos_target")
                 && outcome.containsKey("cutoff_scores"), "Missing outcome target fields");
-        require(Boolean.valueOf(solo).equals(outcome.get("value_target_eligible")),
+        require(Boolean.valueOf(completed).equals(outcome.get("value_target_eligible")),
                 "Target eligibility differs from termination");
-        require(solo ? outcome.get("eventual_sos_target") != null && outcome.get("cutoff_scores") == null
+        require(completed ? outcome.get("eventual_sos_target") != null && outcome.get("cutoff_scores") == null
                         : outcome.get("eventual_sos_target") == null && outcome.get("cutoff_scores") != null,
                 "Cutoff scores and eventual targets must remain separate");
         return new Snapshot(new Summary(id, phases, decisions, termination),

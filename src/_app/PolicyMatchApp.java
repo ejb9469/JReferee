@@ -4,6 +4,7 @@ import agents.evaluation.NeuralValueModel;
 import agents.execution.*;
 import domain.Nation;
 import game.GameMoment;
+import game.GameEnder;
 import game.StandardGameFactory;
 import io.json.JsonReader;
 import io.training.*;
@@ -31,6 +32,7 @@ public final class PolicyMatchApp {
     // Schedule and statistics \\
 
     public static final String SCHEMA = "jreferee-policy-match-v1";
+    public static final String ENDING_SCHEMA = "jreferee-policy-match-v2";
     public static final int MAX_ROTATIONS = 32;
 
     public enum Side { REFERENCE, CANDIDATE }
@@ -145,7 +147,7 @@ public final class PolicyMatchApp {
         System.out.println("Reference: " + base);
         System.out.println("Candidate: " + candidate);
         System.out.println("Rotations=" + rotations + "; pairs=" + rotations * 7
-                + "; games=" + rotations * 14 + "; last-year=" + reference.lastYear());
+                + "; games=" + rotations * 14 + "; ending=" + reference.gameEnder().specification());
         System.out.println("A year limit is an artificial cutoff, not an agreed draw.");
         System.out.println("Evaluation only: no training cache, historical TEST access or promotion.");
         long started = System.nanoTime();
@@ -158,7 +160,7 @@ public final class PolicyMatchApp {
     static GameRunner.Options reference(String[] args, boolean values) throws IOException {
         return SelfPlayGameApp.options(
                 args[0], Path.of(args[values ? 2 : 1]), Path.of(args[values ? 3 : 2]),
-                Integer.parseInt(args[4]), Integer.parseInt(args[5]), Integer.parseInt(args[6]),
+                GameEnder.parse(args[4]), Integer.parseInt(args[5]), Integer.parseInt(args[6]),
                 Long.parseLong(args[7]));
     }
 
@@ -179,7 +181,7 @@ public final class PolicyMatchApp {
         System.out.println("Paired final SoS: " + SelfPlayFiles.json(overall));
         System.out.println("Endings: " + SelfPlayFiles.json(report.get("endings")));
         System.out.println("Positive delta favors the candidate against six reference agents.");
-        System.out.println("Cutoffs are included in this finite-horizon score; no strength promotion.");
+        System.out.println("Score contract: " + report.get("score_semantics") + "; no strength promotion.");
     }
 
 
@@ -270,10 +272,10 @@ public final class PolicyMatchApp {
         candidate.createEvaluator(reference, 0);
         List<Match> matches = schedule(rotations, reference.seed());
         Map<String, Object> plan = object(
-                "schema", SCHEMA, "evaluation_only", true,
+                "schema", reference.gameEnder().stochastic() ? ENDING_SCHEMA : SCHEMA, "evaluation_only", true,
                 "design", "PAIRED_ONE_CANDIDATE_VS_SIX_REFERENCE",
                 "rotations", rotations, "first_pair_seed", Long.toString(reference.seed()),
-                "last_year", reference.lastYear(), "scoring", reference.scoring().name(),
+                "scoring", reference.scoring().name(),
                 "movement_policy", reference.movementPolicy().name(),
                 "adjudication_trials", reference.adjudicationTrials(),
                 "adjudication_seed", Long.toString(reference.adjudicationSeed()),
@@ -281,6 +283,7 @@ public final class PolicyMatchApp {
                 "initial_state", SelfPlayRecorder.state(StandardGameFactory.create1901().snapshot()),
                 "reference_seat", SelfPlayRecorder.settings(base),
                 "candidate_seat", SelfPlayRecorder.settings(candidate));
+        plan.putAll(reference.gameEnder().fields());
         if (kind != Kind.POLICY)
             plan.put("comparison", kind.name());
         plan.put("schedule", matches.stream().map(match -> scheduled(plan, match)).toList());
@@ -297,7 +300,7 @@ public final class PolicyMatchApp {
         if (match.side() == Side.CANDIDATE)
             seats.put(match.power(), candidate);
         GameRunner.Options options = new GameRunner.Options(
-                reference.lastYear(), match.seed(), reference.scoring(), reference.movementPolicy(),
+                reference.gameEnder(), match.seed(), reference.scoring(), reference.movementPolicy(),
                 reference.adjudicationTrials(), reference.adjudicationSeed(), seats);
         String label = label(match, index + 1, count);
         progress.accept(label + " seed=" + match.seed());
@@ -495,11 +498,12 @@ public final class PolicyMatchApp {
                     match.side() == Side.CANDIDATE && power == match.power() ? "candidate_seat" : "reference_seat"));
         Map<String, Object> result = object("seats", seats, "initial_state", plan.get("initial_state"),
                 "game_seed", Long.toString(match.seed()));
-        for (String key : List.of("last_year", "scoring", "movement_policy",
+        GameEnder gameEnder = GameEnder.fromFields(plan);
+        for (String key : List.of(gameEnder.stochastic() ? "game_ender" : "last_year", "scoring", "movement_policy",
                 "adjudication_trials", "adjudication_seed", "ruleset_id"))
             result.put(key, plan.get(key));
         Kind kind = comparison(plan);
-        String domain = SCHEMA + (kind == Kind.POLICY ? "" : ":" + kind.name());
+        String domain = plan.get("schema") + (kind == Kind.POLICY ? "" : ":" + kind.name());
         UUID id = UUID.nameUUIDFromBytes((domain + ":" + match.power() + ":" + match.side()
                 + ":" + SelfPlayFiles.json(result)).getBytes(StandardCharsets.UTF_8));
         result.put("game_id", id.toString());
@@ -561,7 +565,8 @@ public final class PolicyMatchApp {
         if (!files.keySet().equals(Set.of("plan.json", "games.jsonl")))
             throw new IOException("Unexpected match payloads");
         Map<String, Object> plan = ValueDatasetJson.parse(read(directory, "plan.json", files));
-        if (!SCHEMA.equals(plan.get("schema")) || !Boolean.TRUE.equals(plan.get("evaluation_only"))
+        if (!(GameEnder.fromFields(plan).stochastic() ? ENDING_SCHEMA : SCHEMA).equals(plan.get("schema"))
+                || !Boolean.TRUE.equals(plan.get("evaluation_only"))
                 || !"PAIRED_ONE_CANDIDATE_VS_SIX_REFERENCE".equals(plan.get("design"))
                 || !"SUM_OF_SQUARES".equals(plan.get("scoring")) || !"JUDGE".equals(plan.get("movement_policy"))
                 || !same(plan.get("initial_state"),
@@ -625,10 +630,14 @@ public final class PolicyMatchApp {
                     "solo_games", games.stream().filter(row -> "SOLO".equals(row.get("termination"))).count(),
                     "cutoff_games", games.stream().filter(row -> "ARTIFICIAL_CUTOFF".equals(row.get("termination"))).count(),
                     "focal_solo_wins", games.stream().filter(row -> row.get("power").equals(row.get("winner"))).count()));
+            if (GameEnder.fromFields(plan).stochastic())
+                ValueDatasetJson.object(endings.get(side.name())).put("stochastic_games",
+                        games.stream().filter(row -> "RULE_LIMIT".equals(row.get("termination"))).count());
         }
-        Map<String, Object> result = object("schema", SCHEMA, "complete", true, "evaluation_only", true,
+        Map<String, Object> result = object("schema", plan.get("schema"), "complete", true, "evaluation_only", true,
                 "rotations", rotations, "pairs", pairs, "games", rows.size(),
-                "score_semantics", "FINAL_SOS_INCLUDING_EXPLICIT_YEAR_LIMIT_CUTOFFS",
+                "score_semantics", GameEnder.fromFields(plan).stochastic()
+                        ? "FINAL_SOS_UNDER_DIPLODOCUS_V1" : "FINAL_SOS_INCLUDING_EXPLICIT_YEAR_LIMIT_CUTOFFS",
                 "uncertainty_unit", "COMPLETE_SEVEN_POWER_ROTATION",
                 "overall", summary(compare(reference, candidate, 7)), "by_power", powers,
                 "endings", endings, "comparisons", comparisons, "files", files,

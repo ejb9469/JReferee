@@ -64,7 +64,7 @@ public final class AgentPerformanceApp {
         Map<Nation, AgentSettings> seats = new EnumMap<>(Nation.class);
         for (Nation nation : Nation.values())
             seats.put(nation, settings);
-        var options = new GameRunner.Options(configuration.lastYear(), configuration.seed(),
+        var options = new GameRunner.Options(configuration.gameEnder(), configuration.seed(),
                 ScoringSystem.SUM_OF_SQUARES, MovementProcessor.Policy.JUDGE,
                 configuration.adjudicationTrials(), configuration.adjudicationSeed(), seats);
 
@@ -99,7 +99,9 @@ public final class AgentPerformanceApp {
                 "game_id", example.id().toString(), "phase_index", phaseIndex,
                 "year", phase.state().moment().year(), "phase", phase.state().moment().gamePhase().name(),
                 "power", power.name(), "settings", SelfPlayRecorder.settings(settings),
-                "last_year", options.lastYear(), "ruleset_id", options.rulesetId(),
+                options.gameEnder().stochastic() ? "game_ender" : "last_year",
+                options.gameEnder().stochastic() ? options.gameEnder().specification() : options.lastYear(),
+                "ruleset_id", options.rulesetId(),
                 "search_seed", Long.toString(recorded.searchSeed()),
                 "rollout_seed", Long.toString(recorded.rolloutSeed()),
                 "selection_seed", Long.toString(recorded.selectionSeed()),
@@ -163,7 +165,7 @@ public final class AgentPerformanceApp {
         AgentDecision decision = settings.decide(game, recorded.power(), options,
                 recorded.searchSeed(), recorded.rolloutSeed(), recorded.selectionSeed(), performance);
         if (!game.snapshot().equals(phase.state()) || game.getSnapshot() != null
-                || !game.processorHistory().isEmpty())
+                || !game.processorHistory().isEmpty())  // clever use of `Game::processorHistory()`
             throw new IllegalStateException("Profiled decision changed its simulation root");
         return decision;
 

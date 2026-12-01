@@ -5,6 +5,7 @@ import contracts.OrderForms;
 import domain.Nation;
 import game.BoardState;
 import game.GameMoment;
+import game.GameEnder;
 import io.json.*;
 import io.training.NeuralValueFiles;
 import io.training.ValueRewardContract;
@@ -28,12 +29,19 @@ public class NeuralValueModel {
     public static final String SELF_PLAY_MODEL_SCHEMA = "jreferee-self-play-value-network-v1";
     public static final String BOOTSTRAP_SCHEMA = "jreferee-bootstrap-value-java-v1";
     public static final String BOOTSTRAP_MODEL_SCHEMA = "jreferee-bootstrap-value-network-v1";
+    public static final String ENDING_SCHEMA = "jreferee-bootstrap-value-java-v2";
+    public static final String ENDING_MODEL_SCHEMA = "jreferee-bootstrap-value-network-v2";
 
     public record Bootstrap(String trainingReportSha256, String initialCheckpointSha256,
-                            String protocolSha256, int lastYear) {
+                            String protocolSha256, GameEnder gameEnder) {
         public Bootstrap {
-            if (lastYear < 1902 || lastYear == Integer.MAX_VALUE)
+            Objects.requireNonNull(gameEnder, "gameEnder");
+            if (!gameEnder.stochastic() && gameEnder.fixedYear() < 1902)
                 throw new IllegalArgumentException("Invalid bootstrap value horizon");
+        }
+
+        public int lastYear() {
+            return this.gameEnder.fixedYear();
         }
     }
 
@@ -110,14 +118,17 @@ public class NeuralValueModel {
 
             String magic = new String(input.readNBytes(8), StandardCharsets.US_ASCII);
             boolean learned = magic.equals("JREFSVL1");
-            boolean bootstrapped = magic.equals("JREFBVL1");
+            boolean ending = magic.equals("JREFBVL2");
+            boolean bootstrapped = ending || magic.equals("JREFBVL1");
             if ((!learned && !bootstrapped && !magic.equals("JREFVAL1"))
                     || !NeuralValueFiles.text(input).equals(
-                    bootstrapped ? BOOTSTRAP_SCHEMA : learned ? SELF_PLAY_SCHEMA : SCHEMA)
+                    ending ? ENDING_SCHEMA : bootstrapped ? BOOTSTRAP_SCHEMA : learned ? SELF_PLAY_SCHEMA : SCHEMA)
                     || !NeuralValueFiles.text(input).equals(
-                    bootstrapped ? BOOTSTRAP_MODEL_SCHEMA : learned ? SELF_PLAY_MODEL_SCHEMA : "jreferee-value-network-v1")
+                    ending ? ENDING_MODEL_SCHEMA : bootstrapped ? BOOTSTRAP_MODEL_SCHEMA
+                            : learned ? SELF_PLAY_MODEL_SCHEMA : "jreferee-value-network-v1")
                     || !NeuralValueFiles.text(input).equals(
-                    bootstrapped ? BootstrapEvaluator.CONTRACT : ValueRewardContract.VERSION)
+                    ending ? BootstrapEvaluator.ENDING_CONTRACT
+                            : bootstrapped ? BootstrapEvaluator.CONTRACT : ValueRewardContract.VERSION)
                     || !NeuralValueFiles.text(input).equals(NeuralValueEncoding.specificationJson())
                     || !NeuralValueFiles.identity(input).equals(specificationSha256()))
                 throw new IOException("Unsupported value architecture, reward or specification");
@@ -129,7 +140,9 @@ public class NeuralValueModel {
             Optional<SelfPlay> selfPlay = learned ? Optional.of(readSelfPlay(input, dataset)) : Optional.empty();
             Optional<Bootstrap> bootstrap = bootstrapped ? Optional.of(new Bootstrap(
                     NeuralValueFiles.identity(input), NeuralValueFiles.identity(input),
-                    NeuralValueFiles.identity(input), input.readInt())) : Optional.empty();
+                    NeuralValueFiles.identity(input), ending
+                    ? GameEnder.from(JSON.object(JsonReader.read(NeuralValueFiles.text(input)), "game_ender"))
+                    : GameEnder.fixed(input.readInt()))) : Optional.empty();
             int epoch = input.readInt(), hidden = input.readInt();
 
             if (epoch < (learned || bootstrapped ? 0 : 1) || epoch > 10000 || hidden < 16 || hidden > 512)

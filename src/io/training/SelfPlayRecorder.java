@@ -56,17 +56,19 @@ public final class SelfPlayRecorder {
         for (Nation power : Nation.values())
             seats.put(power.name(), settings(options.agents().get(power)));
         Map<String, Object> header = object(
-                "schema", SelfPlayFiles.SCHEMA, "game_id", id.toString(),
+                "schema", options.gameEnder().stochastic() ? SelfPlayFiles.ENDING_SCHEMA : SelfPlayFiles.SCHEMA,
+                "game_id", id.toString(),
                 "source", "JREFEREE_SELF_PLAY", "communication", "NO_PRESS",
                 "reward_contract", ValueRewardContract.VERSION,
                 "initial_state", state(initial), "seats", seats,
-                "last_year", options.lastYear(), "game_seed", Long.toString(options.seed()),
+                "game_seed", Long.toString(options.seed()),
                 "ruleset_id", options.rulesetId(), "scoring", options.scoring().name(),
                 "movement_policy", options.movementPolicy().name(),
                 "adjudication_trials", options.adjudicationTrials(),
                 "adjudication_seed", Long.toString(options.adjudicationSeed()),
                 "type_assignment", "PAPER_PROFILE_BY_ROOT_PHASE",
                 "seed_derivation", "GameRunner-v1:search=0,rollout=1,selection=2");
+        header.putAll(options.gameEnder().fields());
 
         List<AgentDecision> pending = new ArrayList<>();
         int[] counts = {0, 0};
@@ -96,6 +98,7 @@ public final class SelfPlayRecorder {
             if (!pending.isEmpty() || counts[0] != result.record().resolvedPhases().size())
                 throw new IllegalStateException("Unresolved or missing phase records");
             boolean solo = result.reason() == GameRunner.EndReason.SOLO;
+            boolean completed = solo || result.reason() == GameRunner.EndReason.STOCHASTIC_END;
             Map<String, Object> scores = new LinkedHashMap<>();
             Map<String, Object> centers = new LinkedHashMap<>();
             for (Nation power : Nation.values()) {
@@ -106,10 +109,10 @@ public final class SelfPlayRecorder {
             try (var writing = performance.timings().measure("archive finish")) {
                 files.finish(object(
                         "game_id", id.toString(), "runner_reason", result.reason().name(),
-                        "termination", solo ? "SOLO" : "ARTIFICIAL_CUTOFF",
-                        "value_target_eligible", solo,
-                        "eventual_sos_target", solo ? scores : null,
-                        "cutoff_scores", solo ? null : scores,
+                        "termination", solo ? "SOLO" : completed ? "RULE_LIMIT" : "ARTIFICIAL_CUTOFF",
+                        "value_target_eligible", completed,
+                        "eventual_sos_target", completed ? scores : null,
+                        "cutoff_scores", completed ? null : scores,
                         "winner", result.winner().map(Enum::name).orElse(null),
                         "final_state", state(result.state()), "center_counts", centers,
                         "phase_count", counts[0], "decision_count", counts[1]));

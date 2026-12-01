@@ -16,11 +16,11 @@ from neural.self_play_cache import VALUE_HASH, checked_hash, integer, require, s
 from neural.value_model import ValueNetwork, restore
 from neural import value_export
 from .artifacts import read_json, receipt, write_json
-from .settings import TARGET
+from .settings import TARGET, ending_specification, ending_year
 
 
-VALUE_MODEL = "jreferee-bootstrap-value-network-v1"
-VALUE_EXPORT = "jreferee-bootstrap-value-java-v1"
+VALUE_MODEL = "jreferee-bootstrap-value-network-v2"
+VALUE_EXPORT = "jreferee-bootstrap-value-java-v2"
 
 
 def inference_identity(model, semantics):
@@ -38,7 +38,7 @@ def identities(policy, value, last_year):
     return {
         "policy": inference_identity(policy, {"architecture": "typed-gru-v1", "hidden": policy.hidden}),
         "value": inference_identity(value, {"architecture": VALUE_MODEL, "hidden": value.hidden,
-                                             "target": TARGET, "last_year": last_year}),
+                                             "target": TARGET, "game_ender": ending_specification(last_year)}),
     }
 
 
@@ -71,7 +71,9 @@ def import_value(path):
         b"JREFVAL1": ("jreferee-value-java-v1", "jreferee-value-network-v1", "jreferee-eventual-sos-v3"),
         b"JREFSVL1": ("jreferee-self-play-value-java-v1", "jreferee-self-play-value-network-v1",
                       "jreferee-eventual-sos-v3"),
-        b"JREFBVL1": (VALUE_EXPORT, VALUE_MODEL, TARGET),
+        b"JREFBVL1": ("jreferee-bootstrap-value-java-v1", "jreferee-bootstrap-value-network-v1",
+                      "jreferee-movement-bootstrap-sos-v1"),
+        b"JREFBVL2": (VALUE_EXPORT, VALUE_MODEL, TARGET),
     }
     require(magic in schemas, "Unsupported initial value export")
     require(tuple(binary.text() for _ in range(3)) == schemas[magic], "Initial value architecture differs")
@@ -93,7 +95,10 @@ def import_value(path):
     else:
         for _ in range(3):
             binary.identity()
-        integer(binary.number(), 1902, 2000, "initial bootstrap horizon")
+        if magic == b"JREFBVL2":
+            ending_year(json.loads(binary.text()))
+        else:
+            integer(binary.number(), 1902, 2000, "initial bootstrap horizon")
     epoch = integer(binary.number(), 1 if magic == b"JREFVAL1" else 0, 10000, "initial value epoch")
     model = ValueNetwork(json.loads(spec_text), integer(binary.number(), 16, 512, "value hidden size"))
     parameters = dict(model.named_parameters())
@@ -114,7 +119,7 @@ def save_value(path, model, spec_text, initial, protocol, last_year, round_numbe
     payload = {
         "schema": VALUE_MODEL, "target_contract": TARGET, "specification": spec_text,
         "specification_sha256": VALUE_HASH, "hidden": model.hidden,
-        "initial_value": initial, "protocol_sha256": protocol, "last_year": last_year,
+        "initial_value": initial, "protocol_sha256": protocol, "game_ender": ending_specification(last_year),
         "epoch": round_number, "datasets": datasets, "validation_mse": validation,
         "state_dict": {name: value.detach().cpu().clone() for name, value in model.state_dict().items()},
     }
@@ -128,7 +133,7 @@ def load_value(path, protocol, last_year):
     require(type(payload) is dict and payload["schema"] == VALUE_MODEL
             and payload["target_contract"] == TARGET
             and payload["specification_sha256"] == sha(payload["specification"].encode()) == VALUE_HASH
-            and payload["protocol_sha256"] == protocol and payload["last_year"] == last_year,
+            and payload["protocol_sha256"] == protocol and payload["game_ender"] == ending_specification(last_year),
             "Value checkpoint contract or protocol differs")
     integer(payload["epoch"], 0, 1000, "value snapshot round")
     model = ValueNetwork(json.loads(payload["specification"]), payload["hidden"])
@@ -152,13 +157,13 @@ def export_value(checkpoint, training_path, output, cases, synthetic_count, prot
     training_hash = receipt(training_path)["sha256"]
     dataset = cohort(payload["datasets"])
     stream = io.BytesIO()
-    stream.write(b"JREFBVL1")
+    stream.write(b"JREFBVL2")
     for value in (VALUE_EXPORT, VALUE_MODEL, TARGET, payload["specification"]):
         text(stream, value)
     for value in (VALUE_HASH, checkpoint_hash, dataset, training_hash,
                   payload["initial_value"]["sha256"], protocol):
         stream.write(bytes.fromhex(checked_hash(value)))
-    i32(stream, last_year)
+    text(stream, json.dumps(payload["game_ender"], sort_keys=True, separators=(",", ":")))
     i32(stream, payload["epoch"])
     i32(stream, model.hidden)
     value_export.write_parameters(stream, model)
@@ -169,7 +174,8 @@ def export_value(checkpoint, training_path, output, cases, synthetic_count, prot
         "reward_contract": TARGET, "specification_sha256": VALUE_HASH,
         "checkpoint_sha256": checkpoint_hash, "dataset_cohort_sha256": dataset,
         "training_report_sha256": training_hash, "initial_value_sha256": payload["initial_value"]["sha256"],
-        "protocol_sha256": protocol, "last_year": last_year, "epoch": payload["epoch"], "hidden": model.hidden,
+        "protocol_sha256": protocol, "game_ender": payload["game_ender"],
+        "epoch": payload["epoch"], "hidden": model.hidden,
         "synthetic_cases": synthetic_count, "validation_cases": len(cases) - synthetic_count,
         "java_parity_verified": False,
         "files": {name: receipt(output / name) for name in ("model.bin", "parity.bin")},

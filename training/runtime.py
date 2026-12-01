@@ -16,14 +16,17 @@ SOURCES = (
     "_app/CatalogFingerprintApp.java", "_app/WebDiplomacyReplayApp.java",
     "_app/TrainingSourcePilotApp.java", "parsing/webdiplomacy/WebDiplomacyAdapter.java",
     "io/training/MovementFingerprints.java", "io/training/BootstrapDataset.java",
-    "io/training/SelfPlayDataset.java", "io/training/SelfPlayRecorder.java",
+    "io/training/SelfPlayDataset.java", "io/training/SelfPlayRecorder.java", "io/training/SelfPlayFiles.java",
     "io/training/NeuralSelfPlayCache.java", "agents/learning/PolicyValueSearch.java",
     "agents/search/TrainingSearchProfile.java", "agents/encoding/NeuralSearchType.java",
     "agents/evaluation/BootstrapEvaluator.java", "agents/evaluation/NeuralValueModel.java",
     "agents/execution/GameRunner.java", "agents/execution/AgentSettings.java",
     "agents/execution/AgentDecision.java", "_app/PolicyMatchApp.java",
+    "game/GameEnder.java", "agents/evaluation/NeuralRolloutEvaluator.java",
+    "_app/SelfPlayGameApp.java", "_app/AgentPerformanceApp.java",
+    "ui/ArchiveReplayServer.java", "_app/ArchiveReplayApp.java",
     "testing/selfcheck/GruPolicySelfCheck.java", "testing/selfcheck/NeuralValueParitySelfCheck.java",
-    "testing/selfcheck/BootstrapLearningSelfCheck.java",
+    "testing/selfcheck/BootstrapLearningSelfCheck.java", "testing/selfcheck/GameEnderSelfCheck.java",
 )
 
 
