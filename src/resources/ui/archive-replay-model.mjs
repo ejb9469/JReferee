@@ -2,6 +2,21 @@ export const PHASES = Object.freeze([
     "SPRING_MOVEMENT", "SPRING_RETREAT", "FALL_MOVEMENT", "FALL_RETREAT", "WINTER_ADJUSTMENT"
 ]);
 
+export function endingDescription(overview) {
+    const ending = overview.gameEnder;
+    if (!ending || ending.rule === "FIXED_YEAR")
+        return `Fixed final year ${overview.lastYear}; includes explicit cutoff scores.`;
+    if (ending.rule === "DIPLODOCUS_V1")
+        return "Random year-start ending: 20% in 1909-1912, 40% from 1913. Scores follow that rule.";
+    if (ending.rule === "YEAR_START_SCHEDULE_V1") {
+        const changes = Object.entries(ending.stopping_weights)
+            .sort(([a], [b]) => Number(a) - Number(b))
+            .map(([year, weight]) => `${(100 * weight).toFixed(2)}% from ${year}`);
+        return `Year-start ending schedule: ${changes.join("; ")}. Each rate lasts until the next change.`;
+    }
+    throw new Error("Unsupported replay ending rule.");
+}
+
 export function tick(frame) {
     const phase = PHASES.indexOf(frame.phase);
     if (!Number.isInteger(frame.year) || phase < 0)

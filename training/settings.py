@@ -12,28 +12,64 @@ TARGET = "jreferee-movement-bootstrap-sos-v2"
 GAME_SCHEMA = "jreferee-bootstrap-game-v2"
 REQUEST_SCHEMA = "jreferee-bootstrap-game-request-v2"
 DIPLODOCUS = "DIPLODOCUS_V1"
+SCHEDULE = "YEAR_START_SCHEDULE_V1"
 EMERGENCY_YEAR = 2000
+DIPLODOCUS_WEIGHTS = {"1909": 0.2, "1913": 0.4}
 
 
-def ending_specification(last_year):
-    if last_year is None:
+def ending_specification(last_year, stopping_schedule=None):
+    require(last_year is None or stopping_schedule is None, "Choose a fixed year or a stopping schedule")
+    if last_year is not None:
+        integer(last_year, 1902, EMERGENCY_YEAR, "last_year")
+        return {"rule": "FIXED_YEAR", "last_year": last_year}
+    if stopping_schedule is None:
         return {"rule": DIPLODOCUS}
-    integer(last_year, 1902, EMERGENCY_YEAR, "last_year")
-    return {"rule": "FIXED_YEAR", "last_year": last_year}
+    require(type(stopping_schedule) in (tuple, list) and stopping_schedule,
+            "Expected a nonempty stopping schedule")
+    weights, previous = {}, 1900
+    for entry in stopping_schedule:
+        require(type(entry) in (tuple, list) and len(entry) == 2, "Expected [year, probability]")
+        year, weight = entry
+        integer(year, 1901, EMERGENCY_YEAR, "stopping year")
+        require(year > previous, "Stopping years must be unique and increasing")
+        require(type(weight) in (int, float) and math.isfinite(weight) and 0 <= weight <= 1,
+                "Stopping probabilities must be finite and in [0,1]")
+        weights[str(year)] = float(weight)
+        previous = year
+    return ({"rule": DIPLODOCUS} if weights == DIPLODOCUS_WEIGHTS
+            else {"rule": SCHEDULE, "stopping_weights": weights})
+
+
+def validate_ending(specification):
+    require(type(specification) is dict, "Expected game ending specification")
+    if specification == {"rule": DIPLODOCUS}:
+        return {"rule": DIPLODOCUS}
+    if set(specification) == {"rule", "last_year"} and specification["rule"] == "FIXED_YEAR":
+        checked = ending_specification(specification["last_year"])
+        require(checked == specification, "Use the canonical game ending specification")
+        return checked
+    require(set(specification) == {"rule", "stopping_weights"} and specification["rule"] == SCHEDULE
+            and type(specification["stopping_weights"]) is dict, "Unknown game ending rule")
+    weights = specification["stopping_weights"]
+    require(all(type(year) is str and len(year) == 4 and year.isascii() and year.isdigit()
+                for year in weights), "Invalid stopping year key")
+    checked = ending_specification(None, [(int(year), weight) for year, weight in sorted(weights.items())])
+    require(checked == specification, "Use the canonical game ending specification")
+    return checked
 
 
 def ending_year(specification):
-    require(type(specification) is dict, "Expected game ending specification")
-    if specification == {"rule": DIPLODOCUS}:
-        return None
-    require(set(specification) == {"rule", "last_year"} and specification["rule"] == "FIXED_YEAR",
-            "Unknown game ending rule")
-    return integer(specification["last_year"], 1902, EMERGENCY_YEAR, "last_year")
+    return validate_ending(specification).get("last_year")
 
 
-def stopping_weight(year, last_year):
+def stopping_weight(year, specification):
     integer(year, 1901, EMERGENCY_YEAR, "ending year")
-    return 0.0 if last_year is not None or year < 1909 else 0.2 if year < 1913 else 0.4
+    ending = validate_ending(specification)
+    if ending["rule"] == "FIXED_YEAR":
+        return 0.0
+    weights = DIPLODOCUS_WEIGHTS if ending["rule"] == DIPLODOCUS else ending["stopping_weights"]
+    applicable = [int(start) for start in weights if int(start) <= year]
+    return weights[str(max(applicable))] if applicable else 0.0
 
 
 def stopping_draw(seed, year):
@@ -47,6 +83,7 @@ class Settings:
     train_games: int = 32
     validation_games: int = 24
     last_year: int | None = None
+    stopping_schedule: tuple[tuple[int, float], ...] | None = None
     candidates: int = 8
     iterations: int = 32
     value_samples: int = 8
@@ -86,7 +123,10 @@ class Settings:
         }
         for name, (low, high) in bounds.items():
             integer(getattr(self, name), low, high, name)
-        ending_specification(self.last_year)
+        ending_specification(self.last_year, self.stopping_schedule)
+        if self.stopping_schedule is not None:
+            object.__setattr__(self, "stopping_schedule",
+                               tuple((year, float(weight)) for year, weight in self.stopping_schedule))
         require(type(self.development) is bool, "Development setting must be boolean")
         require(self.development or self.validation_games >= 24,
                 "Production fitting requires at least 24 independent validation games per round")
@@ -103,11 +143,16 @@ class Settings:
 
     @property
     def game_ender(self):
-        return ending_specification(self.last_year)
+        return ending_specification(self.last_year, self.stopping_schedule)
 
     @property
     def ending_argument(self):
-        return DIPLODOCUS if self.last_year is None else str(self.last_year)
+        ending = self.game_ender
+        if ending["rule"] == "FIXED_YEAR":
+            return str(self.last_year)
+        if ending["rule"] == DIPLODOCUS:
+            return DIPLODOCUS
+        return SCHEDULE + ":" + ",".join(f"{year}={weight}" for year, weight in ending["stopping_weights"].items())
 
     @property
     def seed_count(self):

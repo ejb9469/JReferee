@@ -16,7 +16,7 @@ from neural.self_play_cache import VALUE_HASH, checked_hash, integer, require, s
 from neural.value_model import ValueNetwork, restore
 from neural import value_export
 from .artifacts import read_json, receipt, write_json
-from .settings import TARGET, ending_specification, ending_year
+from .settings import TARGET, validate_ending, ending_year
 
 
 VALUE_MODEL = "jreferee-bootstrap-value-network-v2"
@@ -34,11 +34,11 @@ def inference_identity(model, semantics):
     return digest.hexdigest()
 
 
-def identities(policy, value, last_year):
+def identities(policy, value, game_ender):
     return {
         "policy": inference_identity(policy, {"architecture": "typed-gru-v1", "hidden": policy.hidden}),
         "value": inference_identity(value, {"architecture": VALUE_MODEL, "hidden": value.hidden,
-                                             "target": TARGET, "game_ender": ending_specification(last_year)}),
+                                             "target": TARGET, "game_ender": validate_ending(game_ender)}),
     }
 
 
@@ -115,11 +115,11 @@ def import_value(path):
                               "schema": schemas[magic][0], "epoch": epoch}
 
 
-def save_value(path, model, spec_text, initial, protocol, last_year, round_number, datasets, validation):
+def save_value(path, model, spec_text, initial, protocol, game_ender, round_number, datasets, validation):
     payload = {
         "schema": VALUE_MODEL, "target_contract": TARGET, "specification": spec_text,
         "specification_sha256": VALUE_HASH, "hidden": model.hidden,
-        "initial_value": initial, "protocol_sha256": protocol, "game_ender": ending_specification(last_year),
+        "initial_value": initial, "protocol_sha256": protocol, "game_ender": validate_ending(game_ender),
         "epoch": round_number, "datasets": datasets, "validation_mse": validation,
         "state_dict": {name: value.detach().cpu().clone() for name, value in model.state_dict().items()},
     }
@@ -127,13 +127,13 @@ def save_value(path, model, spec_text, initial, protocol, last_year, round_numbe
         torch.save(payload, stream)
 
 
-def load_value(path, protocol, last_year):
+def load_value(path, protocol, game_ender):
     raw = snapshot(path)
     payload = torch.load(io.BytesIO(raw), map_location="cpu", weights_only=True)
     require(type(payload) is dict and payload["schema"] == VALUE_MODEL
             and payload["target_contract"] == TARGET
             and payload["specification_sha256"] == sha(payload["specification"].encode()) == VALUE_HASH
-            and payload["protocol_sha256"] == protocol and payload["game_ender"] == ending_specification(last_year),
+            and payload["protocol_sha256"] == protocol and payload["game_ender"] == validate_ending(game_ender),
             "Value checkpoint contract or protocol differs")
     integer(payload["epoch"], 0, 1000, "value snapshot round")
     model = ValueNetwork(json.loads(payload["specification"]), payload["hidden"])
@@ -148,8 +148,8 @@ def cohort(receipts):
 
 
 @torch.no_grad()
-def export_value(checkpoint, training_path, output, cases, synthetic_count, protocol, last_year):
-    model, payload, checkpoint_hash = load_value(checkpoint, protocol, last_year)
+def export_value(checkpoint, training_path, output, cases, synthetic_count, protocol, game_ender):
+    model, payload, checkpoint_hash = load_value(checkpoint, protocol, game_ender)
     torch.set_num_threads(1)
     model.eval()
     output = Path(output)

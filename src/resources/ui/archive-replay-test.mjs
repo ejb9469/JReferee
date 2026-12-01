@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { tick, timeline, locate, series } from "./archive-replay-model.mjs";
+import { tick, timeline, locate, series, endingDescription } from "./archive-replay-model.mjs";
 
 const frame = (year, phase, final = false, centers = 3, score = 0.1) =>
     ({ year, phase, final, centers: { FRANCE: centers }, scores: { FRANCE: score } });
@@ -13,6 +13,15 @@ const candidate = { frames: [
     frame(1901, "SPRING_MOVEMENT"), frame(1901, "FALL_MOVEMENT"),
     frame(1901, "WINTER_ADJUSTMENT", true, 18, 1)
 ] };
+
+test("ending labels preserve custom probabilities and fixed archives", () => {
+    assert.equal(endingDescription({ gameEnder: {
+        rule: "YEAR_START_SCHEDULE_V1", stopping_weights: { "1910": 0.125, "1905": 0.5 }
+    } }), "Year-start ending schedule: 50.00% from 1905; 12.50% from 1910. Each rate lasts until the next change.");
+    assert.match(endingDescription({ gameEnder: { rule: "DIPLODOCUS_V1" } }), /20% in 1909-1912, 40% from 1913/);
+    assert.match(endingDescription({ lastYear: 1930 }), /Fixed final year 1930/);
+    assert.throws(() => endingDescription({ gameEnder: { rule: "UNKNOWN" } }), /Unsupported/);
+});
 
  test("pairs align by moment, not shifted snapshot indices", () => {
     const moments = timeline([reference, candidate]);

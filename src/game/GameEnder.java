@@ -8,33 +8,75 @@ import java.nio.charset.StandardCharsets;
 import java.security.*;
 import java.util.*;
 
-/** Ending rules and expected-value weights at a new year's boundary. */
-public record GameEnder(Integer lastYear) {
+/** Fixed winter limits or piecewise-constant stopping probabilities at spring boundaries. */
+public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stoppingWeights) {
 
-    public static final String DIPLODOCUS = "DIPLODOCUS_V1";  // tricky way to make this class part-enum - using its null case
+    public static final String DIPLODOCUS = "DIPLODOCUS_V1";
+    public static final String SCHEDULE = "YEAR_START_SCHEDULE_V1";
     public static final String RANDOM_DOMAIN = "jreferee-game-ending-v1";
+
     public static final int EMERGENCY_YEAR = 2000;
+
+    private static final Map<Integer, Double> DIPLODOCUS_WEIGHTS = Map.of(1909, 0.2, 1913, 0.4);
 
     public GameEnder {
         if (lastYear != null && (lastYear < 1901 || lastYear == Integer.MAX_VALUE))
             throw new IllegalArgumentException("Invalid fixed ending year");
+        TreeMap<Integer, Double> checked = new TreeMap<>(Objects.requireNonNull(stoppingWeights, "stoppingWeights"));
+        if (lastYear == null ? checked.isEmpty() : !checked.isEmpty())
+            throw new IllegalArgumentException("Choose a fixed year or a nonempty stopping schedule");
+        for (var entry : checked.entrySet()) {
+            double weight = Objects.requireNonNull(entry.getValue(), "stopping weight");
+            if (entry.getKey() < 1901 || entry.getKey() > EMERGENCY_YEAR
+                    || !Double.isFinite(weight) || weight < 0 || weight > 1)
+                throw new IllegalArgumentException("Invalid year or stopping probability");
+        }
+        stoppingWeights = Collections.unmodifiableNavigableMap(checked);
+    }
+
+    public GameEnder(int lastYear) {
+        this(lastYear, Collections.emptyNavigableMap());
     }
 
     public static GameEnder fixed(int year) {
         return new GameEnder(year);
     }
 
+    public static GameEnder stochastic(Map<Integer, Double> stoppingWeights) {
+        return new GameEnder(null, new TreeMap<>(stoppingWeights));
+    }  // tricky way to make this class part-enum - using its null case
+
     public static GameEnder diplodocus() {
-        return new GameEnder(null);
+        return stochastic(DIPLODOCUS_WEIGHTS);
     }  // tricky way to make this class part-enum - using its null case
 
     public static GameEnder parse(String argument) {
-        return ( DIPLODOCUS.equals(argument) ? diplodocus() : fixed(Integer.parseInt(argument)) );
+        if (DIPLODOCUS.equals(argument))
+            return diplodocus();
+        if (!argument.startsWith(SCHEDULE + ":"))
+            return fixed(Integer.parseInt(argument));
+        Map<Integer, Double> weights = new TreeMap<>();
+        for (String item : argument.substring(SCHEDULE.length() + 1).split(",", -1)) {
+            String[] pair = item.split("=", -1);
+            if (pair.length != 2 || weights.putIfAbsent(Integer.parseInt(pair[0]),
+                    Double.parseDouble(pair[1])) != null)
+                throw new IllegalArgumentException("Invalid or duplicate stopping schedule entry");
+        }
+        return stochastic(weights);
+    }
+
+    public String argument() {
+        if (!stochastic())
+            return Integer.toString(fixedYear());
+        if (this.stoppingWeights.equals(DIPLODOCUS_WEIGHTS))
+            return DIPLODOCUS;
+        return SCHEDULE + ":" + String.join(",", this.stoppingWeights.entrySet().stream()
+                .map(entry -> entry.getKey() + "=" + entry.getValue()).toList());
     }
 
     public boolean stochastic() {
         return this.lastYear == null;
-    }  // tricky way to make this class part-enum - using its null case
+    }
 
     public int fixedYear() {
         if (stochastic())
@@ -43,13 +85,33 @@ public record GameEnder(Integer lastYear) {
     }
 
     public Map<String, Object> specification() {
-        return stochastic() ? Map.of("rule", DIPLODOCUS)
-                : Map.of("rule", "FIXED_YEAR", "last_year", this.lastYear);
+        if (!stochastic())
+            return Map.of("rule", "FIXED_YEAR", "last_year", this.lastYear);
+        if (this.stoppingWeights.equals(DIPLODOCUS_WEIGHTS))
+            return Map.of("rule", DIPLODOCUS);
+        Map<String, Double> weights = new LinkedHashMap<>();
+        this.stoppingWeights.forEach((year, weight) -> weights.put(year.toString(), weight));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("rule", SCHEDULE);
+        result.put("stopping_weights", Collections.unmodifiableMap(weights));
+        return Collections.unmodifiableMap(result);
     }
 
-    public static GameEnder from(Map<String, Object> specification) {
+    public static GameEnder from(Map<?, ?> specification) {
         if (specification.equals(Map.of("rule", DIPLODOCUS)))
             return diplodocus();
+        if (specification.keySet().equals(Set.of("rule", "stopping_weights"))
+                && SCHEDULE.equals(specification.get("rule"))
+                && specification.get("stopping_weights") instanceof Map<?, ?> entries) {
+            Map<Integer, Double> weights = new TreeMap<>();
+            for (var entry : entries.entrySet()) {
+                if (!(entry.getKey() instanceof String year) || !year.matches("[1-9][0-9]{3}")
+                        || !(entry.getValue() instanceof Number weight))
+                    throw new IllegalArgumentException("Invalid stopping schedule entry");
+                weights.put(Integer.parseInt(year), weight.doubleValue());
+            }
+            return stochastic(weights);
+        }
         if (!specification.keySet().equals(Set.of("rule", "last_year"))
                 || !"FIXED_YEAR".equals(specification.get("rule")))
             throw new IllegalArgumentException("Unknown game ending rule");
@@ -66,10 +128,12 @@ public record GameEnder(Integer lastYear) {
             throw new IllegalArgumentException("Expected exactly one ending contract");
         if (header.containsKey("last_year"))
             return fixed(Integer.parseInt(Objects.toString(header.get("last_year"))));
-        if (!(header.get("game_ender") instanceof Map<?, ?> specification)
-                || !specification.equals(Map.of("rule", DIPLODOCUS)))
-            throw new IllegalArgumentException("Unknown stochastic ending contract");
-        return diplodocus();
+        if (!(header.get("game_ender") instanceof Map<?, ?> specification))
+            throw new IllegalArgumentException("Missing stochastic ending contract");
+        GameEnder ender = from(specification);
+        if (!ender.stochastic())
+            throw new IllegalArgumentException("Fixed-year headers must use last_year");
+        return ender;
     }
 
     public void checkYear(int year) {
@@ -80,7 +144,8 @@ public record GameEnder(Integer lastYear) {
     public double stoppingWeight(int springYear) {
         if (springYear < 1901)
             throw new IllegalArgumentException("Year precedes the standard game");
-        return !stochastic() || springYear < 1909 ? 0.0 : springYear < 1913 ? 0.2 : 0.4;
+        var entry = this.stoppingWeights.floorEntry(springYear);
+        return entry == null ? 0.0 : entry.getValue();
     }
 
     public double stoppingWeight(GameMoment moment) {

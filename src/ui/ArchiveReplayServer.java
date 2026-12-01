@@ -70,6 +70,7 @@ public final class ArchiveReplayServer implements AutoCloseable {
             manifest = ValueDatasetJson.parse(PolicyMatchApp.verify(root, progress));
             var receipts = ValueDatasetJson.object(manifest.get("files"));
             var plan = ValueDatasetJson.parse(checked(root.resolve("plan.json"), receipts.get("plan.json")));
+            boolean snapshots = "LEARNER_SNAPSHOTS".equals(plan.get("comparison"));
             List<Map<String, Object>> rows = checked(root.resolve("games.jsonl"), receipts.get("games.jsonl"))
                     .lines().map(ValueDatasetJson::parse).toList();
             for (int index = 0; index < rows.size(); index += 2) {
@@ -81,13 +82,15 @@ public final class ArchiveReplayServer implements AutoCloseable {
                         "seed", reference.get("game_seed"), "referenceScore", reference.get("focal_sos"),
                         "candidateScore", candidate.get("focal_sos"),
                         "referenceEnding", reference.get("termination"), "candidateEnding", candidate.get("termination")),
-                        List.of(archive(root, reference), archive(root, candidate))));
+                        List.of(archive(root, reference, snapshots ? "INITIAL" : "REFERENCE"),
+                                archive(root, candidate, snapshots ? "TRAINED" : "CANDIDATE"))));
             }
             overview = object("mode", "MATCH", "lastYear", plan.get("last_year"),
                     "gameEnder", GameEnder.fromFields(plan).specification(),
                     "rotations", manifest.get("rotations"), "overall", manifest.get("overall"),
                     "endings", manifest.get("endings"),
-                    "referenceSettings", plan.get("reference_seat"), "candidateSettings", plan.get("candidate_seat"));
+                    "referenceSettings", plan.get("reference_seat"), "candidateSettings", plan.get("candidate_seat"),
+                    "comparison", plan.get("comparison"), "opponentSettings", plan.get("opponent_seat"));
         } else if (Set.of(SelfPlayFiles.SCHEMA, SelfPlayFiles.ENDING_SCHEMA).contains(manifest.get("schema"))) {
             progress.accept("Verifying the completed game.");
             var game = SelfPlayDataset.open(root);
@@ -123,11 +126,11 @@ public final class ArchiveReplayServer implements AutoCloseable {
 
     }
 
-    private static Archive archive(Path root, Map<String, Object> row) throws IOException {
+    private static Archive archive(Path root, Map<String, Object> row, String label) throws IOException {
         Path path = root.resolve(ValueDatasetJson.text(row, "directory")).toRealPath();
         if (!path.startsWith(root))
             throw new IOException("Archive is outside the match directory");
-        return new Archive(path, ValueDatasetJson.text(row, "archive_sha256"), ValueDatasetJson.text(row, "side"));
+        return new Archive(path, ValueDatasetJson.text(row, "archive_sha256"), label);
     }
 
     private synchronized byte[] replay(int id) throws IOException {

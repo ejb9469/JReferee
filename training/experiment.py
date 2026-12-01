@@ -263,7 +263,7 @@ def initial_snapshot(run, plan, settings):
     policy_path = producer / "policy.pt"
     if plan["parent"]:
         value, value_payload, _ = load_value(
-            producer / "value.pt", plan["parent"]["protocol_sha256"], settings.last_year)
+            producer / "value.pt", plan["parent"]["protocol_sha256"], settings.game_ender)
         require(value_payload["epoch"] == plan["parent"]["round"], "Continuation value is outside its final round")
         spec_text, source = value_payload["specification"], value_payload["initial_value"]
     else:
@@ -276,7 +276,7 @@ def initial_snapshot(run, plan, settings):
     for name in ("export.json", "model.bin", "parity.bin"):
         freeze(producer / "policy-java" / name, directory / "policy-java" / name)
     protocol = receipt(run / "protocol.json")["sha256"]
-    identity = identities(policy, value, settings.last_year)
+    identity = identities(policy, value, settings.game_ender)
     if plan["parent"]:
         state = torch.load(io.BytesIO(snapshot(producer / "optimizer.pt")), map_location="cpu", weights_only=True)
         require(state["schema"] == "jreferee-policy-value-optimizer-v1"
@@ -287,7 +287,7 @@ def initial_snapshot(run, plan, settings):
                       "parent_optimizer": receipt(producer / "optimizer.pt"), "parent": plan["parent"]})
         with (directory / "optimizer.pt").open("xb") as stream:
             torch.save(state, stream)
-    save_value(directory / "value.pt", value, spec_text, source, protocol, settings.last_year, 0, [], None)
+    save_value(directory / "value.pt", value, spec_text, source, protocol, settings.game_ender, 0, [], None)
     write_json(directory / "training.json", {
         "schema": "jreferee-bootstrap-initialization-v1", "complete": True,
         "initial_value": source, "weights_changed": False, "training_performed": False,
@@ -296,7 +296,7 @@ def initial_snapshot(run, plan, settings):
     })
     cases, count = value_cases(specification=specification)
     export_value(directory / "value.pt", directory / "training.json", directory / "value-java",
-                 cases, count, protocol, settings.last_year)
+                 cases, count, protocol, settings.game_ender)
     parity(run, plan, directory)
     process(java_command(run, plan) + ["testing.selfcheck.BootstrapLearningSelfCheck"],
             directory / "bootstrap-selfcheck.log", run, "BOOTSTRAP CONTRACT")
@@ -408,7 +408,7 @@ def fit_round(run, plan, settings, round_number):
     export_policy(output / "policy.pt", output / "training.json", output / "policy-java", data)
     cases, count = value_cases(data)
     export_value(output / "value.pt", output / "training.json", output / "value-java",
-                 cases, count, protocol, settings.last_year)
+                 cases, count, protocol, settings.game_ender)
     parity(run, plan, output)
     data.verify()
     load(run)
@@ -440,12 +440,16 @@ def status(run, plan=None):
                        "planned_games": len(assigned["games"]), "snapshot_published": assigned["round"] <= trained})
     evaluation = run / "evaluation.json"
     evaluation_state = read_json(evaluation)["state"] if evaluation.is_file() else None
+    comparison = run / "comparison.json"
+    comparison_state = read_json(comparison)["state"] if comparison.is_file() else None
     return {
         "schema": SCHEMA, "run": str(run), "protocol_sha256": receipt(run / "protocol.json")["sha256"],
         "state": ("EVALUATED" if evaluation_state == "COMPLETED" else "EVALUATION_SKIPPED")
-        if evaluation_state else "READY_FOR_EVALUATION" if trained == total else "LEARNING",
+        if evaluation_state else ("COMPARED" if comparison_state == "COMPLETED" else "COMPARISON_SKIPPED")
+        if comparison_state else "READY_FOR_EVALUATION" if trained == total else "LEARNING",
         "completed_rounds": trained, "planned_rounds": total, "learning_complete": trained == total,
         "evaluation_complete": evaluation_state == "COMPLETED", "evaluation_state": evaluation_state,
+        "comparison_complete": comparison_state == "COMPLETED", "comparison_state": comparison_state,
         "snapshots": snapshots, "rounds": rounds,
         "seeds": plan["seeds"], "incumbent_updated": False, "promotion_performed": False,
     }

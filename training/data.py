@@ -88,7 +88,8 @@ class GameTargets:
         require(request.get("schema") == REQUEST_SCHEMA and (expected is None or request == expected),
                 "Learning game differs from its assigned request")
         require(request["profile"] in ("LOW", "HIGH"), "Unknown training lambda population")
-        self.last_year = ending_year(request["game_ender"])
+        self.game_ender = request["game_ender"]
+        self.last_year = ending_year(self.game_ender)
         require(manifest["game_ender"] == request["game_ender"], "Learning ending rule differs")
         for name, low, high in (("candidates", 2, 256),
                                 ("iterations", 2, 10000), ("value_samples", 1, 256),
@@ -137,7 +138,7 @@ class GameTargets:
         integer(year, 1901, self.last_year or EMERGENCY_YEAR, "final year")
         owners = list(final["board"]["centers"].values())
         solo = max(owners.count(power) for power in POWERS) >= 18
-        stochastic = phase == "SPRING_MOVEMENT" and stopping_draw(self.seed, year) < stopping_weight(year, self.last_year)
+        stochastic = phase == "SPRING_MOVEMENT" and stopping_draw(self.seed, year) < stopping_weight(year, self.game_ender)
         horizon = self.last_year is not None and phase == "WINTER_ADJUSTMENT" and year == self.last_year
         require(solo or stochastic or horizon, "Game stops before its ending boundary")
         require(manifest["termination"] == ("SOLO" if solo else "STOCHASTIC_END" if stochastic else "HORIZON"),
@@ -147,7 +148,7 @@ class GameTargets:
         for step in history["phases"]:
             before = step["before"]["moment"]
             require(before["phase"] != "SPRING_MOVEMENT"
-                    or stopping_draw(self.seed, before["year"]) >= stopping_weight(before["year"], self.last_year),
+                    or stopping_draw(self.seed, before["year"]) >= stopping_weight(before["year"], self.game_ender),
                     "Recorded play after a stochastic ending")
         self.verify()
 
@@ -171,7 +172,7 @@ class GameTargets:
                 and row["context"][1] <= (self.last_year or EMERGENCY_YEAR), "Movement chronology differs")
         if index % 2 == 0:
             require(stopping_draw(self.seed, row["context"][1])
-                    >= stopping_weight(row["context"][1], self.last_year),
+                    >= stopping_weight(row["context"][1], self.game_ender),
                     "Movement root follows a stochastic ending")
         encoded = board(row["board"], self.spec, nonterminal=True)
         target = distribution(row["value_target"], 7)
@@ -197,7 +198,7 @@ class GameTargets:
                 continued = distribution(sample["continuation"], 7)
                 require(all(continued[power - 1] == 0 for power in range(1, 8) if power not in living),
                         "Eliminated power received a continuation prediction")
-                weight = stopping_weight(year, self.last_year) if phase == 1 else 0.0
+                weight = stopping_weight(year, self.game_ender) if phase == 1 else 0.0
                 stopped = [count * count / sum(c * c for c in counts) for count in counts]
                 expected = [weight * a + (1 - weight) * b for a, b in zip(stopped, continued)]
                 require(sample["stopping_weight"] == weight

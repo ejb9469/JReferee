@@ -1,5 +1,5 @@
 import { MovementMap } from "./movement-map.js";
-import { tick, timeline, locate, series } from "./archive-replay-model.mjs";
+import { tick, timeline, locate, series, endingDescription } from "./archive-replay-model.mjs";
 
 const $ = selector => document.querySelector(selector);
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -65,12 +65,6 @@ async function start() {
             : selected + (event.key === "ArrowLeft" ? -1 : 1));
     });
     await loadEntry();
-}
-
-function endingDescription(overview) {
-    return overview.gameEnder?.rule === "DIPLODOCUS_V1"
-        ? "Random year-start ending: 20% in 1909-1912, 40% from 1913. Scores follow that rule."
-        : `Fixed final year ${overview.lastYear}; includes explicit cutoff scores.`;
 }
 
 async function loadEntry() {

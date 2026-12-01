@@ -157,7 +157,7 @@ public final class SelfPlayFiles implements AutoCloseable {
         String termination = text(outcome, "termination");
         boolean solo = termination.equals("SOLO");
         boolean completed = solo || ENDING_SCHEMA.equals(schema) && termination.equals("RULE_LIMIT")
-                && !run.containsKey("last_year") && GameEnder.diplodocus().specification().equals(run.get("game_ender"));
+                && GameEnder.fromFields(run).stochastic();
         require(completed || termination.equals("ARTIFICIAL_CUTOFF"), "Unsupported termination");
         require(outcome.containsKey("eventual_sos_target")
                 && outcome.containsKey("cutoff_scores"), "Missing outcome target fields");

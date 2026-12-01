@@ -92,9 +92,9 @@ def fit(data, parent, output, settings, protocol, round_number, progress=None):
     runtime = policy_train.configure(runtime_settings, progress)
     policy, specification, source = load_start(
         parent / "policy.pt", data.spec, data.anchor_sha256, settings.seed)
-    value, value_payload, _ = load_value(parent / "value.pt", protocol, settings.last_year)
+    value, value_payload, _ = load_value(parent / "value.pt", protocol, settings.game_ender)
     require(value_payload["epoch"] == round_number - 1, "Value parent is outside the round sequence")
-    before = identities(policy, value, settings.last_year)
+    before = identities(policy, value, settings.game_ender)
     policy.to(settings.device)
     value.to(settings.device)
     optimizers = {
@@ -165,12 +165,12 @@ def fit(data, parent, output, settings, protocol, round_number, progress=None):
     validation = evaluate(policy, value, data, settings, runtime_settings, progress)
     policy.cpu().eval()
     value.cpu().eval()
-    after = identities(policy, value, settings.last_year)
+    after = identities(policy, value, settings.game_ender)
     data.verify()
     save_typed_policy(output / "policy.pt", policy, data, specification, source, round_number,
                       validation["policy_cross_entropy"]["mean"])
     save_value(output / "value.pt", value, data.value_spec_text, value_payload["initial_value"],
-               protocol, settings.last_year, round_number, data.receipts(), validation["value_mse"]["mean"])
+               protocol, settings.game_ender, round_number, data.receipts(), validation["value_mse"]["mean"])
     optimizer_state = {
         "schema": "jreferee-policy-value-optimizer-v1", "protocol_sha256": protocol, "round": round_number,
         "model_identities": after, "steps": steps,
@@ -199,8 +199,8 @@ def fit(data, parent, output, settings, protocol, round_number, progress=None):
     }
     write_json(output / "training.json", report)
     restored_policy, _, _ = load_start(output / "policy.pt", data.spec, data.anchor_sha256, settings.seed)
-    restored_value, _, _ = load_value(output / "value.pt", protocol, settings.last_year)
-    require(identities(restored_policy, restored_value, settings.last_year) == after, "Model readback differs")
+    restored_value, _, _ = load_value(output / "value.pt", protocol, settings.game_ender)
+    require(identities(restored_policy, restored_value, settings.game_ender) == after, "Model readback differs")
     print(f"[FIT] Round {round_number} saved; policy CE={validation['policy_cross_entropy']['mean']:.6f}, "
           f"value MSE={validation['value_mse']['mean']:.6f}; changed={report['parameters_changed']}", flush=True)
     return report

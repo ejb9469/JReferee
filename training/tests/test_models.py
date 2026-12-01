@@ -8,10 +8,32 @@ import torch
 
 from training.evaluation import evaluate
 from training.models import inference_identity
-from training.settings import Settings
+from training.settings import Settings, ending_year, stopping_draw, stopping_weight, validate_ending
 
 
 class ModelIdentityTest(unittest.TestCase):
+    def test_custom_ending_schedule_is_frozen_and_round_trips(self):
+        source = [[1903, 0.25], [1905, 1.0]]
+        settings = Settings(stopping_schedule=source)
+        source[0][1] = 0.9
+        self.assertEqual(settings.stopping_schedule, ((1903, 0.25), (1905, 1.0)))
+        self.assertIsNone(ending_year(settings.game_ender))
+        self.assertEqual(validate_ending(settings.game_ender), settings.game_ender)
+        self.assertEqual([stopping_weight(year, settings.game_ender) for year in range(1902, 1907)],
+                         [0.0, 0.25, 0.25, 1.0, 1.0])
+        self.assertEqual(settings.ending_argument, "YEAR_START_SCHEDULE_V1:1903=0.25,1905=1.0")
+        self.assertEqual(Settings(stopping_schedule=((1909, 0.2), (1913, 0.4))).game_ender,
+                         Settings().game_ender)
+        self.assertEqual(stopping_draw(0, 1909), float.fromhex("0x1.e086c25110a3ep-2"))
+        for schedule in ([], [[1903, float("nan")]], [[1903, 1.1]], [[1903, True]],
+                         [[1903, 0.5], [1902, 0.5]], [[1903, 0.5], [1903, 0.1]]):
+            with self.subTest(schedule=schedule), self.assertRaises(ValueError):
+                Settings(stopping_schedule=schedule)
+        with self.assertRaisesRegex(ValueError, "Choose"):
+            Settings(last_year=1930, stopping_schedule=((1903, 0.5),))
+        with self.assertRaisesRegex(ValueError, "canonical"):
+            validate_ending({"rule": "FIXED_YEAR", "last_year": None})
+
     def test_provenance_changes_do_not_hide_unchanged_inference(self):
         model = torch.nn.Linear(2, 1)
         semantics = {"hidden": 2, "target": "fixture"}
@@ -39,15 +61,19 @@ class ModelIdentityTest(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(b"fixture")
             meta = {"inference_identities": {"policy": "same", "value": "same"}}
-            with (patch("training.evaluation.load", return_value=({}, Settings())),
-                  patch("training.evaluation.snapshot_path", return_value=(run / "snapshot", meta)),
-                  patch("training.evaluation.status", return_value={"state": "EVALUATION_SKIPPED"}),
-                  patch("training.evaluation.process") as native):
-                report = evaluate(run)
-            self.assertEqual(report["state"], "SKIPPED_NO_TRAINED_CHANGE")
-            self.assertEqual(report["games"], 0)
-            self.assertFalse(report["promotion_performed"])
-            native.assert_not_called()
+            for controlled in (False, True):
+                with (self.subTest(controlled=controlled),
+                      patch("training.evaluation.load", return_value=({}, Settings())),
+                      patch("training.evaluation.snapshot_path", return_value=(run / "snapshot", meta)),
+                      patch("training.evaluation.status", return_value={"state": "EVALUATION_SKIPPED"}),
+                      patch("training.evaluation.process") as native,
+                      patch("training.evaluation.reserve_seeds") as allocator):
+                    report = evaluate(run, controlled=controlled)
+                self.assertEqual(report["state"], "SKIPPED_NO_TRAINED_CHANGE")
+                self.assertEqual(report["games"], 0)
+                self.assertFalse(report["promotion_performed"])
+                native.assert_not_called()
+                allocator.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -3,6 +3,9 @@
 `python -m training` manages a learner separately from the frozen incumbent.
 Its default incumbent is v5. The fixed human anchor, original incumbent files,
 and completed v6 artifacts are never updated. Evaluation has no promotion step.
+Use the maintained `training` commands and Java apps under `src/_app`.
+`ArchiveReplayApp` opens completed games and native paired matches directly.
+No separate programs under `data/learning-tools` are required.
 
 ## Installation scope
 
@@ -10,7 +13,7 @@ Install the Python package and its Java dependencies before running any commands
 Keep the project-root `README.md`, `.gitignore`, `JReferee.iml`, and existing
 `.idea` configuration in place. No root-level launcher is required.
 
-Only the seven obsolete scripts named in the cleanup section are retired.
+The cleanup command below removes only seven explicitly named root scripts.
 Preserve all existing model files, catalogs, datasets, reports, seed ledgers,
 and frozen run runtimes. There is no root-level `.txt` deletion in this migration.
 
@@ -40,7 +43,22 @@ horizon.
 
 `src/game/GameEnder.java` supplies the shared ending rule and its weights for
 actual play, search, training targets, evaluation, and archive verification.
-New campaigns default to `DIPLODOCUS_V1`, following Section 5.1 and Appendix H.
+It is an immutable value object supporting fixed winter limits and arbitrary
+year-start stopping schedules. Each schedule entry starts a probability that
+continues until the next entry; the probability before the first entry is zero.
+Probabilities may range from zero to one. The schedule is copied defensively.
+
+```java
+GameEnder.fixed(1930);
+GameEnder.stochastic(Map.of(1905, 0.1, 1910, 0.25));
+GameEnder.diplodocus();
+```
+
+The Diplodocus factory creates a preset of the same general scheduling
+mechanism. Java's `Integer` is final; `GameEnder` contains its fixed-year value
+and schedule directly.
+
+New campaigns default to that `DIPLODOCUS_V1` preset, following Section 5.1 and Appendix H.
 Each game still in progress faces these probabilities at the start of each year:
 
 | Spring boundary | Stop now (`p`) | Continue (`1 - p`) |
@@ -94,15 +112,16 @@ playing strength. Historical position reanalysis is outside this loop.
 
 ## Recommended next steps
 
-1. Save all replacement files, including the two comparison helpers under
-   `data/learning-tools`, and run the installation checks below.
+1. Save all replacement Java, Python and viewer files, then run the installation
+   checks below.
 2. Generate and review a new configuration with `last_year: null`. Keep the other
    budgets unchanged for this ending-rule experiment.
 3. Initialize `data/learning-stochastic-001` from the frozen v5 assets in
    `learning-001`, then run its scheduled learning rounds. Reuse the existing
    seed ledger; keep old campaigns and their frozen runtimes intact.
-4. Compare snapshot zero with the final snapshot using the controlled comparison
-   below. Review `result.json` before deciding on further training or promotion.
+4. Run `python -m training compare` to compare snapshot zero with the final
+   snapshot. Review `comparison.json` before deciding on further training or
+   promotion; open the completed match with `ArchiveReplayApp`.
 
 ## Installation checks on Windows
 
@@ -123,7 +142,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Python checks failed; do not initialize traini
 
 The real-engine integration check creates random small fixture models, exercises
 fixed-year recovery and continuation, and runs a separate stochastic campaign.
-It checks conditional targets, model contracts, paired ending draws and replay.
+It also runs a custom stopping schedule, the maintained controlled-comparison
+command, and the native replay viewer. It checks conditional targets, model
+contracts, paired ending draws and replay.
 It uses temporary directories and private seed ledgers. Its results are
 engineering evidence only.
 
@@ -169,6 +190,9 @@ Initialize from the frozen v5 weights with fresh optimizer state and replay.
 Do not continue a fixed-year learner into the stochastic rule.
 Old v1 campaigns remain executable through their own `runtime/training` entry
 point; the new package deliberately rejects their old protocol.
+If a stochastic campaign was already initialized using earlier code, preserve
+it too and choose a new directory name. Its frozen runtime must not be replaced
+to add the maintained comparison command.
 
 Create and review the complete configuration:
 
@@ -178,7 +202,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Configuration failed.' }
 ```
 
 Defaults are three rounds, 32 TRAIN and 24 separate VALIDATION games per round,
-`last_year: null` for stochastic ending, eight candidates, 32 search iterations, eight fresh value samples,
+`last_year: null` and `stopping_schedule: null` for the Diplodocus preset,
+eight candidates, 32 search iterations, eight fresh value samples,
 LOW training population, and epsilon 0.1. The replay window holds up to three
 rounds and 100,000 movement positions. Both networks use Adam at `1e-4`, a
 1,000-step warmup, gradient clipping at 0.5, and one scheduled pass per round.
@@ -186,6 +211,23 @@ Policy batches contain eight roots, value batches contain 128 positions, and
 candidate chunks contain at most 32 actions. Reuse is capped at six training
 examples per newly generated example, separately for policy and value.
 An integer `last_year`, such as `1930`, explicitly selects fixed-year mode.
+For a separate custom-rule experiment, a configuration can instead contain:
+
+```json
+{
+  "last_year": null,
+  "stopping_schedule": [[1905, 0.1], [1910, 0.25]]
+}
+```
+
+These are fields to edit in the complete generated configuration. Years must be
+unique and increasing, within 1901-2000. A probability of one ends at that spring
+boundary if no solo occurred earlier. This example stops with 10% probability each spring
+1905-1909 and 25% each spring from 1910. A fixed `last_year` and a custom schedule
+cannot be combined. Custom rules are recorded as `YEAR_START_SCHEDULE_V1`;
+their full schedule participates in value-model identity and compatibility
+checks. Keep the default preset for the next paper-aligned experiment.
+
 The other learning budgets and the warmup schedule are unchanged; a small
 campaign can finish before the value optimizer completes its warmup.
 
@@ -217,6 +259,9 @@ if ($LASTEXITCODE -ne 0) { throw 'Initialization failed; inspect the reported lo
 
 A new ledger requires an explicit first unused seed. Defaults reserve 224 seeds:
 168 collection games and 56 independent evaluation pairs.
+The controlled `compare` command reserves an additional 56 fresh pair seeds on
+its first preparation attempt. It keeps that completed plan on resume. Failed
+preparations retain their reservations and artifacts.
 `data/learning-seeds.sqlite3` records reservations transactionally. Later runs
 using that ledger allocate the next range automatically; resumes retain their
 existing reservation. Never recycle partially used or failed ranges.
@@ -315,71 +360,63 @@ human-compatible strength. No model becomes incumbent automatically.
 
 ### Controlled initial-versus-trained comparison
 
-Save the updated `compare_snapshots.py` and `LearningComparisonApp.java` together
-under `data/learning-tools`. These v2 helpers use the campaign's frozen ending
-rule. Preserve the v1 helpers already frozen inside `learning-comparison-001`.
-
 After learning finishes:
 
 ```powershell
-& .\.venv-cuda\Scripts\python.exe data\learning-tools\compare_snapshots.py prepare `
-    --from-run data\learning-stochastic-001 `
-    --output data\learning-stochastic-comparison-001
-if ($LASTEXITCODE -ne 0) { throw 'Comparison preparation failed.' }
-
-& .\.venv-cuda\Scripts\python.exe `
-    data\learning-stochastic-comparison-001\runtime\compare_snapshots.py run `
-    --experiment data\learning-stochastic-comparison-001
-if ($LASTEXITCODE -ne 0) { throw 'Comparison stopped; preserve its logs and retry the same command.' }
+& .\.venv-cuda\Scripts\python.exe -m training compare --run data\learning-stochastic-001
+if ($LASTEXITCODE -ne 0) { throw 'Comparison stopped; preserve the run and retry the same command.' }
 ```
 
 Both focal agents use the same bootstrap evaluator and auxiliary behavior;
 their policy/value snapshot weights differ. Each faces six frozen v5 opponents.
 The immutable plan reserves fresh paired seeds from the same ledger, alternates
 side execution order and rotates the focal power. Completed pairs are replayed
-on resume. This comparison performs no training or promotion. Return its
-`result.json`, including solo wins, opponent solo wins and stochastic endings.
+on readback. The command uses `LearningMatchApp` and `PolicyMatchApp`, including
+their persistent pair jobs, archive verification and native match format.
+This comparison performs no training or promotion.
 
-### View a controlled-comparison game
-
-This opens the initial-snapshot side of the first completed pair:
+The report is `comparison.json`. Its `REFERENCE` fields describe snapshot zero;
+its `CANDIDATE` fields describe the final snapshot. It includes final SoS,
+rotation-level uncertainty, focal and opponent solo wins, and stochastic
+endings. Per-power intervals are exploratory and unadjusted for multiple
+comparisons. `status.json` records `comparison_complete` separately from
+incumbent evaluation.
 
 ```powershell
-& {
-    $ErrorActionPreference = 'Stop'
-    $experiment = 'data\learning-stochastic-comparison-001'
-    $pair = Join-Path $experiment 'pairs\00000'
-    $complete = Get-Content -LiteralPath (Join-Path $pair 'complete.json') -Raw | ConvertFrom-Json
-    $archive = Join-Path (Join-Path $pair (Split-Path $complete.file -Parent)) 'initial'
-    & .\.venv-cuda\Scripts\python.exe `
-        (Join-Path $experiment 'runtime\compare_snapshots.py') view `
-        --experiment $experiment --archive $archive --port 8765
-    if ($LASTEXITCODE -ne 0) { throw 'Archive viewer failed.' }
-}
+& .\.venv-cuda\Scripts\python.exe data\learning-stochastic-001\runtime\training compare `
+    --run data\learning-stochastic-001
+if ($LASTEXITCODE -ne 0) { throw 'Frozen-runtime comparison stopped.' }
 ```
 
-Change `initial` to `trained` for the other side, or `00000` to another completed
-pair. The helper delegates to the existing `_app.ArchiveReplayApp`.
+Use that frozen-package form after repository code changes. Repeating either
+form verifies and reuses the saved comparison; it does not allocate another
+successful experiment or replace its results.
 
-### View a completed incumbent comparison
+### View the completed comparison
 
-Use the campaign's frozen classpath in its recorded order:
+Open the native match directly with `ArchiveReplayApp`. It shows both sides
+together as `INITIAL` and `TRAINED`. Use the campaign's frozen classpath in its
+recorded order:
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
     $run = (Resolve-Path -LiteralPath 'data\learning-stochastic-001').Path
     $plan = Get-Content -LiteralPath (Join-Path $run 'protocol.json') -Raw | ConvertFrom-Json
-    $evaluation = Get-Content -LiteralPath (Join-Path $run 'evaluation.json') -Raw | ConvertFrom-Json
+    $result = Get-Content -LiteralPath (Join-Path $run 'comparison.json') -Raw | ConvertFrom-Json
+    if ($result.state -ne 'COMPLETED') { throw 'There is no completed match to view.' }
     $classpath = ($plan.classpath | ForEach-Object { Join-Path $run $_.file }) -join ';'
     & $plan.java -Xmx1g -cp $classpath _app.ArchiveReplayApp `
-        (Join-Path $run $evaluation.match) 8765
+        (Join-Path $run $result.match) 8765 'src\resources\ui'
     if ($LASTEXITCODE -ne 0) { throw 'Archive viewer failed.' }
 }
 ```
 
 Open `http://127.0.0.1:8765` while that command runs. The viewer verifies the
-completed match and displays its ending contract. It does not modify archives.
+completed match and displays its full ending contract, including custom
+schedules. It does not modify archives. To view the separate incumbent
+evaluation, change `comparison.json` to `evaluation.json` in the same command.
+An individual archive directory can also be passed directly to the app.
 
 ## Carry the learner forward
 
@@ -414,6 +451,8 @@ Each published snapshot contains `training.json`, `policy.pt`, `value.pt`,
 `optimizer.pt` after learning, both Java exports, and parity logs. `complete.json`
 points to the verified successful attempt. `evaluation.json` appears after a
 completed comparison or an explicit unchanged-parameter skip.
+The controlled snapshot experiment has its own `comparison.json` and
+`comparison/` directory; its games never enter training.
 
 Return the following outputs at each stage:
 
@@ -422,7 +461,7 @@ Return the following outputs at each stage:
 | Installation checks | Final check summaries; full traceback on failure |
 | Initialization | `protocol.json` and `status.json` |
 | Learning | Updated `status.json` and each published `training.json` |
-| Controlled snapshot comparison | `learning-stochastic-comparison-001/result.json` |
+| Controlled snapshot comparison | `comparison.json` |
 | Separate incumbent evaluation | `evaluation.json` |
 | Any failure | Traceback and the named process, compilation, or parity log |
 

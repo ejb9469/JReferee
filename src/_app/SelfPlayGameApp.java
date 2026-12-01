@@ -33,7 +33,8 @@ public final class SelfPlayGameApp {
         if (args.length != 8)
             throw new IllegalArgumentException(
                     "Usage: SelfPlayGameApp <value-model.bin|baseline> <anchor.bin> <gru-model.bin> "
-                            + "<last-year|DIPLODOCUS_V1> <candidates> <iterations> <seed> <new-output-directory>"
+                            + "<ending-rule> <candidates> <iterations> <seed> <new-output-directory>"
+                            + "\nEnding rule: year, DIPLODOCUS_V1, or YEAR_START_SCHEDULE_V1:year=probability,..."
                             + "\n   or: SelfPlayGameApp --verify <directory>");
         GameEnder gameEnder = GameEnder.parse(args[3]);
         int candidates = Integer.parseInt(args[4]);

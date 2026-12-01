@@ -5,19 +5,23 @@ from dataclasses import asdict, replace
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
+import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
+from urllib.request import urlopen
 
 import torch
 
 from training.artifacts import read_json, receipt, write_json
 from training.data import GameTargets, ReplayData
 from training.evaluation import evaluate
-from training.experiment import execute, initialize, load, read_collection, snapshot_path
+from training.experiment import execute, initialize, java_command, load, read_collection, snapshot_path
 from training.models import identities, load_value, import_value
 from training.runtime import jdk, process
 from training.settings import Settings, stopping_draw, stopping_weight
@@ -28,6 +32,12 @@ from training.tests.fixtures import models
                      "Set JAVA_HOME and JREFEREE_TEST_CLASSPATH for the real-engine integration")
 class IntegrationTest(unittest.TestCase):
     def test_stochastic_learning_weights_model_contract_and_paired_endings(self):
+        self.ending_campaign(None, controlled=False)
+
+    def test_custom_schedule_controlled_comparison_and_native_viewer(self):
+        self.ending_campaign(((1903, 0.25), (1905, 1.0)), controlled=True)
+
+    def ending_campaign(self, schedule, controlled):
         with tempfile.TemporaryDirectory(prefix="jreferee-stochastic-test-") as temporary:
             root = Path(temporary)
             fixtures = root / "fixtures"
@@ -36,7 +46,8 @@ class IntegrationTest(unittest.TestCase):
             process([java, "-Xmx1g", "-cp", classpath, "testing.selfcheck.BootstrapLearningSelfCheck",
                      "--fixtures", fixtures], root / "fixtures.log", root, "FIXTURES")
             models(fixtures)
-            settings = Settings(development=True, device="cpu", rounds=1, train_games=2, validation_games=2,
+            settings = Settings(stopping_schedule=schedule,
+                                development=True, device="cpu", rounds=1, train_games=2, validation_games=2,
                                 candidates=2, auxiliary_candidates=2, iterations=2, value_samples=2,
                                 evaluation_iterations=2, rotations=2, workers=2, threads=1,
                                 batch_size=8, value_batch_size=8, warmup_steps=0, epochs=1)
@@ -55,15 +66,35 @@ class IntegrationTest(unittest.TestCase):
             final, _ = snapshot_path(run, 1)
             protocol = receipt(run / "protocol.json")["sha256"]
             with self.assertRaisesRegex(ValueError, "contract"):
-                load_value(final / "value.pt", protocol, 1902)
+                load_value(final / "value.pt", protocol, {"rule": "FIXED_YEAR", "last_year": 1902})
             restored, _, _ = import_value(final / "value-java/model.bin")
-            trained, _, _ = load_value(final / "value.pt", protocol, None)
+            trained, _, _ = load_value(final / "value.pt", protocol, settings.game_ender)
             self.assertTrue(all(torch.equal(a, b) for a, b in zip(restored.parameters(), trained.parameters())))
-            evaluation = evaluate(run)
+            if controlled:
+                process([sys.executable, run / "runtime/training", "compare", "--run", run],
+                        root / "comparison.log", root, "FROZEN COMPARISON")
+                evaluation = read_json(run / "comparison.json")
+                self.assertEqual(read_json(run / "status.json")["state"], "COMPARED")
+            else:
+                evaluation = evaluate(run)
             match = run / evaluation["match"]
             manifest = read_json(match / "manifest.json")
-            self.assertEqual(read_json(match / "plan.json")["game_ender"], settings.game_ender)
+            match_plan = read_json(match / "plan.json")
+            self.assertEqual(match_plan["game_ender"], settings.game_ender)
             self.assertEqual(manifest["schema"], "jreferee-policy-match-v2")
+            self.assertEqual(manifest["comparison"], "LEARNER_SNAPSHOTS" if controlled else "POLICY_VALUE")
+            if controlled:
+                initial, _ = snapshot_path(run, 0)
+                for role, policy_path, value_path in (
+                    ("reference", initial / "policy-java/model.bin", initial / "value-java/model.bin"),
+                    ("candidate", final / "policy-java/model.bin", final / "value-java/model.bin"),
+                    ("opponent", run / "assets/incumbent/policy-java/model.bin", run / "assets/incumbent/value.bin"),
+                ):
+                    seat = match_plan[role + "_seat"]
+                    self.assertEqual(seat["movement_models"]["gru"], receipt(policy_path)["sha256"])
+                    self.assertEqual(seat["value_model"]["model_sha256"], receipt(value_path)["sha256"])
+                self.assertEqual(match_plan["reference_seat"]["evaluator"], match_plan["candidate_seat"]["evaluator"])
+                self.assertGreater(int(match_plan["first_pair_seed"]), int(plan["seeds"]["last"]))
             for counts in manifest["endings"].values():
                 self.assertEqual(counts["cutoff_games"], 0)
                 self.assertEqual(counts["games"], counts["solo_games"] + counts["stochastic_games"])
@@ -71,13 +102,22 @@ class IntegrationTest(unittest.TestCase):
             self.assertTrue(any(row["termination"] == "RULE_LIMIT" for row in rows))
             for row in rows:
                 seed = int(row["game_seed"])
-                stop = next(year for year in range(1909, 2001)
-                            if stopping_draw(seed, year) < stopping_weight(year, None))
+                stop = next(year for year in range(1901, 2001)
+                            if stopping_draw(seed, year) < stopping_weight(year, settings.game_ender))
                 if row["termination"] == "RULE_LIMIT":
                     self.assertEqual((row["final_year"], row["final_phase"]), (stop, "SPRING_MOVEMENT"))
                 else:
                     self.assertLess(row["final_year"], stop)
-            self.assertEqual(evaluate(run), evaluation)
+                if controlled:
+                    archive = read_json(match / row["directory"] / "run.json")
+                    for power, seat in archive["seats"].items():
+                        expected = (row["side"].lower() if power == row["power"] else "opponent") + "_seat"
+                        self.assertEqual(seat, match_plan[expected])
+            self.assertEqual(evaluate(run, controlled=controlled), evaluation)
+            if controlled:
+                with closing(sqlite3.connect(root / "seeds.sqlite3")) as connection:
+                    self.assertEqual(connection.execute("SELECT COUNT(*) FROM reservations").fetchone()[0], 2)
+                self.native_viewer(run, plan, match, settings)
             victim, index = weighted[0]
             bad = root / "bad-targets"
             shutil.copytree(victim.path, bad)
@@ -93,6 +133,44 @@ class IntegrationTest(unittest.TestCase):
             write_json(bad / "manifest.json", altered, replace=True)
             with self.assertRaisesRegex(ValueError, "ending weights"):
                 GameTargets(bad)
+
+    def native_viewer(self, run, plan, match, settings):
+        assets = Path(__file__).resolve().parents[2] / "src/resources/ui"
+        log_path = run.parent / "viewer.log"
+        with log_path.open("wb") as log:
+            child = subprocess.Popen(
+                [*java_command(run, plan), "_app.ArchiveReplayApp", str(match), "0", str(assets)],
+                cwd=run, stdout=log, stderr=subprocess.STDOUT)
+            try:
+                deadline = time.monotonic() + 60
+                address = None
+                while time.monotonic() < deadline and child.poll() is None:
+                    output = log_path.read_text(encoding="utf-8")
+                    found = re.search(r"Read-only replay: (http://127\.0\.0\.1:\d+/)", output)
+                    if found:
+                        address = found.group(1)
+                        break
+                    time.sleep(0.1)
+                self.assertIsNotNone(address, log_path.read_text(encoding="utf-8"))
+                with urlopen(address + "api/catalog", timeout=60) as response:
+                    catalog = json.load(response)
+                self.assertEqual(catalog["overview"]["gameEnder"], settings.game_ender)
+                self.assertEqual(len(catalog["entries"]), settings.rotations * 7)
+                with urlopen(address + "api/replay?id=0", timeout=60) as response:
+                    games = json.load(response)["games"]
+                self.assertEqual([game["label"] for game in games], ["INITIAL", "TRAINED"])
+                for game in games:
+                    self.assertEqual(game["gameEnder"], settings.game_ender)
+                    self.assertTrue(game["frames"][-1]["final"])
+                    self.assertEqual(game["frames"][-1]["orders"], [])
+            finally:
+                if child.poll() is None:
+                    child.terminate()
+                    try:
+                        child.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        child.kill()
+                        child.wait()
 
     def test_two_rounds_resume_independent_validation_joint_match_and_tampering(self):
         with tempfile.TemporaryDirectory(prefix="jreferee-learning-test-") as temporary:
@@ -113,8 +191,9 @@ class IntegrationTest(unittest.TestCase):
                               fixtures / "anchor.bin", fixtures / "value.bin", fixtures / "policy-java",
                               root / "seeds.sqlite3", 70000)
             initial, meta = snapshot_path(run, 0)
-            self.assertEqual(meta["inference_identities"], identities(policy, value, 1902))
-            restored, _, _ = load_value(initial / "value.pt", receipt(run / "protocol.json")["sha256"], 1902)
+            self.assertEqual(meta["inference_identities"], identities(policy, value, settings.game_ender))
+            restored, _, _ = load_value(initial / "value.pt", receipt(run / "protocol.json")["sha256"],
+                                        settings.game_ender)
             self.assertTrue(all(torch.equal(a, b) for a, b in zip(value.parameters(), restored.parameters())))
             execute(run, "collect")
             collection = receipt(run / "rounds/0001/collection.json")

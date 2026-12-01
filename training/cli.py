@@ -34,6 +34,7 @@ def main(argv=None):
         ("fit", "Fit and publish the next collected round"),
         ("run", "Resume the remaining collection/fitting rounds"),
         ("evaluate", "Evaluate the final scheduled challenger against the frozen incumbent"),
+        ("compare", "Compare initial and final snapshots against six frozen incumbent opponents"),
         ("status", "Print verified snapshot and progress information"),
     ):
         command = commands.add_parser(name, help=help_)
@@ -51,9 +52,9 @@ def main(argv=None):
         from .experiment import continue_learning
         settings = Settings(**read_json(args.config)) if args.config else None
         continue_learning(args.from_run, args.output, settings)
-    elif args.command == "evaluate":
+    elif args.command in ("evaluate", "compare"):
         from .evaluation import evaluate
-        print(json.dumps(evaluate(args.run), indent=2))
+        print(json.dumps(evaluate(args.run, controlled=args.command == "compare"), indent=2))
     elif args.command == "status":
         from .experiment import load, status
         plan, _ = load(args.run)

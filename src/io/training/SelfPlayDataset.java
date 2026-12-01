@@ -259,7 +259,7 @@ public final class SelfPlayDataset {
                 ValueOutcome.Termination.valueOf(termination),
                 ValueOutcome.Evidence.REPLAY_VERIFIED, end.moment(), counts,
                 Optional.of("SUM_OF_SQUARES"), Optional.of(gameEnder.stochastic()
-                ? GameEnder.DIPLODOCUS : "lastYear=" + gameEnder.fixedYear()),
+                ? gameEnder.argument() : "lastYear=" + gameEnder.fixedYear()),
                 "self-play replay; archive=" + snapshot.fingerprint());
         Map<String, Object> identity = new TreeMap<>(run);
         identity.remove("game_id");

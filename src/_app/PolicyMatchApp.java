@@ -22,7 +22,7 @@ import java.util.function.Consumer;
 import static io.training.SelfPlayFiles.object;
 
 /**
- * Paired one-candidate/six-reference games with an all-reference control.
+ * Paired comparisons with fixed opponents and rotating focal powers.
  * Independent policy/value comparisons and explicitly labeled joint learners.
  * Uncertainty uses complete power rotations.
  */
@@ -36,7 +36,7 @@ public final class PolicyMatchApp {
     public static final int MAX_ROTATIONS = 32;
 
     public enum Side { REFERENCE, CANDIDATE }
-    private enum Kind { POLICY, VALUE, POLICY_VALUE }
+    private enum Kind { POLICY, VALUE, POLICY_VALUE, LEARNER_SNAPSHOTS }
 
     public record Match(int pair, int rotation, Nation power, long seed, Side side) { }
 
@@ -126,10 +126,10 @@ public final class PolicyMatchApp {
         if (args.length != (values ? 11 : 10))
             throw new IllegalArgumentException(
                     "Usage: PolicyMatchApp <value-model.bin|baseline> <anchor.bin> "
-                            + "<reference-gru.bin> <candidate-gru.bin> <last-year> "
+                            + "<reference-gru.bin> <candidate-gru.bin> <ending-rule> "
                             + "<candidates> <iterations> <first-pair-seed> <rotations> <new-directory>"
                             + "\n   or: PolicyMatchApp --value <reference-value.bin> <candidate-value.bin> "
-                            + "<anchor.bin> <shared-gru.bin> <last-year> "
+                            + "<anchor.bin> <shared-gru.bin> <ending-rule> "
                             + "<candidates> <iterations> <first-pair-seed> <rotations> <new-directory>"
                             + "\n   or: PolicyMatchApp --verify <directory>");
         if (values)
@@ -180,7 +180,9 @@ public final class PolicyMatchApp {
         Map<String, Object> overall = ValueDatasetJson.object(report.get("overall"));
         System.out.println("Paired final SoS: " + SelfPlayFiles.json(overall));
         System.out.println("Endings: " + SelfPlayFiles.json(report.get("endings")));
-        System.out.println("Positive delta favors the candidate against six reference agents.");
+        System.out.println("LEARNER_SNAPSHOTS".equals(report.get("comparison"))
+                ? "Positive delta favors the trained snapshot against six frozen opponents."
+                : "Positive delta favors the candidate against six reference agents.");
         System.out.println("Score contract: " + report.get("score_semantics") + "; no strength promotion.");
     }
 
@@ -216,7 +218,8 @@ public final class PolicyMatchApp {
         try (BufferedWriter journal = Files.newBufferedWriter(directory.resolve("games.jsonl"),
                 StandardCharsets.UTF_8, StandardOpenOption.CREATE_NEW)) {
             for (Match match : matches) {
-                Map<String, Object> row = play(directory, reference, candidate, plan, match,
+                Map<String, Object> row = play(directory, reference, reference.agents().get(Nation.ENGLAND),
+                        candidate, plan, match,
                         rows.size(), matches.size(), progress);
                 rows.add(row);
                 journal.write(SelfPlayFiles.json(row) + "\n");
@@ -242,8 +245,22 @@ public final class PolicyMatchApp {
     static Map<String, Object> prepareJoint(
             Path directory, GameRunner.Options reference, AgentSettings candidate, int rotations
     ) throws IOException {
-        preflight(directory, rotations, reference.seed());
-        Map<String, Object> plan = plan(reference, candidate, rotations, Kind.POLICY_VALUE);
+        return prepareLearning(directory, reference, reference.agents().get(Nation.ENGLAND),
+                candidate, rotations, Kind.POLICY_VALUE);
+    }
+
+    static Map<String, Object> prepareComparison(
+            Path directory, GameRunner.Options opponents, AgentSettings initial, AgentSettings trained, int rotations
+    ) throws IOException {
+        return prepareLearning(directory, opponents, initial, trained, rotations, Kind.LEARNER_SNAPSHOTS);
+    }
+
+    private static Map<String, Object> prepareLearning(
+            Path directory, GameRunner.Options opponents, AgentSettings reference, AgentSettings candidate,
+            int rotations, Kind kind
+    ) throws IOException {
+        preflight(directory, rotations, opponents.seed());
+        Map<String, Object> plan = plan(opponents, reference, candidate, rotations, kind);
         Files.createDirectory(directory);
         Files.createDirectory(directory.resolve("archives"));
         Files.createDirectory(directory.resolve("workers"));
@@ -260,20 +277,35 @@ public final class PolicyMatchApp {
     private static Map<String, Object> plan(
             GameRunner.Options reference, AgentSettings candidate, int rotations, Kind kind
     ) {
+        return plan(reference, reference.agents().get(Nation.ENGLAND), candidate, rotations, kind);
+    }
+
+    private static Map<String, Object> plan(
+            GameRunner.Options reference, AgentSettings focalReference, AgentSettings candidate,
+            int rotations, Kind kind
+    ) {
         Objects.requireNonNull(reference, "reference");
+        Objects.requireNonNull(focalReference, "focalReference");
         Objects.requireNonNull(candidate, "candidate");
         AgentSettings base = reference.agents().get(Nation.ENGLAND);
         if (reference.scoring() != ScoringSystem.SUM_OF_SQUARES
                 || reference.movementPolicy() != MovementProcessor.Policy.JUDGE
                 || reference.agents().values().stream().anyMatch(seat -> !seat.equals(base)))
             throw new IllegalArgumentException("The control must have seven identical SoS/JUDGE agents");
-        checkSeats(SelfPlayRecorder.settings(base), SelfPlayRecorder.settings(candidate), kind);
+        if (kind == Kind.LEARNER_SNAPSHOTS)
+            checkSeats(SelfPlayRecorder.settings(base), SelfPlayRecorder.settings(focalReference), Kind.POLICY_VALUE);
+        else if (!focalReference.equals(base))
+            throw new IllegalArgumentException("The reference seat must match the control");
+        checkSeats(SelfPlayRecorder.settings(focalReference), SelfPlayRecorder.settings(candidate), kind);
         base.createEvaluator(reference, 0);
+        focalReference.createEvaluator(reference, 0);
         candidate.createEvaluator(reference, 0);
         List<Match> matches = schedule(rotations, reference.seed());
         Map<String, Object> plan = object(
                 "schema", reference.gameEnder().stochastic() ? ENDING_SCHEMA : SCHEMA, "evaluation_only", true,
-                "design", "PAIRED_ONE_CANDIDATE_VS_SIX_REFERENCE",
+                "design", kind == Kind.LEARNER_SNAPSHOTS
+                        ? "PAIRED_INITIAL_VS_TRAINED_WITH_SIX_FROZEN_OPPONENTS"
+                        : "PAIRED_ONE_CANDIDATE_VS_SIX_REFERENCE",
                 "rotations", rotations, "first_pair_seed", Long.toString(reference.seed()),
                 "scoring", reference.scoring().name(),
                 "movement_policy", reference.movementPolicy().name(),
@@ -281,8 +313,10 @@ public final class PolicyMatchApp {
                 "adjudication_seed", Long.toString(reference.adjudicationSeed()),
                 "ruleset_id", reference.rulesetId(),
                 "initial_state", SelfPlayRecorder.state(StandardGameFactory.create1901().snapshot()),
-                "reference_seat", SelfPlayRecorder.settings(base),
+                "reference_seat", SelfPlayRecorder.settings(focalReference),
                 "candidate_seat", SelfPlayRecorder.settings(candidate));
+        if (kind == Kind.LEARNER_SNAPSHOTS)
+            plan.put("opponent_seat", SelfPlayRecorder.settings(base));
         plan.putAll(reference.gameEnder().fields());
         if (kind != Kind.POLICY)
             plan.put("comparison", kind.name());
@@ -291,14 +325,13 @@ public final class PolicyMatchApp {
     }
 
     private static Map<String, Object> play(
-            Path directory, GameRunner.Options reference, AgentSettings candidate,
+            Path directory, GameRunner.Options reference, AgentSettings focalReference, AgentSettings candidate,
             Map<String, Object> plan, Match match, int index, int count, Consumer<String> progress
     ) throws IOException {
         Map<String, Object> scheduled = scheduled(plan, match);
         Path archive = directory.resolve(ValueDatasetJson.text(scheduled, "directory"));
         Map<Nation, AgentSettings> seats = new EnumMap<>(reference.agents());
-        if (match.side() == Side.CANDIDATE)
-            seats.put(match.power(), candidate);
+        seats.put(match.power(), match.side() == Side.CANDIDATE ? candidate : focalReference);
         GameRunner.Options options = new GameRunner.Options(
                 reference.gameEnder(), match.seed(), reference.scoring(), reference.movementPolicy(),
                 reference.adjudicationTrials(), reference.adjudicationSeed(), seats);
@@ -347,8 +380,23 @@ public final class PolicyMatchApp {
             Path directory, GameRunner.Options reference, AgentSettings candidate,
             int rotations, int pair, String planHash, Consumer<String> progress, boolean joint
     ) throws IOException {
+        runPair(directory, reference, reference.agents().get(Nation.ENGLAND), candidate,
+                rotations, pair, planHash, progress, joint ? Kind.POLICY_VALUE : Kind.POLICY);
+    }
+
+    static void runComparisonPair(
+            Path directory, GameRunner.Options opponents, AgentSettings initial, AgentSettings trained,
+            int rotations, int pair, String planHash, Consumer<String> progress
+    ) throws IOException {
+        runPair(directory, opponents, initial, trained, rotations, pair, planHash, progress, Kind.LEARNER_SNAPSHOTS);
+    }
+
+    private static void runPair(
+            Path directory, GameRunner.Options reference, AgentSettings focalReference, AgentSettings candidate,
+            int rotations, int pair, String planHash, Consumer<String> progress, Kind kind
+    ) throws IOException {
         Objects.requireNonNull(progress, "progress");
-        Map<String, Object> expected = plan(reference, candidate, rotations, joint ? Kind.POLICY_VALUE : Kind.POLICY);
+        Map<String, Object> expected = plan(reference, focalReference, candidate, rotations, kind);
         List<Match> matches = schedule(rotations, reference.seed());
         if (pair < 0 || pair >= matches.size() / 2)
             throw new IllegalArgumentException("Pair is outside the planned schedule");
@@ -364,7 +412,7 @@ public final class PolicyMatchApp {
         List<Map<String, Object>> rows = new ArrayList<>();
         for (int index = pair * 2; index < pair * 2 + 2; index++) {
             Match match = matches.get(index);
-            Map<String, Object> row = play(directory, reference, candidate, plan, match,
+            Map<String, Object> row = play(directory, reference, focalReference, candidate, plan, match,
                     index, matches.size(), progress);
             rows.add(row);
             verified(match, row, index + 1, matches.size(), progress);
@@ -458,7 +506,10 @@ public final class PolicyMatchApp {
         Map<String, Object> left = new LinkedHashMap<>(reference);
         Map<String, Object> right = new LinkedHashMap<>(candidate);
         boolean values = kind == Kind.VALUE;
-        if (kind == Kind.POLICY_VALUE) {
+        if (kind == Kind.LEARNER_SNAPSHOTS
+                && !agents.evaluation.BootstrapEvaluator.NAME.equals(reference.get("evaluator")))
+            throw new IllegalArgumentException("Both learner snapshots must use the bootstrap evaluator");
+        if (kind == Kind.POLICY_VALUE || kind == Kind.LEARNER_SNAPSHOTS) {
             if (left.remove("value_model") == null || right.remove("value_model") == null
                     || !Set.of("NEURAL_YEAR_END_WITH_EXACT_SOLO_CUTOFF",
                     agents.evaluation.BootstrapEvaluator.NAME).contains(left.remove("evaluator"))
@@ -494,8 +545,9 @@ public final class PolicyMatchApp {
     private static Map<String, Object> header(Map<String, Object> plan, Match match) {
         Map<String, Object> seats = new LinkedHashMap<>();
         for (Nation power : Nation.values())
-            seats.put(power.name(), plan.get(
-                    match.side() == Side.CANDIDATE && power == match.power() ? "candidate_seat" : "reference_seat"));
+            seats.put(power.name(), power == match.power()
+                    ? plan.get(match.side() == Side.CANDIDATE ? "candidate_seat" : "reference_seat")
+                    : plan.getOrDefault("opponent_seat", plan.get("reference_seat")));
         Map<String, Object> result = object("seats", seats, "initial_state", plan.get("initial_state"),
                 "game_seed", Long.toString(match.seed()));
         GameEnder gameEnder = GameEnder.fromFields(plan);
@@ -565,15 +617,22 @@ public final class PolicyMatchApp {
         if (!files.keySet().equals(Set.of("plan.json", "games.jsonl")))
             throw new IOException("Unexpected match payloads");
         Map<String, Object> plan = ValueDatasetJson.parse(read(directory, "plan.json", files));
+        Kind kind = comparison(plan);
         if (!(GameEnder.fromFields(plan).stochastic() ? ENDING_SCHEMA : SCHEMA).equals(plan.get("schema"))
                 || !Boolean.TRUE.equals(plan.get("evaluation_only"))
-                || !"PAIRED_ONE_CANDIDATE_VS_SIX_REFERENCE".equals(plan.get("design"))
+                || !(kind == Kind.LEARNER_SNAPSHOTS
+                ? "PAIRED_INITIAL_VS_TRAINED_WITH_SIX_FROZEN_OPPONENTS"
+                : "PAIRED_ONE_CANDIDATE_VS_SIX_REFERENCE").equals(plan.get("design"))
+                || plan.containsKey("opponent_seat") != (kind == Kind.LEARNER_SNAPSHOTS)
                 || !"SUM_OF_SQUARES".equals(plan.get("scoring")) || !"JUDGE".equals(plan.get("movement_policy"))
                 || !same(plan.get("initial_state"),
                 SelfPlayRecorder.state(StandardGameFactory.create1901().snapshot())))
             throw new IOException("Unsupported match plan");
         checkSeats(ValueDatasetJson.object(plan.get("reference_seat")),
-                ValueDatasetJson.object(plan.get("candidate_seat")), comparison(plan));
+                ValueDatasetJson.object(plan.get("candidate_seat")), kind);
+        if (kind == Kind.LEARNER_SNAPSHOTS)
+            checkSeats(ValueDatasetJson.object(plan.get("opponent_seat")),
+                    ValueDatasetJson.object(plan.get("reference_seat")), Kind.POLICY_VALUE);
         int rotations = Math.toIntExact(ValueDatasetJson.count(plan, "rotations"));
         List<Match> matches = schedule(rotations, Long.parseLong(ValueDatasetJson.text(plan, "first_pair_seed")));
         if (!same(plan.get("schedule"), matches.stream().map(match -> scheduled(plan, match)).toList()))
@@ -633,11 +692,16 @@ public final class PolicyMatchApp {
             if (GameEnder.fromFields(plan).stochastic())
                 ValueDatasetJson.object(endings.get(side.name())).put("stochastic_games",
                         games.stream().filter(row -> "RULE_LIMIT".equals(row.get("termination"))).count());
+            if (comparison(plan) == Kind.LEARNER_SNAPSHOTS)
+                ValueDatasetJson.object(endings.get(side.name())).put("opponent_solo_wins",
+                        games.stream().filter(row -> row.get("winner") != null
+                                && !row.get("power").equals(row.get("winner"))).count());
         }
         Map<String, Object> result = object("schema", plan.get("schema"), "complete", true, "evaluation_only", true,
                 "rotations", rotations, "pairs", pairs, "games", rows.size(),
                 "score_semantics", GameEnder.fromFields(plan).stochastic()
-                        ? "FINAL_SOS_UNDER_DIPLODOCUS_V1" : "FINAL_SOS_INCLUDING_EXPLICIT_YEAR_LIMIT_CUTOFFS",
+                        ? "FINAL_SOS_UNDER_" + GameEnder.fromFields(plan).specification().get("rule")
+                        : "FINAL_SOS_INCLUDING_EXPLICIT_YEAR_LIMIT_CUTOFFS",
                 "uncertainty_unit", "COMPLETE_SEVEN_POWER_ROTATION",
                 "overall", summary(compare(reference, candidate, 7)), "by_power", powers,
                 "endings", endings, "comparisons", comparisons, "files", files,

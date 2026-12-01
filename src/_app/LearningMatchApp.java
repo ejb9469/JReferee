@@ -22,12 +22,17 @@ public final class LearningMatchApp {
             finish(Path.of(args[1]));
             return;
         }
-        boolean pair = args.length > 0 && args[0].equals("--pair");
-        if (args.length != (pair ? 14 : 12) || !pair && !args[0].equals("--prepare"))
+        boolean comparison = args.length > 0
+                && Set.of("--prepare-comparison", "--pair-comparison").contains(args[0]);
+        boolean pair = args.length > 0 && Set.of("--pair", "--pair-comparison").contains(args[0]);
+        if (args.length != (pair ? 14 : 12) + (comparison ? 2 : 0)
+                || !pair && !Set.of("--prepare", "--prepare-comparison").contains(args[0]))
             throw new IllegalArgumentException("Usage: LearningMatchApp --prepare "
                     + "<reference-value> <candidate-value> <anchor> <reference-policy> <candidate-policy> "
-                    + "<last-year|DIPLODOCUS_V1> <candidates> <iterations> <first-seed> <rotations> <directory>"
+                    + "<ending-rule> <candidates> <iterations> <first-seed> <rotations> <directory>"
                     + "\n   or: --pair <index> <plan-sha256> <same arguments>"
+                    + "\n   or: --prepare-comparison <same arguments> <initial-value> <initial-policy>"
+                    + "\n   or: --pair-comparison <index> <plan-sha256> <same arguments> <initial-value> <initial-policy>"
                     + "\n   or: --finish <directory>");
         int index = pair ? Integer.parseInt(args[1]) : -1;
         String hash = pair ? args[2] : "";
@@ -36,19 +41,30 @@ public final class LearningMatchApp {
                 args[0], Path.of(args[2]), Path.of(args[3]), GameEnder.parse(args[5]),
                 Integer.parseInt(args[6]), Integer.parseInt(args[7]), Long.parseLong(args[8]));
         AgentSettings base = reference.agents().get(Nation.ENGLAND);
-        AgentSettings candidate = new AgentSettings(
-                base.method(), base.candidateLimit(), base.iterations(), base.rolloutCount(),
-                base.rolloutLimit(), base.output(), base.rootGenerator(), base.rolloutGenerator(),
-                Optional.of(AgentModels.load(Path.of(args[2]), Optional.of(Path.of(args[4])))),
-                Optional.of(NeuralValueModel.load(Path.of(args[1]))));
+        AgentSettings candidate = seat(base, args[2], args[4], args[1]);
         int rotations = Integer.parseInt(args[9]);
         Path directory = Path.of(args[10]);
-        if (pair) {
+        if (comparison) {
+            AgentSettings initial = seat(base, args[2], args[12], args[11]);
+            if (pair)
+                PolicyMatchApp.runComparisonPair(directory, reference, initial, candidate, rotations, index, hash,
+                        System.out::println);
+            else
+                PolicyMatchApp.prepareComparison(directory, reference, initial, candidate, rotations);
+        } else if (pair) {
             PolicyMatchApp.runPair(directory, reference, candidate, rotations, index, hash,
                     System.out::println, true);
         } else {
             PolicyMatchApp.prepareJoint(directory, reference, candidate, rotations);
         }
+    }
+
+    private static AgentSettings seat(AgentSettings base, String anchor, String policy, String value) throws Exception {
+        return new AgentSettings(
+                base.method(), base.candidateLimit(), base.iterations(), base.rolloutCount(),
+                base.rolloutLimit(), base.output(), base.rootGenerator(), base.rolloutGenerator(),
+                Optional.of(AgentModels.load(Path.of(anchor), Optional.of(Path.of(policy)))),
+                Optional.of(NeuralValueModel.load(Path.of(value))));
     }
 
     private static void finish(Path directory) throws Exception {
@@ -58,8 +74,8 @@ public final class LearningMatchApp {
         }
         byte[] planBytes = PolicyMatchApp.bytes(directory.resolve("plan.json"));
         Map<String, Object> plan = ValueDatasetJson.parse(new String(planBytes, StandardCharsets.UTF_8));
-        if (!"POLICY_VALUE".equals(plan.get("comparison")))
-            throw new IllegalArgumentException("Expected a joint policy/value plan");
+        if (!Set.of("POLICY_VALUE", "LEARNER_SNAPSHOTS").contains(plan.get("comparison")))
+            throw new IllegalArgumentException("Expected a joint policy/value or learner-snapshot plan");
         String hash = ValueDatasetJson.hash(directory.resolve("plan.json"));
         int pairs = Math.toIntExact(ValueDatasetJson.count(plan, "rotations")) * 7;
         List<Map<String, Object>> rows = new ArrayList<>();
