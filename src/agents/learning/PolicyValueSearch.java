@@ -54,23 +54,29 @@ public final class PolicyValueSearch {
     private final AgentModels models;
     private final NeuralValueModel value;
     private final Function<GameState, Game> factory;
-    private final int lastYear;
+    private final GameEnder gameEnder;
     private final Settings settings;
 
     public PolicyValueSearch(AgentModels models, NeuralValueModel value,
                              Function<GameState, Game> factory, int lastYear, Settings settings) {
+        this(models, value, factory, GameEnder.fixed(lastYear), settings);
+    }
+
+    public PolicyValueSearch(AgentModels models, NeuralValueModel value,
+                             Function<GameState, Game> factory, GameEnder gameEnder, Settings settings) {
         this.models = Objects.requireNonNull(models, "models");
         this.value = Objects.requireNonNull(value, "value");
         this.factory = Objects.requireNonNull(factory, "factory");
-        this.lastYear = lastYear;
+        this.gameEnder = Objects.requireNonNull(gameEnder, "gameEnder");
         this.settings = Objects.requireNonNull(settings, "settings");
         if (models.proposal().isEmpty())
             throw new IllegalArgumentException("Learning requires a proposal model");
-        new BootstrapEvaluator(value, factory, lastYear, settings.auxiliaryCandidates(), 0);
+        new BootstrapEvaluator(value, factory, gameEnder, settings.auxiliaryCandidates(), 0);
     }
 
     public Result search(GameState_Movement state, long seed) {
-        if (BootstrapEvaluator.terminal(state, this.lastYear) || state.moment().year() > this.lastYear)
+        this.gameEnder.checkYear(state.moment().year());
+        if (this.gameEnder.terminal(state))
             throw new IllegalArgumentException("Learning root is terminal or outside the horizon");
         Random generation = new Random(seed);
         Random selection = new Random(seed ^ 0x6A09E667F3BCC909L);
@@ -92,7 +98,7 @@ public final class PolicyValueSearch {
                     state, nation, this.settings.candidates(), generation.nextLong()), legal.generate(state, nation)));
         }
         Game game = this.factory.apply(state);
-        var evaluator = new BootstrapEvaluator(this.value, this.factory, this.lastYear,
+        var evaluator = new BootstrapEvaluator(this.value, this.factory, this.gameEnder,
                 this.settings.auxiliaryCandidates(), seed ^ 0x3C6EF372FE94F82BL);
         var solver = this.settings.profile().solver(evaluator, new UniformActionGenerator(),
                 this.settings.candidates(), this.settings.iterations(), generation.nextLong(), PolicyOutput.AVERAGE);
@@ -122,7 +128,7 @@ public final class PolicyValueSearch {
                 indices.put(nation, pools.get(nation).indexOf(action));
             }
             GameState successor = simulator.peek(game, joint);
-            var observation = new BootstrapEvaluator(this.value, this.factory, this.lastYear,
+            var observation = new BootstrapEvaluator(this.value, this.factory, this.gameEnder,
                     this.settings.auxiliaryCandidates(), backup.nextLong()).observe(successor);
             samples.add(new Sample(indices, observation));
             for (Nation nation : Nation.values())

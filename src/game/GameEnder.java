@@ -39,11 +39,11 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
     }
 
     public static GameEnder fixed(int year) {
-        return new GameEnder(year);
+        return ( new GameEnder(year) );
     }
 
     public static GameEnder stochastic(Map<Integer, Double> stoppingWeights) {
-        return new GameEnder(null, new TreeMap<>(stoppingWeights));
+        return ( new GameEnder(null, new TreeMap<>(stoppingWeights)) );
     }  // tricky way to make this class part-enum - using its null case
 
     public static GameEnder diplodocus() {
@@ -70,12 +70,12 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
             return Integer.toString(fixedYear());
         if (this.stoppingWeights.equals(DIPLODOCUS_WEIGHTS))
             return DIPLODOCUS;
-        return SCHEDULE + ":" + String.join(",", this.stoppingWeights.entrySet().stream()
-                .map(entry -> entry.getKey() + "=" + entry.getValue()).toList());
+        return ( SCHEDULE + ":" + String.join(",", this.stoppingWeights.entrySet().stream()
+                    .map(entry -> entry.getKey() + "=" + entry.getValue()).toList()) );
     }
 
     public boolean stochastic() {
-        return this.lastYear == null;
+        return ( this.lastYear == null );
     }
 
     public int fixedYear() {
@@ -94,7 +94,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("rule", SCHEDULE);
         result.put("stopping_weights", Collections.unmodifiableMap(weights));
-        return Collections.unmodifiableMap(result);
+        return ( Collections.unmodifiableMap(result) );
     }
 
     public static GameEnder from(Map<?, ?> specification) {
@@ -115,7 +115,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
         if (!specification.keySet().equals(Set.of("rule", "last_year"))
                 || !"FIXED_YEAR".equals(specification.get("rule")))
             throw new IllegalArgumentException("Unknown game ending rule");
-        return fixed(Integer.parseInt(Objects.toString(specification.get("last_year"))));
+        return ( fixed(Integer.parseInt(Objects.toString(specification.get("last_year")))) );
     }
 
     /** Fixed-year headers retain their original serialized representation. */
@@ -149,16 +149,16 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
     }
 
     public double stoppingWeight(GameMoment moment) {
-        return moment.gamePhase() == GamePhase.SPRING_MOVEMENT ? stoppingWeight(moment.year()) : 0.0;
+        return ( moment.gamePhase() == GamePhase.SPRING_MOVEMENT ? stoppingWeight(moment.year()) : 0.0 );
     }
 
     public double continuationWeight(int springYear) {
-        return 1.0 - stoppingWeight(springYear);
+        return ( 1.0 - stoppingWeight(springYear) );
     }
 
     public boolean horizon(GameState state) {
-        return !stochastic() && state instanceof GameState_Adjustments
-                && state.moment().year() == fixedYear();
+        return ( !stochastic() && state instanceof GameState_Adjustments
+                    && state.moment().year() == fixedYear() );
     }
 
     public boolean terminal(GameState state) {
@@ -168,7 +168,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
     public boolean ended(GameState state, long seed) {
         checkYear(state.moment().year());
         double weight = stoppingWeight(state.moment());
-        return terminal(state) || weight > 0 && draw(seed, state.moment().year()) < weight;
+        return ( (terminal(state) || weight > 0) && (draw(seed, state.moment().year()) < weight) );
     }
 
     /** A separate keyed draw is independent of searches, phase skips and execution order. */
@@ -194,7 +194,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
                 throw new IllegalArgumentException("Nonfinite ending value");
             result.put(nation, weight * a + (1.0 - weight) * b);
         }
-        return Collections.unmodifiableMap(result);
+        return ( Collections.unmodifiableMap(result) );
     }
 
     public static Map<Nation, Integer> centers(GameState state) {
@@ -202,16 +202,16 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
         for (Nation nation : Nation.values())
             counts.put(nation, 0);
         state.board().owners().values().forEach(nation -> counts.merge(nation, 1, Integer::sum));
-        return Collections.unmodifiableMap(counts);
+        return ( Collections.unmodifiableMap(counts) );
     }
 
     public static Nation winner(GameState state) {
-        return centers(state).entrySet().stream().filter(entry -> entry.getValue() >= 18)
-                .map(Map.Entry::getKey).findFirst().orElse(null);
+        return ( centers(state).entrySet().stream().filter(entry -> entry.getValue() >= 18)
+                    .map(Map.Entry::getKey).findFirst().orElse(null) );
     }
 
     public static Map<Nation, Double> scores(GameState state) {
-        return ScoringSystem.SUM_OF_SQUARES.rewards(centers(state));
+        return ( ScoringSystem.SUM_OF_SQUARES.rewards(centers(state)) );
     }
 
 }
