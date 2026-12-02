@@ -18,6 +18,7 @@ import java.util.*;
  * <p>This is an optional fixture restriction. Diplodocus uses the full board
  * and does not prescribe a geographic action boundary.</p>
  */
+@Deprecated(forRemoval = false)
 public final class ProvinceScope {
 
     private final Set<Province> provinces;

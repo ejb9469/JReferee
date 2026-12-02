@@ -22,6 +22,7 @@ import java.util.function.Consumer;
 import static io.training.SelfPlayFiles.object;
 
 /** Fresh search distributions on admitted TRAIN boards, with original source grouping. */
+@Deprecated(forRemoval = false)
 public final class NeuralReanalysisCache {
 
     public static final String SCHEMA       = "jreferee-position-reanalysis-cache-v1";

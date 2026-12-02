@@ -16,6 +16,7 @@ import java.util.function.Function;
  * <p>Retreats and adjustments pass through unchanged. An outside-scope unit
  * in a later movement state is reported rather than removed from the board.</p>
  */
+@Deprecated(forRemoval = false)
 public class ScopedActionGenerator implements ActionGenerator {
 
     private final ActionGenerator generator;

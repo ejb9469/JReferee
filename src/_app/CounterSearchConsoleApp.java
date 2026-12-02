@@ -35,6 +35,7 @@ import java.util.*;
  * They are not full-game exploitability estimates. A decrease for a few
  * seeds does not establish playing strength or convergence.</p>
  */
+@Deprecated(forRemoval = false)
 public final class CounterSearchConsoleApp {
 
     private static final long[] SEEDS = {7L, 17L, 31L};

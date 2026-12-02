@@ -16,6 +16,7 @@ import java.util.*;
 /**
  * Explicit neural/baseline recorded-game smoke run, without a browser server.
  */
+@Deprecated(forRemoval = false)
 public final class NeuralValueGameApp {
 
     private NeuralValueGameApp() { }

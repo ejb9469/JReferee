@@ -17,6 +17,7 @@ import java.util.*;
  * Compares final and averaged policies with an independent two-action reference.
  * Defaults to seeds 7, 17, and 31. Optional arguments select one seed and budget.
  */
+@Deprecated(forRemoval = false)
 public final class PaperSearchConsoleApp {
 
     private static final int[] MARKS = {128, 512, 2_048, 8_192, 32_768, 131_072};

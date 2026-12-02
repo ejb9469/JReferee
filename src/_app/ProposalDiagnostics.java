@@ -11,6 +11,7 @@ import java.util.*;
  * Retained-pool findings and their mass under the search playing policy.
  * Construction attempts are separate from raw-policy sampling counts.
  */
+@Deprecated(forRemoval = false)
 public final class ProposalDiagnostics {
 
     public record Construction(int target, int attempts, int deadEnds, int duplicates, long choices) { }

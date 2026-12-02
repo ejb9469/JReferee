@@ -15,6 +15,7 @@ import java.security.MessageDigest;
 import java.util.*;
 
 /** Produces fresh frozen-policy targets from an explicitly admitted TRAIN cohort. */
+@Deprecated(forRemoval = false)
 public final class WebDiplomacyReanalysisApp {
 
     private static final JsonAccess     JSON    = new JsonAccess(ParseException::new);

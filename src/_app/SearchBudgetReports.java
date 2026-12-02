@@ -13,6 +13,7 @@ import static _app.PolicyProposalBenchmarkApp.*;
 /**
  * Source-game means and paired comparisons for fixed-pool checkpoints.
  */
+@Deprecated(forRemoval = false)
 final class SearchBudgetReports {
 
     record Row(Position position, int repetition, Method method, int iterations, Nation power,

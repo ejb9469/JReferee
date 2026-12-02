@@ -1,5 +1,6 @@
 package domain;
 
+@Deprecated(forRemoval = true)  // not used anywhere
 public enum GameCondition {
 
     ACTIVE,

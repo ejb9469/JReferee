@@ -39,6 +39,7 @@ import java.util.function.Function;
  * Neither mode measures full-game strength. Retreats are deliberately omitted
  * during evaluation, and SoS rewards are measured at the resulting winter.</p>
  */
+@Deprecated(forRemoval = false)
 public final class CounterSearchApp {
 
     private CounterSearchApp() {        }
