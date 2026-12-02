@@ -34,8 +34,8 @@ public final class WebDiplomacyAdapter {
         require(number(variant, "schema") == 1 && number(variant, "variantID") == 1
                         && number(variant, "mapID") == 1 && text(variant, "name").equals("Classic"),
                 "Expected schema-1 Classic map 1");
-        require(number(variant, "supplyCenterCount") == 34
-                && number(variant, "supplyCenterTarget") == 18, "Unexpected Classic center counts");
+        require(number(variant, "supplyCenterCount") == Constants.TOTAL_SUPPLY_CENTERS
+                && number(variant, "supplyCenterTarget") == Constants.SOLO_SUPPLY_CENTERS, "Unexpected Classic center counts");
         require(!flag(object(required(variant, "rules")), "buildAnywhere"),
                 "Classic buildAnywhere must be explicitly false");
 
@@ -530,7 +530,7 @@ public final class WebDiplomacyAdapter {
                 case "Builds" -> GamePhase.WINTER_ADJUSTMENT;
                 default -> throw new IllegalStateException("Finished has no playable moment");
             };
-            return new GameMoment(Math.addExact(1901, turn / 2), phase);
+            return new GameMoment(Math.addExact(Constants.STARTING_YEAR, turn / 2), phase);
         }
 
         /**

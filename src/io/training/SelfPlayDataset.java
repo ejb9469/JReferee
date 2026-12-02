@@ -236,7 +236,7 @@ public final class SelfPlayDataset {
         Map<String, Object> namedCounts = new TreeMap<>();
         counts.forEach((power, count) -> namedCounts.put(power.name(), count));
         equivalent(ending.get("center_counts"), namedCounts, "Final center counts differ");
-        Optional<Nation> winner = counts.entrySet().stream().filter(entry -> entry.getValue() >= 18)
+        Optional<Nation> winner = counts.entrySet().stream().filter(entry -> entry.getValue() >= Constants.SOLO_SUPPLY_CENTERS)
                 .map(Map.Entry::getKey).findFirst();
         boolean solo = winner.isPresent();
         boolean completed = solo || gameEnder.stochastic();
@@ -483,7 +483,7 @@ public final class SelfPlayDataset {
     private static void checkState(Object raw, GameState state) {
         int units = state.board().locations().size()
                 + (state instanceof GameState_Retreats retreats ? retreats.movementResult().dislodgements().size() : 0);
-        require(units <= 34, "More than 34 units");
+        require(units <= Constants.MAX_STANDARD_UNITS, "More than 34 units");
         equivalent(raw, SelfPlayRecorder.state(state), "Recorded state differs from replay");
     }
 

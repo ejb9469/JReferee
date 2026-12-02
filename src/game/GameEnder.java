@@ -1,5 +1,7 @@
 package game;
 
+import domain.Constants;
+
 import domain.Nation;
 import misc.scoring.ScoringSystem;
 
@@ -20,14 +22,14 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
     private static final Map<Integer, Double> DIPLODOCUS_WEIGHTS = Map.of(1909, 0.2, 1913, 0.4);
 
     public GameEnder {
-        if (lastYear != null && (lastYear < 1901 || lastYear == Integer.MAX_VALUE))
+        if (lastYear != null && (lastYear < Constants.STARTING_YEAR || lastYear == Integer.MAX_VALUE))
             throw new IllegalArgumentException("Invalid fixed ending year");
         TreeMap<Integer, Double> checked = new TreeMap<>(Objects.requireNonNull(stoppingWeights, "stoppingWeights"));
         if (lastYear == null ? checked.isEmpty() : !checked.isEmpty())
             throw new IllegalArgumentException("Choose a fixed year or a nonempty stopping schedule");
         for (var entry : checked.entrySet()) {
             double weight = Objects.requireNonNull(entry.getValue(), "stopping weight");
-            if (entry.getKey() < 1901 || entry.getKey() > EMERGENCY_YEAR
+            if (entry.getKey() < Constants.STARTING_YEAR || entry.getKey() > EMERGENCY_YEAR
                     || !Double.isFinite(weight) || weight < 0 || weight > 1)
                 throw new IllegalArgumentException("Invalid year or stopping probability");
         }
@@ -137,12 +139,12 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
     }
 
     public void checkYear(int year) {
-        if (year < 1901 || year > (stochastic() ? EMERGENCY_YEAR : fixedYear()))
+        if (year < Constants.STARTING_YEAR || year > (stochastic() ? EMERGENCY_YEAR : fixedYear()))
             throw new IllegalArgumentException("Game exceeded its execution boundary; no completed score is available");
     }
 
     public double stoppingWeight(int springYear) {
-        if (springYear < 1901)
+        if (springYear < Constants.STARTING_YEAR)
             throw new IllegalArgumentException("Year precedes the standard game");
         var entry = this.stoppingWeights.floorEntry(springYear);
         return entry == null ? 0.0 : entry.getValue();
@@ -206,7 +208,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
     }
 
     public static Nation winner(GameState state) {
-        return ( centers(state).entrySet().stream().filter(entry -> entry.getValue() >= 18)
+        return ( centers(state).entrySet().stream().filter(entry -> entry.getValue() >= Constants.SOLO_SUPPLY_CENTERS)
                     .map(Map.Entry::getKey).findFirst().orElse(null) );
     }
 

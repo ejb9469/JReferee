@@ -151,9 +151,9 @@ public final class ValidationPositions {
     }
 
     private static boolean eligible(GameState_Movement state) {
-        if (state.moment().year() < 1901 || state.aliveNations().size() < 2 || state.board().locations().isEmpty()) return false;
+        if (state.moment().year() < Constants.STARTING_YEAR || state.aliveNations().size() < 2 || state.board().locations().isEmpty()) return false;
         return state.aliveNations().stream().noneMatch(power ->
-                state.board().owners().values().stream().filter(owner -> owner == power).count() >= 18);
+                state.board().owners().values().stream().filter(owner -> owner == power).count() >= Constants.SOLO_SUPPLY_CENTERS);
     }
 
     private static String masks(MovementInput input) {

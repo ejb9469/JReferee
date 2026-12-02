@@ -1,5 +1,7 @@
 package agents.execution;
 
+import io.Fingerprints;
+
 import agents.encoding.MovementEncoding;
 import agents.encoding.MovementInput;
 import agents.evaluation.RolloutEvaluator;
@@ -10,13 +12,9 @@ import agents.search.*;
 import domain.Nation;
 import game.*;
 import misc.scoring.ScoringSystem;
-import phase.adjustments.AdjustmentProcessor;
-import phase.movement.MovementProcessor;
-import phase.retreats.RetreatProcessor;
 
 import java.io.IOException;
 import java.nio.file.*;
-import java.security.*;
 import java.util.*;
 
 /**
@@ -151,12 +149,12 @@ public final class ProposalInspector {
 
     public static ProposalInspector load(Path linearPath, Path anchorPath, Path gruPath) throws IOException {
         Map<String, String> hashes = new TreeMap<>();
-        hashes.put("linear", hash(linearPath)); hashes.put("anchor", hash(anchorPath)); hashes.put("gru", hash(gruPath));
+        hashes.put("linear", Fingerprints.sha256Hex(linearPath)); hashes.put("anchor", Fingerprints.sha256Hex(anchorPath)); hashes.put("gru", Fingerprints.sha256Hex(gruPath));
         var linear = LinearMovementPolicy.load(linearPath);
         var anchor = linearPath.toAbsolutePath().normalize().equals(anchorPath.toAbsolutePath().normalize())
                 ? linear : LinearMovementPolicy.load(anchorPath);
         var gru = GruMovementPolicy.load(gruPath);
-        if (!hashes.get("linear").equals(hash(linearPath)) || !hashes.get("anchor").equals(hash(anchorPath))
+        if (!hashes.get("linear").equals(Fingerprints.sha256Hex(linearPath)) || !hashes.get("anchor").equals(Fingerprints.sha256Hex(anchorPath))
                 || !hashes.get("gru").equals(gru.sha256()))
             throw new IOException("Model changed while loading");
         hashes.put("checkpoint", gru.checkpointSha256());
@@ -226,8 +224,8 @@ public final class ProposalInspector {
         Optional<JointActionEvaluator.Counts> work = Optional.empty();
         if (options.search()) {
             var evaluator = new RolloutEvaluator(new ScoringEvaluator(ScoringSystem.SUM_OF_SQUARES),
-                    new UniformActionGenerator(), ProposalInspector::game, options.rollouts(), options.rolloutCandidates(), options.rolloutSeed());
-            Game game = game(root);
+                    new UniformActionGenerator(), GameFactory::judge, options.rollouts(), options.rolloutCandidates(), options.rolloutSeed());
+            Game game = GameFactory.judge(root);
             var trials = JointActionEvaluator.uncached(game, evaluator);
             search = Optional.of(PaperSearchProfile.forState(root).solver(evaluator, generator, options.candidates(),
                     options.iterations(), options.searchSeed(), PolicyOutput.AVERAGE).solve(game, pools, trials));
@@ -260,11 +258,6 @@ public final class ProposalInspector {
         return new Inspection(root, power, method, options, models, pools, proposals, search, work, generation);
     }
 
-    private static Game game(GameState state) {
-        return Game.fromState(state, new MovementProcessor(MovementProcessor.Policy.JUDGE, 1, 0),
-                new RetreatProcessor(), new AdjustmentProcessor());
-    }
-
     private static MovementPolicy cached(MovementPolicy policy) {
         record Key(GameMoment moment, Nation power, List<MovementInput.Unit> units,
                    Map<domain.Province, Nation> centers, List<List<String>> masks) { }
@@ -274,10 +267,4 @@ public final class ProposalInspector {
                 key -> Objects.requireNonNull(policy.prepare(input), "prepared policy"));
     }
 
-    private static String hash(Path path) throws IOException {
-        try (var in = new DigestInputStream(Files.newInputStream(path), MessageDigest.getInstance("SHA-256"))) {
-            in.transferTo(java.io.OutputStream.nullOutputStream());
-            return HexFormat.of().formatHex(in.getMessageDigest().digest());
-        } catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
-    }
 }

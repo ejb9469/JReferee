@@ -40,6 +40,8 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
 
 
 5. `domain` defines the shared vocabulary and geography of standard Diplomacy: nations, provinces, coasts, unit types, order types, seasons, and constants.
+   1. `Constants` owns the starting year (1901), solo threshold (18 supply centers), map total (34 supply centers), and maximum standing-unit count.
+   2. Shared utilities include `io.Fingerprints` for SHA-256, `game.GameFactory` for fresh game processors, `_app.util.DBNCliFormatting` for console formatting, and `ui.HttpResponses` for browser response writing. Movement proposal generators share their validation and phase dispatch through `MovementGenerationSupport`.
 
 
 6. `contracts` defines interfaces shared program-wide:

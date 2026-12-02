@@ -1,5 +1,7 @@
 package io.training;
 
+import domain.Constants;
+
 import domain.Nation;
 import game.BoardState;
 import game.GameMoment;
@@ -187,7 +189,7 @@ public final class DiploBNValueAdapter {
         if (!finalCounts.equals(resultCounts))
             return rejected(Rejection.FINAL_COUNTS_DISAGREE, diagnostics);
 
-        boolean solo = finalCounts.values().stream().anyMatch(count -> count >= 18);
+        boolean solo = finalCounts.values().stream().anyMatch(count -> count >= Constants.SOLO_SUPPLY_CENTERS);
         GameMoment endMoment = moment(ending);
 
         ValueOutcome outcome = new ValueOutcome(
@@ -228,7 +230,7 @@ public final class DiploBNValueAdapter {
 
             previous = current;
 
-            if (counts(phase.board()).values().stream().anyMatch(count -> count >= 18))
+            if (counts(phase.board()).values().stream().anyMatch(count -> count >= Constants.SOLO_SUPPLY_CENTERS))
                 return rejected(Rejection.EARLIER_SOLO_POSITION, diagnostics);
 
             if (phase.gamePhase().isRetreat()) {
@@ -284,7 +286,7 @@ public final class DiploBNValueAdapter {
             int count = JSON.integer(
                     JSON.required(result, "CenterCount", path), path + ".CenterCount");
 
-            if (count < 0 || count > 34)
+            if (count < 0 || count > Constants.TOTAL_SUPPLY_CENTERS)
                 throw new IllegalArgumentException("Invalid source center count");
 
             counts.put(nation, count);
@@ -293,7 +295,7 @@ public final class DiploBNValueAdapter {
 
         int total = counts.values().stream().mapToInt(Integer::intValue).sum();
 
-        if (total < 1 || total > 34)
+        if (total < 1 || total > Constants.TOTAL_SUPPLY_CENTERS)
             throw new IllegalArgumentException("Invalid source center total");
 
         return Collections.unmodifiableMap(counts);

@@ -1,5 +1,7 @@
 package analysis.openings;
 
+import domain.Constants;
+
 import domain.Nation;
 import domain.Province;
 import game.BoardState;
@@ -31,7 +33,7 @@ public class Classifier {
 
         Objects.requireNonNull(moment, "moment");
 
-        if (moment.year() != 1901 || moment.gamePhase() != GamePhase.SPRING_MOVEMENT)
+        if (moment.year() != Constants.STARTING_YEAR || moment.gamePhase() != GamePhase.SPRING_MOVEMENT)
             throw new IllegalArgumentException("Opening classification requires Spring 1901 movement");
 
         requireStartingBoard(board);

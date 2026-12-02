@@ -11,9 +11,7 @@ import game.record.GameRecordBuilder;
 import game.record.ResolvedPhaseRecord;
 import misc.scoring.ScoringSystem;
 import performance.AgentPerformance;
-import phase.adjustments.AdjustmentProcessor;
 import phase.movement.MovementProcessor;
-import phase.retreats.RetreatProcessor;
 
 import java.time.Instant;
 import java.util.*;
@@ -92,17 +90,8 @@ public final class GameRunner {
         }
 
         public Game createGame(GameState state, MovementProcessor.Diagnostics diagnostics) {
-            return Game.fromState(
-                    state,
-                    new MovementProcessor(
-                            this.movementPolicy,
-                            this.adjudicationTrials,
-                            this.adjudicationSeed,
-                            diagnostics
-                    ),
-                    new RetreatProcessor(),
-                    new AdjustmentProcessor()
-            );
+            return GameFactory.create(state, this.movementPolicy, this.adjudicationTrials,
+                    this.adjudicationSeed, diagnostics);
         }
 
         public String rulesetId() {

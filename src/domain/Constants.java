@@ -9,6 +9,9 @@ public abstract class Constants {
     private Constants() {   }
 
     public static final int STARTING_YEAR = 1901;
+    public static final int TOTAL_SUPPLY_CENTERS = 34;
+    public static final int SOLO_SUPPLY_CENTERS = 18;
+    public static final int MAX_STANDARD_UNITS = TOTAL_SUPPLY_CENTERS;
 
     // For more info on ANSI constants, see:
     // https://gist.github.com/fnky/458719343aabd01cfb17a3a4f7296797

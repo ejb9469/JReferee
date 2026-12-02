@@ -1,10 +1,10 @@
 package agents.encoding;
 
+import io.Fingerprints;
+
 import contracts.OrderForms;
 import domain.*;
 
-import java.nio.charset.StandardCharsets;
-import java.security.*;
 import java.util.*;
 import java.util.function.BiPredicate;
 
@@ -19,7 +19,7 @@ public final class NeuralMovementSpec {
 
     public static final String SCHEMA = "jreferee-neural-movement-v1";
     public static final int BOARD_ROWS = 75, BOARD_FIELDS = 4, ORDER_FIELDS = 5;
-    public static final int YEAR_ORIGIN = 1901, YEAR_SCALE = 20;
+    public static final int YEAR_ORIGIN = Constants.STARTING_YEAR, YEAR_SCALE = 20;
     public static final List<String> LOCATIONS = List.of((
             "NONE ADR AEG Alb Ank Apu Arm BAL BAR BLA BOT Bel Ber Boh Bre Bud Bul BulEC BulSC Bur "
                     + "Cly Con Den EAS ENG Edi Fin Gal Gas Gre HEL Hol ION IRI Kie LYO Lon Lvn Lvp MAO Mar Mos Mun "
@@ -52,7 +52,7 @@ public final class NeuralMovementSpec {
             throw new IllegalStateException("Standard map differs from the neural vocabulary");
         BOARD = List.copyOf(board);
         JSON = describe() + "\n";
-        HASH = sha256(JSON.getBytes(StandardCharsets.UTF_8));
+        HASH = Fingerprints.sha256Hex(JSON);
     }
 
     private NeuralMovementSpec() { }
@@ -169,8 +169,4 @@ public final class NeuralMovementSpec {
         out.append(']');
     }
 
-    private static String sha256(byte[] bytes) {
-        try { return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes)); }
-        catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
-    }
 }

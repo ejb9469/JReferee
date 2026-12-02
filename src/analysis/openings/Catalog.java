@@ -1,5 +1,7 @@
 package analysis.openings;
 
+import domain.Constants;
+
 import domain.Nation;
 import game.GameMoment;
 import game.GamePhase;
@@ -18,7 +20,7 @@ import java.util.*;
 public class Catalog {
 
     private static final GameMoment OPENING_MOMENT =
-            new GameMoment(1901, GamePhase.SPRING_MOVEMENT);
+            new GameMoment(Constants.STARTING_YEAR, GamePhase.SPRING_MOVEMENT);
 
     private final List<Opening> entries;
     private final List<OpeningCombination> combinations;

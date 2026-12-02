@@ -1,5 +1,7 @@
 package io.training;
 
+import io.Fingerprints;
+
 import agents.encoding.EncodingPurpose;
 import agents.encoding.MovementEncoding;
 import agents.encoding.MovementInput;
@@ -52,7 +54,7 @@ public final class JsonlMovementDataset implements MovementDataset {
         if (Files.size(manifestPath) > MAX_LINE_CHARACTERS)
             throw new IOException("Manifest is too large: " + manifestPath);
         String text = Files.readString(manifestPath);
-        MessageDigest digest = digest();
+        MessageDigest digest = Fingerprints.digest();
         try {
             Map<String, Object> manifest = object(text);
             schema(manifest);
@@ -155,7 +157,7 @@ public final class JsonlMovementDataset implements MovementDataset {
     private final class Rows implements Cursor {
         private final EncodingPurpose split;
         private final Lines lines;
-        private final MessageDigest checksum = digest();
+        private final MessageDigest checksum = Fingerprints.digest();
         private final Map<String, MovementInput.Option> tokens = new LinkedHashMap<>(256, 0.75f, true);
         private final Set<Key> visited = new HashSet<>();
         private final Set<String> decisions = new HashSet<>();
@@ -315,11 +317,6 @@ public final class JsonlMovementDataset implements MovementDataset {
     private static void require(boolean condition, String message) {
         if (!condition) throw new IllegalArgumentException(message);
     }
-    private static MessageDigest digest() {
-        try { return MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
-    }
-
     /**
      * Bounded UTF-8 lines with block reads. A corrupt line cannot grow without limit.
      */

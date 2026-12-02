@@ -1,5 +1,6 @@
 package _app;
 
+import io.Fingerprints;
 import agents.encoding.MovementEncoding;
 import agents.evaluation.*;
 import agents.execution.ProposalInspector;
@@ -10,14 +11,9 @@ import agents.search.*;
 import domain.Nation;
 import game.*;
 import misc.scoring.ScoringSystem;
-import phase.adjustments.AdjustmentProcessor;
-import phase.movement.MovementProcessor;
-import phase.retreats.RetreatProcessor;
 
 import java.io.IOException;
-import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
-import java.security.*;
 import java.util.*;
 
 /**
@@ -86,10 +82,8 @@ public final class SearchBudgetExperiment {
     public static SearchBudgetExperiment load(Path proposal, Path anchor, Path gru) throws IOException {
         var inspector = ProposalInspector.load(proposal, anchor, gru);
         var policy = LinearMovementPolicy.load(anchor);
-        try {
-            if (!inspector.models().get("anchor").equals(PolicyProposalBenchmarkApp.hash(anchor)))
-                throw new IOException("Anchor changed while loading");
-        } catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
+        if (!inspector.models().get("anchor").equals(Fingerprints.sha256Hex(anchor)))
+            throw new IOException("Anchor changed while loading");
         return new SearchBudgetExperiment(inspector, policy);
     }
 
@@ -101,7 +95,7 @@ public final class SearchBudgetExperiment {
         List<Map<Nation, ActionCandidate>> opponents = opponents(root, options.opponentSamples(), seeds.opponents());
         List<MethodRun> methods = new ArrayList<>();
         var evaluator = new RolloutEvaluator(new ScoringEvaluator(ScoringSystem.SUM_OF_SQUARES),
-                new UniformActionGenerator(), SearchBudgetExperiment::game, options.rollouts(), options.rolloutCandidates(), seeds.rollout());
+                new UniformActionGenerator(), GameFactory::judge, options.rollouts(), options.rolloutCandidates(), seeds.rollout());
         var request = new ProposalInspector.Options(options.candidates(), 1, options.rollouts(),
                 options.rolloutCandidates(), seeds.pool(), seeds.search(), seeds.rollout(), false);
         for (Method method : options.methods()) {
@@ -123,7 +117,7 @@ public final class SearchBudgetExperiment {
             double generationSeconds = seconds(start);
             candidates = Collections.unmodifiableMap(candidates);
             long requestsPerIteration = 1 + candidates.values().stream().mapToLong(pool -> pool.size() - 1).sum();
-            Game simulation = game(root);
+            Game simulation = GameFactory.judge(root);
             var searchTrials = JointActionEvaluator.uncached(simulation, evaluator);
             ActionGenerator fixed = (r, c) -> { throw new IllegalStateException("Fixed-pool search requested generation"); };
             int maximum = options.checkpoints().getLast();
@@ -143,7 +137,7 @@ public final class SearchBudgetExperiment {
                             || entry.getValue().samplesPerCandidate() != options.checkpoints().get(index))
                         throw new IllegalStateException("Search changed its fixed pool or iteration count");
             }
-            Game freshGame = game(root);
+            Game freshGame = GameFactory.judge(root);
             var freshTrials = JointActionEvaluator.uncached(freshGame, evaluator);
             Map<Nation, List<List<Double>>> values = new EnumMap<>(Nation.class);
             start = System.nanoTime();
@@ -191,9 +185,7 @@ public final class SearchBudgetExperiment {
         for (Proposal proposal : inspection.proposals())
             text.append(proposal.action().source()).append('\t').append(Double.toHexString(proposal.action().logPrior()))
                     .append('\t').append(String.join("; ", proposal.orders())).append('\n');
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(text.toString().getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
+        return Fingerprints.sha256Hex(text.toString());
     }
 
     private List<Map<Nation, ActionCandidate>> opponents(GameState_Movement root, int count, long seed) {
@@ -228,8 +220,4 @@ public final class SearchBudgetExperiment {
             throw new IllegalStateException("Experiment changed its root");
     }
     private static double seconds(long start) { return (System.nanoTime() - start) / 1e9; }
-    private static Game game(GameState state) {
-        return Game.fromState(state, new MovementProcessor(MovementProcessor.Policy.JUDGE, 1, 0),
-                new RetreatProcessor(), new AdjustmentProcessor());
-    }
 }

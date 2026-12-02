@@ -1,5 +1,7 @@
 package io.training;
 
+import io.Fingerprints;
+
 import game.GameEnder;
 import io.json.JsonAccess;
 import io.json.JsonEscaper;
@@ -9,8 +11,6 @@ import java.io.*;
 import java.nio.ByteBuffer;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 /**
@@ -88,7 +88,7 @@ public final class SelfPlayFiles implements AutoCloseable {
         Map<String, Object> receipts = new LinkedHashMap<>();
         for (String name : PAYLOADS) {
             byte[] bytes = read(this.directory.resolve(name));
-            receipts.put(name, object("bytes", bytes.length, "sha256", hash(bytes)));
+            receipts.put(name, object("bytes", bytes.length, "sha256", Fingerprints.sha256Hex(bytes)));
         }
         Map<String, Object> manifest = object("schema", this.schema, "game_id", this.gameId,
                 "files", receipts);
@@ -131,9 +131,9 @@ public final class SelfPlayFiles implements AutoCloseable {
             Map<String, Object> receipt = JSON.object(receipts.get(name), name);
             byte[] bytes = read(directory.resolve(name));
             require(integer(receipt, "bytes") == bytes.length
-                    && hash(bytes).equals(text(receipt, "sha256")), "Checksum or size mismatch: " + name);
+                    && Fingerprints.sha256Hex(bytes).equals(text(receipt, "sha256")), "Checksum or size mismatch: " + name);
             payloads.put(name, bytes);
-            identity.append('\n').append(hash(bytes));
+            identity.append('\n').append(Fingerprints.sha256Hex(bytes));
         }
         Map<String, Object> run = parse(payloads.get("run.json"));
         Map<String, Object> outcome = parse(payloads.get("outcome.json"));
@@ -168,7 +168,7 @@ public final class SelfPlayFiles implements AutoCloseable {
                 "Cutoff scores and eventual targets must remain separate");
         return new Snapshot(new Summary(id, phases, decisions, termination),
                 utf8(payloads.get("run.json")), lines, utf8(payloads.get("outcome.json")),
-                hash(identity.toString().getBytes(StandardCharsets.UTF_8)));
+                Fingerprints.sha256Hex(identity.toString()));
 
     }
 
@@ -256,16 +256,6 @@ public final class SelfPlayFiles implements AutoCloseable {
 
     private static String utf8(byte[] bytes) throws IOException {
         return StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-    }
-
-    private static String hash(byte[] bytes) {
-
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
-
     }
 
     private static String text(Map<String, Object> object, String key) {

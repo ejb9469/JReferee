@@ -1,5 +1,7 @@
 package _app;
 
+import io.Fingerprints;
+
 import agents.encoding.MovementEncoding;
 import agents.evaluation.RolloutEvaluator;
 import agents.evaluation.ScoringEvaluator;
@@ -12,13 +14,9 @@ import domain.*;
 import game.*;
 import misc.scoring.ScoringSystem;
 import phase.UnitId;
-import phase.adjustments.AdjustmentProcessor;
-import phase.movement.MovementProcessor;
-import phase.retreats.RetreatProcessor;
 
 import java.io.*;
 import java.nio.file.*;
-import java.security.MessageDigest;
 import java.util.*;
 
 /**
@@ -126,14 +124,14 @@ public final class PolicyProposalExperimentApp {
         proposalPath = proposalPath.toAbsolutePath().normalize();
         anchorPath = anchorPath == null ? proposalPath : anchorPath.toAbsolutePath().normalize();
         Map<String, String> hashes = new TreeMap<>();
-        hashes.put("proposal_sha256", hash(proposalPath));
-        hashes.put("anchor_sha256", hash(anchorPath));
-        if (gruPath != null) hashes.put("gru_sha256", hash(gruPath));
+        hashes.put("proposal_sha256", Fingerprints.sha256Hex(proposalPath));
+        hashes.put("anchor_sha256", Fingerprints.sha256Hex(anchorPath));
+        if (gruPath != null) hashes.put("gru_sha256", Fingerprints.sha256Hex(gruPath));
         var proposal = LinearMovementPolicy.load(proposalPath);
         var anchor = anchorPath.equals(proposalPath) ? proposal : LinearMovementPolicy.load(anchorPath);
         var gru = gruPath == null ? null : GruMovementPolicy.load(gruPath);
-        if (!hashes.get("proposal_sha256").equals(hash(proposalPath))
-                || !hashes.get("anchor_sha256").equals(hash(anchorPath))
+        if (!hashes.get("proposal_sha256").equals(Fingerprints.sha256Hex(proposalPath))
+                || !hashes.get("anchor_sha256").equals(Fingerprints.sha256Hex(anchorPath))
                 || gru != null && !hashes.get("gru_sha256").equals(gru.sha256()))
             throw new IOException("Model changed while loading");
         if (gru != null) {
@@ -154,7 +152,7 @@ public final class PolicyProposalExperimentApp {
         }
         List<Map<Nation, ActionCandidate>> opponents = opponents(bound, samples, opponentSeed);
         var evaluator = new RolloutEvaluator(new ScoringEvaluator(ScoringSystem.SUM_OF_SQUARES),
-                new UniformActionGenerator(), PolicyProposalExperimentApp::game, rollouts, rolloutCandidates, rolloutSeed);
+                new UniformActionGenerator(), GameFactory::judge, rollouts, rolloutCandidates, rolloutSeed);
         PaperSearchProfile profile = PaperSearchProfile.forState(root);
 
         out.println("BEGIN POLICY PROPOSAL EXPERIMENT v4");
@@ -259,14 +257,14 @@ public final class PolicyProposalExperimentApp {
             out.printf(Locale.ROOT, "%nMETHOD %s generation_seconds=%.6f%n", method, generationSeconds);
             if (generator instanceof PolicyActionGenerator)
                 out.printf(Locale.ROOT, "Proposal samples=%d duplicates=%d%n", draws, duplicates);
-            Game simulation = game(root);
+            Game simulation = GameFactory.judge(root);
             JointActionEvaluator searchTrials = JointActionEvaluator.uncached(simulation, evaluator);
             start = System.nanoTime();
             JointSearchResult solved = profile.solver(evaluator, generator, limit, iterations, searchSeed,
                     PolicyOutput.AVERAGE).solve(simulation, pools, searchTrials);
             double searchSeconds = seconds(start);
             out.printf(Locale.ROOT, "Search seconds=%.6f; root_work=%s%n", searchSeconds, searchTrials.counts());
-            JointActionEvaluator checks = JointActionEvaluator.uncached(game(root), evaluator);
+            JointActionEvaluator checks = JointActionEvaluator.uncached(GameFactory.judge(root), evaluator);
             start = System.nanoTime();
             for (var entry : pools.entrySet()) {
                 Nation power = entry.getKey();
@@ -428,14 +426,6 @@ public final class PolicyProposalExperimentApp {
     }
 
     private static double seconds(long start) { return (System.nanoTime() - start) / 1e9; }
-    private static String hash(Path path) throws Exception {
-        return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(Files.readAllBytes(path)));
-    }
-    private static Game game(GameState state) {
-        return Game.fromState(state, new MovementProcessor(MovementProcessor.Policy.JUDGE, 1, 0),
-                new RetreatProcessor(), new AdjustmentProcessor());
-    }
-
     private static GameState_Movement position(Position position) {
         GameState_Movement opening = (GameState_Movement) StandardGameFactory.create1901().snapshot();
         if (position == Position.OPENING) return opening;

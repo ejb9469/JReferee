@@ -1,5 +1,7 @@
 package io.training;
 
+import io.Fingerprints;
+
 import agents.encoding.EncodingPurpose;
 import domain.Nation;
 import domain.Province;
@@ -272,24 +274,12 @@ public final class ValueDatasetJson {
     // Fingerprinted input \\
 
     public static String hash(Path path) throws IOException {
-        try (DigestInputStream input = new DigestInputStream(
-                Files.newInputStream(path), digest())) {
-            input.transferTo(OutputStream.nullOutputStream());
-            return HexFormat.of().formatHex(input.getMessageDigest().digest());
-        }
-    }
-
-    private static MessageDigest digest() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
+        return Fingerprints.sha256Hex(path);
     }
 
     public static final class Lines implements AutoCloseable {
 
-        private final MessageDigest digest = digest();
+        private final MessageDigest digest = Fingerprints.digest();
         private final BufferedReader reader;
         private String verifiedHash;
 

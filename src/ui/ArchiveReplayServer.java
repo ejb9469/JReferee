@@ -209,7 +209,7 @@ public final class ArchiveReplayServer implements AutoCloseable {
                 "seed", Long.toString(game.configuration().seed()), "lastYear", game.configuration().gameEnder().lastYear(),
                 "gameEnder", game.configuration().gameEnder().specification(),
                 "termination", game.outcome().termination().name(),
-                "winner", game.outcome().centerCounts().entrySet().stream().filter(entry -> entry.getValue() >= 18)
+                "winner", game.outcome().centerCounts().entrySet().stream().filter(entry -> entry.getValue() >= Constants.SOLO_SUPPLY_CENTERS)
                         .map(entry -> entry.getKey().name()).findFirst().orElse(null),
                 "models", models, "frames", frames);
 
@@ -311,18 +311,12 @@ public final class ArchiveReplayServer implements AutoCloseable {
 
     private static void send(HttpExchange exchange, int status, String type, byte[] bytes) throws IOException {
         var headers = exchange.getResponseHeaders();
-        headers.set("Content-Type", type + "; charset=utf-8");
-        headers.set("Cache-Control", "no-store");
-        headers.set("X-Content-Type-Options", "nosniff");
         headers.set("Referrer-Policy", "no-referrer");
         headers.set("X-Frame-Options", "DENY");
         headers.set("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
                 + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
                 + "base-uri 'none'; frame-ancestors 'none'");
-        exchange.sendResponseHeaders(status, bytes.length);
-        try (OutputStream body = exchange.getResponseBody()) {
-            body.write(bytes);
-        }
+        HttpResponses.send(exchange, status, type + "; charset=utf-8", bytes);
     }
 
 

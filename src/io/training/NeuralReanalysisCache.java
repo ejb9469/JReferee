@@ -1,5 +1,7 @@
 package io.training;
 
+import domain.Constants;
+
 import agents.encoding.EncodingPurpose;
 import agents.encoding.NeuralMovementSpec;
 import agents.execution.*;
@@ -118,7 +120,7 @@ public final class NeuralReanalysisCache {
             require(state.moment().year() <= input.options().lastYear(), "Root exceeds the search year bound");
             Map<Nation, Integer> centers = new EnumMap<>(Nation.class);
             state.board().owners().values().forEach(power -> centers.merge(power, 1, Integer::sum));
-            require(centers.values().stream().noneMatch(count -> count >= 18), "Cannot reanalyze a terminal board");
+            require(centers.values().stream().noneMatch(count -> count >= Constants.SOLO_SUPPLY_CENTERS), "Cannot reanalyze a terminal board");
             List<SelfPlayDataset.Decision> decisions = new ArrayList<>();
             for (Nation power : state.aliveNations()) {
                 GameWorkerTasks.checkInterrupted();

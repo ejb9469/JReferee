@@ -1,5 +1,7 @@
 package agents.evaluation;
 
+import domain.Constants;
+
 import agents.encoding.*;
 import contracts.OrderForms;
 import domain.Nation;
@@ -222,7 +224,7 @@ public class NeuralValueModel {
     public Map<Nation, Double> predict(GameMoment moment, BoardState state) {
 
         Objects.requireNonNull(state, "state");
-        if (state.locations().size() > 34)
+        if (state.locations().size() > Constants.MAX_STANDARD_UNITS)
             throw new IllegalArgumentException("More than 34 standing units");
         state.locations().forEach((unit, location) -> {
             if (!OrderForms.isValidUnitLocation(unit.unitType(), location))
