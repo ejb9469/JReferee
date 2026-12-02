@@ -17,6 +17,7 @@ import java.nio.file.*;
 import java.util.*;
 
 /** Checks source splits, movement prefixes, and verified nonterminal roots. */
+@Deprecated(forRemoval = false)
 public final class WebDiplomacyV6SelfCheck {
     private static final JsonAccess JSON = new JsonAccess((path, message) ->
             new IllegalArgumentException(path + ": " + message));
