@@ -3,7 +3,6 @@ package agents.generation;
 import agents.encoding.MovementEncoding;
 import agents.policy.MovementPolicy;
 import contracts.OrderForm;
-import game.GameState_Movement;
 
 import java.util.*;
 
@@ -67,25 +66,16 @@ public final class HybridActionGenerator implements ActionGenerator {
 
     @Override
     public List<ActionCandidate> generate(ActionGenerationRequest request, LegalOrderCatalog catalog) {
-        Objects.requireNonNull(request, "request");
-        Objects.requireNonNull(catalog, "catalog").requireMatches(request.state(), request.power());
-        if (!(request.state() instanceof GameState_Movement))
-            return List.copyOf(fallback.generate(request, catalog));
-        return propose(request, catalog).candidates();
+        return MovementGenerationSupport.generate(request, catalog, fallback,
+                () -> propose(request, catalog).candidates());
     }
 
     public Result propose(ActionGenerationRequest request, LegalOrderCatalog catalog) {
-        Objects.requireNonNull(request, "request");
-        Objects.requireNonNull(catalog, "catalog").requireMatches(request.state(), request.power());
-        if (!(request.state() instanceof GameState_Movement movement))
-            throw new IllegalArgumentException("Hybrid proposals require a movement state");
-        return propose(request, catalog, new MovementEncoding(movement, request.power()));
+        return propose(request, catalog, MovementGenerationSupport.encoding(request, catalog, "Hybrid"));
     }
 
     public Result propose(ActionGenerationRequest request, MovementEncoding encoding) {
-        Objects.requireNonNull(request, "request");
-        Objects.requireNonNull(encoding, "encoding").catalog().requireMatches(request.state(), request.power());
-        return propose(request, encoding.catalog(), encoding);
+        return propose(request, MovementGenerationSupport.catalog(request, encoding), encoding);
     }
 
     private Result propose(ActionGenerationRequest request, LegalOrderCatalog catalog, MovementEncoding encoding) {

@@ -1,5 +1,7 @@
 package agents.search;
 
+import domain.Constants;
+
 import game.GamePhase;
 import game.GameState;
 
@@ -25,7 +27,7 @@ public enum PaperSearchProfile implements SearchProfile {
 
     public static PaperSearchProfile forState(GameState state) {
         Objects.requireNonNull(state, "state");
-        return state.moment().year() == 1901
+        return state.moment().year() == Constants.STARTING_YEAR
                 && state.moment().gamePhase() == GamePhase.SPRING_MOVEMENT ? OPENING : STANDARD;
     }
 

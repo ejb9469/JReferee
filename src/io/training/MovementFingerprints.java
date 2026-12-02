@@ -1,5 +1,7 @@
 package io.training;
 
+import domain.Constants;
+
 import game.*;
 import io.catalog.SourceFingerprints;
 
@@ -31,7 +33,7 @@ public final class MovementFingerprints {
         for (int turn = 0; turn < states.size(); turn++) {
             GameState_Movement state = states.get(turn);
             GamePhase phase = turn % 2 == 0 ? GamePhase.SPRING_MOVEMENT : GamePhase.FALL_MOVEMENT;
-            require(state.moment().equals(new GameMoment(1901 + turn / 2, phase)),
+            require(state.moment().equals(new GameMoment(Constants.STARTING_YEAR + turn / 2, phase)),
                     "Fingerprint history has a missing or repeated movement snapshot");
             hashes.add(SourceFingerprints.sha256Hex("jreferee-movement-board-v1\n"
                     + state.moment().year() + "\n" + phase.name() + "\n" + boardKey(state.board())));

@@ -1,5 +1,7 @@
 package _app;
 
+import domain.Constants;
+
 import agents.evaluation.NeuralValueModel;
 import agents.execution.*;
 import domain.Nation;
@@ -588,7 +590,7 @@ public final class PolicyMatchApp {
             if (!same(expected.getValue(), recorded.get(expected.getKey())))
                 throw new IOException("Archive differs from planned " + expected.getKey() + ": " + archive);
         Map<Nation, Integer> centers = game.outcome().centerCounts();
-        Optional<Nation> winner = centers.entrySet().stream().filter(entry -> entry.getValue() >= 18)
+        Optional<Nation> winner = centers.entrySet().stream().filter(entry -> entry.getValue() >= Constants.SOLO_SUPPLY_CENTERS)
                 .map(Map.Entry::getKey).findFirst();
         row.putAll(object("archive_sha256", game.fingerprint(), "logical_key", game.logicalKey(),
                 "phases", game.phases().size(), "final_year", game.finalState().moment().year(),

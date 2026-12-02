@@ -1,5 +1,7 @@
 package _app;
 
+import domain.Constants;
+
 import adjudication.Justice;
 import agents.evaluation.RolloutEvaluator;
 import agents.evaluation.ScoringEvaluator;
@@ -235,7 +237,7 @@ public final class AgentExperimentConsoleApp {
                 Map.entry(Province.Vie, Province.Boh), Map.entry(Province.Sev, Province.Rum));
         Map<UnitId, Province> locations = new LinkedHashMap<>();
         opening.locations().forEach((unit, location) -> locations.put(unit, moved.getOrDefault(location, location)));
-        Game game = rules.createGame(new GameState_Movement(new GameMoment(1901, GamePhase.FALL_MOVEMENT),
+        Game game = rules.createGame(new GameState_Movement(new GameMoment(Constants.STARTING_YEAR, GamePhase.FALL_MOVEMENT),
                 new BoardState(locations, opening.owners())));
         // Holding this fixed board supplies the adjustment context and Fall ownership.
         game.resolveMovement(locations.keySet().stream().map(Order::hold).toList());

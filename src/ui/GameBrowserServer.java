@@ -776,18 +776,10 @@ public final class GameBrowserServer implements AutoCloseable {
             byte[] content
     ) throws IOException {
 
-        exchange.getResponseHeaders().set(
-                "Content-Type", contentType + "; charset=utf-8");
-        exchange.getResponseHeaders().set("Cache-Control", "no-store");
-        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
         exchange.getResponseHeaders().set("Referrer-Policy", "no-referrer");
         exchange.getResponseHeaders().set("X-Frame-Options", "DENY");
 
-        exchange.sendResponseHeaders(status, content.length);
-
-        try (var body = exchange.getResponseBody()) {
-            body.write(content);
-        }
+        HttpResponses.send(exchange, status, contentType + "; charset=utf-8", content);
 
     }
 

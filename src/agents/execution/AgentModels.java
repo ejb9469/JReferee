@@ -3,14 +3,10 @@ package agents.execution;
 import agents.policy.GruMovementPolicy;
 import agents.policy.LinearMovementPolicy;
 import agents.policy.MovementPolicy;
+import io.Fingerprints;
 
 import java.io.IOException;
-import java.io.OutputStream;
-import java.nio.file.Files;
 import java.nio.file.Path;
-import java.security.DigestInputStream;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
 import java.util.*;
 
 /**
@@ -68,10 +64,10 @@ public final class AgentModels {
         Objects.requireNonNull(anchorPath, "anchorPath");
         Objects.requireNonNull(gruPath, "gruPath");
 
-        String anchorHash = hash(anchorPath);
+        String anchorHash = Fingerprints.sha256Hex(anchorPath);
         LinearMovementPolicy anchor = LinearMovementPolicy.load(anchorPath);
 
-        if (!anchorHash.equals(hash(anchorPath)))
+        if (!anchorHash.equals(Fingerprints.sha256Hex(anchorPath)))
             throw new IOException(
                     "Anchor model changed while loading: " + anchorPath);
 
@@ -100,25 +96,6 @@ public final class AgentModels {
         return new AgentModels(anchor, proposal, identities);
 
     }
-
-    private static String hash(Path path) throws IOException {
-
-        try (DigestInputStream input = new DigestInputStream(
-                Files.newInputStream(path),
-                MessageDigest.getInstance("SHA-256")
-        )) {
-
-            input.transferTo(OutputStream.nullOutputStream());
-
-            return HexFormat.of().formatHex(
-                    input.getMessageDigest().digest());
-
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
-
-    }
-
 
     // Accessors \\
 

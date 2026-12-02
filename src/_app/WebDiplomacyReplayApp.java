@@ -1,5 +1,7 @@
 package _app;
 
+import domain.Constants;
+
 import agents.generation.ActionCandidate;
 import agents.generation.CatalogActionValidator;
 import contracts.OrderForm;
@@ -144,9 +146,9 @@ public final class WebDiplomacyReplayApp {
         report.add("source_frames", source.frames().size());
         report.add("source_orders", source.frames().stream().mapToInt(frame -> frame.orders().size()).sum());
         for (Frame frame : source.frames())
-            if (frame.reportedCenters().size() < 34) {
+            if (frame.reportedCenters().size() < Constants.TOTAL_SUPPLY_CENTERS) {
                 report.add("sparse_center_frames", 1);
-                report.add("implicit_neutral_center_entries", 34 - frame.reportedCenters().size());
+                report.add("implicit_neutral_center_entries", Constants.TOTAL_SUPPLY_CENTERS - frame.reportedCenters().size());
             }
 
         for (int index = 0; index < source.frames().size(); index++) {
@@ -155,7 +157,7 @@ public final class WebDiplomacyReplayApp {
                 continue;
             report.add("movement_roots", 1);
             int before = report.findings().size();
-            if (root.reportedCenters().size() != 34)
+            if (root.reportedCenters().size() != Constants.TOTAL_SUPPLY_CENTERS)
                 report.add("sparse_movement_roots", 1);
             Game game = Game.fromState(new GameState_Movement(root.moment(), root.board()));
             boolean successorVerified = false;
@@ -225,7 +227,7 @@ public final class WebDiplomacyReplayApp {
                             .collect(java.util.stream.Collectors.groupingBy(
                                     java.util.function.Function.identity(), java.util.stream.Collectors.counting()));
                     if (root.units().stream().anyMatch(unit -> !unit.retreating())
-                            && centers.values().stream().noneMatch(count -> count >= 18))
+                            && centers.values().stream().noneMatch(count -> count >= Constants.SOLO_SUPPLY_CENTERS))
                         report.policyMovementTurns.add(root.turn());
                 }
             }

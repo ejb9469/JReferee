@@ -87,18 +87,18 @@ public record ValueOutcome(
 
             int count = supplied.get(nation);
 
-            if (count < 0 || count > 34)
+            if (count < 0 || count > Constants.TOTAL_SUPPLY_CENTERS)
                 throw new IllegalArgumentException(
                         "Invalid center count for " + nation + ": " + count);
 
             total += count;
 
-            if (count >= 18)
+            if (count >= Constants.SOLO_SUPPLY_CENTERS)
                 soloPowers++;
 
         }
 
-        if (total > 34)
+        if (total > Constants.TOTAL_SUPPLY_CENTERS)
             throw new IllegalArgumentException(
                     "Owned supply centers exceed the standard map");
 

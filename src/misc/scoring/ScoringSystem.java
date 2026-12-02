@@ -1,5 +1,7 @@
 package misc.scoring;
 
+import domain.Constants;
+
 import domain.Nation;
 
 import java.util.Collections;
@@ -44,8 +46,6 @@ public enum ScoringSystem {
      */
     DUCT_TAPE_V2(75.0);
 
-    private static final int TOTAL_CENTERS = 34;
-    private static final int SOLO_CENTERS = 18;
 
     private final double soloScore;
 
@@ -74,7 +74,7 @@ public enum ScoringSystem {
             scores.put(nation, 0.0);
 
         for (Nation nation : Nation.values())
-            if (counts.get(nation) >= SOLO_CENTERS) {
+            if (counts.get(nation) >= Constants.SOLO_SUPPLY_CENTERS) {
                 scores.put(nation, soloScore);
                 return Collections.unmodifiableMap(scores);
             }
@@ -135,12 +135,12 @@ public enum ScoringSystem {
         int total = 0;
         for (Nation nation : Nation.values()) {
             int count = counts.get(nation);
-            if (count < 0 || count > TOTAL_CENTERS)
+            if (count < 0 || count > Constants.TOTAL_SUPPLY_CENTERS)
                 throw new IllegalArgumentException("Invalid center count for " + nation + ": " + count);
             total += count;
         }
-        if (total == 0 || total > TOTAL_CENTERS)
-            throw new IllegalArgumentException("Total owned centers must be between 1 and " + TOTAL_CENTERS);
+        if (total == 0 || total > Constants.TOTAL_SUPPLY_CENTERS)
+            throw new IllegalArgumentException("Total owned centers must be between 1 and " + Constants.TOTAL_SUPPLY_CENTERS);
         return counts;
     }
 

@@ -1,5 +1,7 @@
 package io.training;
 
+import domain.Constants;
+
 import agents.encoding.EncodingPurpose;
 import domain.Nation;
 import domain.Province;
@@ -131,7 +133,7 @@ public final class ValueOutcomeAudit {
                 report.put("finding", "NO_OWNED_CENTERS");
             else if (!centers.equals(results))
                 report.put("finding", "FINAL_COUNTS_DISAGREE");
-            else if (results.values().stream().anyMatch(count -> count >= 18))
+            else if (results.values().stream().anyMatch(count -> count >= Constants.SOLO_SUPPLY_CENTERS))
                 report.put("finding", "SOLO_COUNTS_REQUIRE_ENDING_REVIEW");
             else
                 report.put("finding", "MATCHING_COUNTS_REQUIRE_ENDING_REVIEW");
@@ -192,12 +194,12 @@ public final class ValueOutcomeAudit {
             Nation nation = nation(entry.getKey());
             Map<String, Object> result = JSON.object(entry.getValue(), "$.ResultSummary");
             int count = JSON.integer(result.get("CenterCount"), "$.ResultSummary.CenterCount");
-            if (count < 0 || count > 34 || counts.putIfAbsent(nation, count) != null)
+            if (count < 0 || count > Constants.TOTAL_SUPPLY_CENTERS || counts.putIfAbsent(nation, count) != null)
                 throw new IllegalArgumentException("$.ResultSummary.CenterCount: invalid count");
         }
 
         if (counts.size() != Nation.values().length
-                || counts.values().stream().mapToInt(Integer::intValue).sum() > 34)
+                || counts.values().stream().mapToInt(Integer::intValue).sum() > Constants.TOTAL_SUPPLY_CENTERS)
             throw new IllegalArgumentException("$.ResultSummary: incomplete or excessive counts");
 
         return counts;

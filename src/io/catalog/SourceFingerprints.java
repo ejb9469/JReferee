@@ -1,9 +1,6 @@
 package io.catalog;
 
-import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
-import java.security.NoSuchAlgorithmException;
-import java.util.HexFormat;
+import io.Fingerprints;
 import java.util.Objects;
 
 
@@ -20,14 +17,7 @@ public final class SourceFingerprints {
 
         Objects.requireNonNull(source, "source");
 
-        try {
-            MessageDigest digest = MessageDigest.getInstance("SHA-256");
-
-            return HexFormat.of().formatHex(
-                    digest.digest(source.getBytes(StandardCharsets.UTF_8)));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException("SHA-256 is unavailable", exception);
-        }
+        return Fingerprints.sha256Hex(source);
 
     }
 

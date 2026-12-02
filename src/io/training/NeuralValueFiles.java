@@ -1,5 +1,6 @@
 package io.training;
 
+import io.Fingerprints;
 import java.io.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
@@ -61,15 +62,11 @@ public final class NeuralValueFiles {
     }
 
     public static byte[] hash(byte[] bytes) {
-        try {
-            return MessageDigest.getInstance("SHA-256").digest(bytes);
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
+        return Fingerprints.hash(bytes);
     }
 
     public static String sha256(byte[] bytes) {
-        return HexFormat.of().formatHex(hash(bytes));
+        return Fingerprints.sha256Hex(bytes);
     }
 
 }

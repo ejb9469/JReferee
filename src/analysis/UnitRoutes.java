@@ -1,5 +1,7 @@
 package analysis;
 
+import domain.Constants;
+
 import analysis.openings.Classifier;
 import analysis.openings.Opening;
 import domain.Nation;
@@ -30,7 +32,7 @@ public class UnitRoutes {
 
 
     private static final GameMoment START =
-            new GameMoment(1901, GamePhase.SPRING_MOVEMENT);
+            new GameMoment(Constants.STARTING_YEAR, GamePhase.SPRING_MOVEMENT);
 
     private final Opening requiredOpening;
 

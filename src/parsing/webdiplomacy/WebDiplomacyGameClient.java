@@ -1,5 +1,7 @@
 package parsing.webdiplomacy;
 
+import domain.Constants;
+
 import io.catalog.SourceFingerprints;
 import io.json.JsonAccess;
 import io.json.JsonReader;
@@ -137,8 +139,8 @@ public final class WebDiplomacyGameClient implements AutoCloseable {
                     "Unexpected Classic variant document");
             require(JSON.array(root.get("countries"), "variant.countries").size() == 7
                             && !JSON.array(root.get("territories"), "variant.territories").isEmpty()
-                            && integer(root, "supplyCenterCount") == 34
-                            && integer(root, "supplyCenterTarget") == 18,
+                            && integer(root, "supplyCenterCount") == Constants.TOTAL_SUPPLY_CENTERS
+                            && integer(root, "supplyCenterTarget") == Constants.SOLO_SUPPLY_CENTERS,
                     "Incomplete Classic variant document");
             variant = downloaded;
             variantVersion = version;

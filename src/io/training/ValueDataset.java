@@ -1,5 +1,7 @@
 package io.training;
 
+import domain.Constants;
+
 import agents.encoding.EncodingPurpose;
 import game.BoardState;
 import game.GameMoment;
@@ -44,7 +46,7 @@ public interface ValueDataset {
             Objects.requireNonNull(board, "board");
             Objects.requireNonNull(scoring, "scoring");
 
-            if (moment.year() < 1901)
+            if (moment.year() < Constants.STARTING_YEAR)
                 throw new IllegalArgumentException(
                         "Value positions require a standard-game year");
 

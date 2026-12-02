@@ -1,5 +1,7 @@
 package io.training;
 
+import io.Fingerprints;
+
 import agents.encoding.*;
 import agents.search.PaperSearchProfile;
 import agents.search.PolicyOutput;
@@ -473,7 +475,7 @@ public final class NeuralSelfPlayCache {
         public Cursor open(EncodingPurpose split) {
             List<GameExample> rows = rows(split);
             return new Cursor() {
-                private final MessageDigest digest = digest();
+                private final MessageDigest digest = Fingerprints.digest();
                 private int index;
                 private long positions;
                 private String hash;
@@ -512,15 +514,7 @@ public final class NeuralSelfPlayCache {
     }
 
     private static String hash(String text) {
-        return HexFormat.of().formatHex(digest().digest(text.getBytes(StandardCharsets.UTF_8)));
-    }
-
-    private static MessageDigest digest() {
-        try {
-            return MessageDigest.getInstance("SHA-256");
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
+        return Fingerprints.sha256Hex(text);
     }
 
 }

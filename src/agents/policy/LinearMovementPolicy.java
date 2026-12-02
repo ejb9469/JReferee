@@ -1,5 +1,9 @@
 package agents.policy;
 
+import domain.Constants;
+
+import io.Fingerprints;
+
 import agents.encoding.MovementEncoding;
 import agents.encoding.MovementInput;
 import domain.Nation;
@@ -68,7 +72,7 @@ public final class LinearMovementPolicy implements MovementPolicy {
     }
 
     public void save(Path path) throws IOException {
-        MessageDigest checksum = digest();
+        MessageDigest checksum = Fingerprints.digest();
         try (DigestOutputStream checked = new DigestOutputStream(new BufferedOutputStream(
                 Files.newOutputStream(path, StandardOpenOption.CREATE_NEW)), checksum);
              DataOutputStream out = new DataOutputStream(checked)) {
@@ -84,7 +88,7 @@ public final class LinearMovementPolicy implements MovementPolicy {
     }
 
     public static LinearMovementPolicy load(Path path) throws IOException {
-        MessageDigest checksum = digest();
+        MessageDigest checksum = Fingerprints.digest();
         try (DigestInputStream checked = new DigestInputStream(new BufferedInputStream(Files.newInputStream(path)), checksum);
              DataInputStream in = new DataInputStream(checked)) {
             if (!SCHEMA.equals(in.readUTF()) || !MovementEncoding.SCHEMA.equals(in.readUTF())
@@ -176,7 +180,7 @@ public final class LinearMovementPolicy implements MovementPolicy {
         output[offset + 8] = bucket(8, kind, relation(input.power(), occupant == null ? null : occupant.owner()), dimensions);
         output[offset + 9] = bucket(9, kind, occupant == null ? 0 : occupant.type().name().hashCode(), dimensions);
         output[offset + 10] = bucket(10, kind, relation(input.power(), referenced == null ? null : referenced.owner()), dimensions);
-        output[offset + 11] = bucket(11, kind, Math.min(8, Math.max(0, input.moment().year() - 1901)), dimensions);
+        output[offset + 11] = bucket(11, kind, Math.min(8, Math.max(0, input.moment().year() - Constants.STARTING_YEAR)), dimensions);
     }
 
     private static int relation(Nation power, Nation other) {
@@ -212,8 +216,4 @@ public final class LinearMovementPolicy implements MovementPolicy {
             throw new IllegalArgumentException("Feature dimensions must be a power of two from 1024 to 4194304");
     }
 
-    private static MessageDigest digest() {
-        try { return MessageDigest.getInstance("SHA-256"); }
-        catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
-    }
 }

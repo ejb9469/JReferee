@@ -15,7 +15,6 @@ import game.record.GameRecord;
 import game.record.ResolvedPhaseRecord;
 
 import java.io.IOException;
-import java.io.OutputStream;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
@@ -229,14 +228,7 @@ public final class BoardViewerServer implements AutoCloseable {
     private static void writeResponse(HttpExchange exchange, int status,
                                       String contentType, byte[] payload) throws IOException {
 
-        exchange.getResponseHeaders().set("Content-Type", contentType);
-        exchange.getResponseHeaders().set("X-Content-Type-Options", "nosniff");
-        exchange.getResponseHeaders().set("Cache-Control", "no-store");
-        exchange.sendResponseHeaders(status, payload.length);
-
-        try (OutputStream body = exchange.getResponseBody()) {
-            body.write(payload);
-        }
+        HttpResponses.send(exchange, status, contentType, payload);
 
     }
 

@@ -1,5 +1,7 @@
 package io.training;
 
+import domain.Constants;
+
 import java.util.*;
 
 /**
@@ -9,7 +11,7 @@ import java.util.*;
 public interface ValueSourceAdapter {
 
     String POSITION_VALIDATION = "jreferee-value-standing-units-v1";
-    int MAX_STANDARD_UNITS = 34;
+    int MAX_STANDARD_UNITS = Constants.MAX_STANDARD_UNITS;
 
     Result read(String source, String gameKey, String payload, String expectedHash);
 

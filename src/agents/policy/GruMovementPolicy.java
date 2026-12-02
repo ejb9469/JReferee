@@ -1,5 +1,7 @@
 package agents.policy;
 
+import io.Fingerprints;
+
 import agents.encoding.*;
 import io.json.*;
 
@@ -84,7 +86,7 @@ public final class GruMovementPolicy implements MovementPolicy {
             file = input.readNBytes(64 * 1024 * 1024 + 1);
         }
         if (file.length < 40 || file.length > 64 * 1024 * 1024
-                || !MessageDigest.isEqual(hash(Arrays.copyOf(file, file.length - 32)),
+                || !MessageDigest.isEqual(Fingerprints.hash(Arrays.copyOf(file, file.length - 32)),
                 Arrays.copyOfRange(file, file.length - 32, file.length)))
             throw new IOException("GRU checksum or file length is invalid: " + path);
         try (var in = new DataInputStream(new ByteArrayInputStream(file, 0, file.length - 32))) {
@@ -116,7 +118,7 @@ public final class GruMovementPolicy implements MovementPolicy {
                     cohort.writeBytes(HexFormat.of().parseHex(manifest));
                     previous = fingerprint;
                 }
-                if (!HexFormat.of().formatHex(hash(cohort.toByteArray())).equals(dataset))
+                if (!Fingerprints.sha256Hex(cohort.toByteArray()).equals(dataset))
                     throw new IOException("Self-play dataset cohort checksum differs");
             }
             int epoch = in.readInt(), hidden = in.readInt();
@@ -142,7 +144,7 @@ public final class GruMovementPolicy implements MovementPolicy {
             }
             if (in.read() != -1) throw new IOException("Trailing GRU data");
             return new GruMovementPolicy(weights, hidden, epoch,
-                    HexFormat.of().formatHex(hash(file)), checkpoint, dataset, selfPlay);
+                    Fingerprints.sha256Hex(file), checkpoint, dataset, selfPlay);
         } catch (EOFException exception) {
             throw new IOException("Truncated GRU file: " + path, exception);
         } catch (IllegalArgumentException exception) {
@@ -378,10 +380,6 @@ public final class GruMovementPolicy implements MovementPolicy {
         byte[] bytes = in.readNBytes(32);
         if (bytes.length != 32) throw new EOFException();
         return HexFormat.of().formatHex(bytes);
-    }
-    private static byte[] hash(byte[] bytes) {
-        try { return MessageDigest.getInstance("SHA-256").digest(bytes); }
-        catch (NoSuchAlgorithmException exception) { throw new IllegalStateException(exception); }
     }
     private static Map<String, int[]> shapes(int h) {
         Map<String, int[]> result = new LinkedHashMap<>();

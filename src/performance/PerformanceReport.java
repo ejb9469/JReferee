@@ -1,11 +1,12 @@
 package performance;
 
+import io.Fingerprints;
+
 import io.training.SelfPlayFiles;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
-import java.security.*;
 import java.util.*;
 
 import static io.training.SelfPlayFiles.object;
@@ -77,7 +78,7 @@ public class PerformanceReport {
         payloads.put("work.csv", work.toString().getBytes(StandardCharsets.UTF_8));
         Map<String, Object> receipts = new LinkedHashMap<>();
         payloads.forEach((name, bytes) -> receipts.put(name,
-                object("bytes", bytes.length, "sha256", hash(bytes))));
+                object("bytes", bytes.length, "sha256", Fingerprints.sha256Hex(bytes))));
         String report = SelfPlayFiles.json(object(
                 "schema", SCHEMA, "complete", true,
                 "timing_contract", "ELAPSED_INCLUSIVE_NANOSECONDS",
@@ -97,16 +98,6 @@ public class PerformanceReport {
 
     private static String quote(String value) {
         return "\"" + value.replace("\"", "\"\"") + "\"";
-    }
-
-    private static String hash(byte[] bytes) {
-
-        try {
-            return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (NoSuchAlgorithmException exception) {
-            throw new IllegalStateException(exception);
-        }
-
     }
 
 }

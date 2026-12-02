@@ -1,5 +1,7 @@
 package game;
 
+import domain.Constants;
+
 import domain.Nation;
 import domain.Province;
 import domain.UnitType;
@@ -126,7 +128,7 @@ public abstract class StandardGameFactory {
                 supplyCenterOwners
         );
 
-        return new Game(1901, initialBoard);
+        return new Game(Constants.STARTING_YEAR, initialBoard);
 
     }
 
