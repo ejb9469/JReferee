@@ -1,4 +1,4 @@
-# JReferee [v2/v1.6] (2026-11-17)
+# JReferee [v2.1] (2026-12-02)
 
 ***JReferee*** is a Java-based *Diplomacy* engine and research toolkit for resolving orders, cataloging and analyzing games, and training and evaluating AI players.
 
