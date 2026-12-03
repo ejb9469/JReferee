@@ -29,6 +29,11 @@ def main(argv=None):
     continuing.add_argument("--from-run", type=Path, required=True)
     continuing.add_argument("--output", type=Path, required=True)
     continuing.add_argument("--config", type=Path)
+    ablation = commands.add_parser("ablate", help="Compare all four initial/final policy-value combinations")
+    ablation.add_argument("--from-run", type=Path, required=True)
+    ablation.add_argument("--output", type=Path, required=True)
+    ablation.add_argument("--workers", type=int, default=8)
+    ablation.add_argument("--rotations", type=int, default=32)
     for name, help_ in (
         ("collect", "Collect the next round, resuming completed games"),
         ("fit", "Fit and publish the next collected round"),
@@ -52,6 +57,10 @@ def main(argv=None):
         from .experiment import continue_learning
         settings = Settings(**read_json(args.config)) if args.config else None
         continue_learning(args.from_run, args.output, settings)
+    elif args.command == "ablate":
+        from .ablation import ablate
+        print(json.dumps(ablate(args.from_run, args.output, workers=args.workers,
+                                rotations=args.rotations), indent=2))
     elif args.command in ("evaluate", "compare"):
         from .evaluation import evaluate
         print(json.dumps(evaluate(args.run, controlled=args.command == "compare"), indent=2))

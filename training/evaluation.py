@@ -23,19 +23,27 @@ T_975 = (
 )
 
 
-def rotation_summary(overall, rotations):
-    values = overall["rotation_deltas"]
-    require(type(values) is list and len(values) == rotations and 2 <= rotations <= 32
-            and all(type(value) in (int, float) and math.isfinite(value) and -1 <= value <= 1 for value in values),
+def rotation_interval(values, *, maximum=1):
+    require(type(values) is list and 2 <= len(values) <= 32
+            and all(type(value) in (int, float) and math.isfinite(value)
+                    and -maximum <= value <= maximum for value in values),
             "Expected complete seven-power rotation deltas")
+    rotations = len(values)
     mean = math.fsum(values) / rotations
     error = math.sqrt(math.fsum((value - mean) ** 2 for value in values) / (rotations - 1) / rotations)
-    require(math.isclose(mean, overall["mean_delta"], rel_tol=1e-10, abs_tol=1e-12)
-            and math.isclose(error, overall["standard_error"], rel_tol=1e-10, abs_tol=1e-12),
-            "Native rotation statistics differ")
     margin = T_975[rotations - 2] * error
     return {"mean_delta": mean, "standard_error": error,
             "rotation_t_interval_95": [mean - margin, mean + margin]}
+
+
+def rotation_summary(overall, rotations):
+    values = overall["rotation_deltas"]
+    require(type(values) is list and len(values) == rotations,
+            "Expected complete seven-power rotation deltas")
+    result = rotation_interval(values)
+    require(all(math.isclose(result[key], overall[key], rel_tol=1e-10, abs_tol=1e-12)
+                for key in ("mean_delta", "standard_error")), "Native rotation statistics differ")
+    return result
 
 
 def preserve(paths, directory, phase="EVALUATE"):

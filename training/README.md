@@ -51,7 +51,7 @@ Probabilities may range from zero to one. The schedule is copied defensively.
 ```java
 GameEnder.fixed(1930);
 GameEnder.stochastic(Map.of(1905, 0.1, 1910, 0.25));
-GameEnder.diplodocus();
+        GameEnder.diplodocus();
 ```
 
 The Diplodocus factory creates a preset of the same general scheduling
@@ -418,6 +418,127 @@ schedules. It does not modify archives. To view the separate incumbent
 evaluation, change `comparison.json` to `evaluation.json` in the same command.
 An individual archive directory can also be passed directly to the app.
 
+### Four-way policy/value diagnostic
+
+`ablate` separates changes to the move-proposal model from changes to the
+position-value model. It imports snapshot zero and the final snapshot from a
+completed campaign, then plays all four combinations:
+
+| Arm | Policy weights | Value weights |
+| --- | --- | --- |
+| `INITIAL` | Initial | Initial |
+| `POLICY_ONLY` | Final | Initial |
+| `VALUE_ONLY` | Initial | Final |
+| `JOINT` | Final | Final |
+
+For a continuation campaign, initial means the beginning of that campaign.
+For example, `learning-stochastic-003` starts with the final learner from
+`learning-stochastic-002`; its initial snapshot is already trained.
+This diagnostic performs no learning and does not rebuild starting models.
+
+Use the current maintained package for the first launch. The source campaign
+must have a frozen runtime supporting the native `LEARNER_SNAPSHOTS` comparison.
+The command verifies the source through that campaign's own frozen Python
+entry point, copies its Java classpath and model exports, and freezes the new
+diagnostic runner separately. No recompilation or replacement of old runtimes
+is required. Source models, protocols, status and comparison reports remain
+unchanged. Its existing seed ledger receives one new reservation.
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $PSNativeCommandUseErrorActionPreference = $false
+    $python = '.\.venv-cuda\Scripts\python.exe'
+    $source = 'data\learning-stochastic-003'
+    $output = 'data\learning-ablation-001'
+    if (Test-Path -LiteralPath $output) {
+        throw 'Use the resume command below for an existing diagnostic, or choose an unused path.'
+    }
+
+    & $python -B -m training ablate --from-run $source --output $output `
+        --workers 8 --rotations 32
+    if ($LASTEXITCODE -ne 0) { throw 'Diagnostic stopped; preserve the output and named logs.' }
+
+    Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw
+}
+```
+
+Defaults are **eight workers and 32 rotations**: 224 matched seeds, four games
+per seed, **896 games total**. Each arm plays each focal power 32 times against
+the same six frozen incumbent opponents. All four arms share the ending draws
+and game seeds. Search budgets, evaluator, auxiliary behavior and ending rule
+are inherited from the source campaign. Up to eight leaf JVMs run concurrently,
+each with a maximum 1 GiB heap; allow additional memory for JVM overhead and the
+Python process. GPU fitting is not part of this command.
+
+Two native paired collections hold the value weights fixed at their initial
+or final snapshot while varying the policy. Both collections use the same
+new seed range. Pair jobs alternate policy-side execution order; the runner
+also alternates which fixed-value collection is scheduled first for a seed.
+No arm is replayed as an extra control game. Completed pairs survive a retry;
+partial pair or finish artifacts are preserved under `abandoned/`.
+
+After initialization, resume or verify the diagnostic with its own frozen
+package, including after repository code changes:
+
+```powershell
+& .\.venv-cuda\Scripts\python.exe -B data\learning-ablation-001\runtime\training ablate `
+    --from-run data\learning-stochastic-003 --output data\learning-ablation-001 `
+    --workers 8 --rotations 32
+if ($LASTEXITCODE -ne 0) { throw 'Diagnostic stopped; preserve the output and named logs.' }
+```
+
+The output directory, source path, worker count and rotations are frozen.
+Repeating the command verifies and reuses the result without reserving more
+seeds. If initialization itself failed before `identity.json` was published,
+preserve that directory and choose another output path. Any already-reserved
+seeds remain reserved.
+
+Return `result.json`. It includes arm means and endings, country-level results,
+and eight predeclared contrasts. `policy_only`, `value_only` and `joint` compare
+each changed arm with `INITIAL`. The two conditional effects measure a change
+when the other model is already final. Main effects average the two conditional
+effects. `interaction` is `JOINT - POLICY_ONLY - VALUE_ONLY + INITIAL`; it
+measures whether the combined effect differs from the sum of the separate
+effects. Its possible range is -2 to 2.
+
+All uncertainty is computed from matched complete seven-power rotations,
+including covariance between arms. Intervals are exploratory and unadjusted
+for the multiple contrasts and countries. An apparent best arm is diagnostic
+evidence; it is not automatically selected or promoted. Games from this
+diagnostic never enter training.
+
+Open either native collection directly with the existing viewer:
+
+```powershell
+& {
+    $ErrorActionPreference = 'Stop'
+    $output = (Resolve-Path -LiteralPath 'data\learning-ablation-001').Path
+    $plan = Get-Content -LiteralPath (Join-Path $output 'protocol.json') -Raw | ConvertFrom-Json
+    $result = Get-Content -LiteralPath (Join-Path $output 'result.json') -Raw | ConvertFrom-Json
+    if ($result.state -ne 'COMPLETED') { throw 'The diagnostic has not completed.' }
+    $match = $result.matches.'initial-value'.directory
+    $classpath = ($plan.classpath | ForEach-Object { Join-Path $output $_.file }) -join ';'
+    & $plan.java -Xmx1g -cp $classpath _app.ArchiveReplayApp `
+        (Join-Path $output $match) 8765 'src\resources\ui'
+    if ($LASTEXITCODE -ne 0) { throw 'Archive viewer failed.' }
+}
+```
+
+Open `http://127.0.0.1:8765`. Change `initial-value` to `trained-value` to view
+the other collection. In these diagnostic collections, the viewer's
+`INITIAL` and `TRAINED` labels refer to the **policy weights**. The collection
+title names the value weights shared by both sides:
+`initial-value` shows `INITIAL` versus `POLICY_ONLY`; `trained-value` shows
+`VALUE_ONLY` versus `JOINT`. The metadata includes the exact model receipts.
+
+Focused checks are available with
+`python -m unittest training.tests.test_artifacts training.tests.test_ablation -q`.
+The ablation integration test uses the same `JAVA_HOME` and
+`JREFEREE_TEST_CLASSPATH` setup as the installation checks above. It exercises
+all four arms, eight-worker scheduling, interrupted pair/finish recovery,
+frozen readback, immutable inputs and both native viewers.
+
 ## Carry the learner forward
 
 After a campaign finishes learning, start another without changing its incumbent:
@@ -462,6 +583,7 @@ Return the following outputs at each stage:
 | Initialization | `protocol.json` and `status.json` |
 | Learning | Updated `status.json` and each published `training.json` |
 | Controlled snapshot comparison | `comparison.json` |
+| Four-way policy/value diagnostic | Its separate `result.json` |
 | Separate incumbent evaluation | `evaluation.json` |
 | Any failure | Traceback and the named process, compilation, or parity log |
 
