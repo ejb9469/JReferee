@@ -194,15 +194,21 @@ def activate(package, output, expected_hash):
     plan = read_json(package / "evidence/match-plan.json")
     settings = Settings(**read_json(package / "evidence/protocol.json")["settings"])
     candidate, rollback = (report["deployment"][role] for role in ("candidate", "rollback"))
+    fixed = plan["comparison"] == "LEARNER_SNAPSHOTS"
+    opponent = report["deployment"]["opponents"] if fixed else rollback
     output.mkdir()
     with locked(output / ".deployment.lock"):
         freeze(Path(__file__).resolve(), output / "deployed_agent.py")
         (output / "selections").mkdir()
-        process([*command, "_app.LearningMatchApp", "--prepare",
-                 package / rollback["value"], package / candidate["value"], package / candidate["anchor"],
-                 package / rollback["policy"], package / candidate["policy"],
-                 settings.ending_argument, settings.candidates, settings.evaluation_iterations,
-                 plan["first_pair_seed"], plan["rotations"], output / "preflight"],
+        arguments = [
+            package / opponent["value"], package / candidate["value"], package / candidate["anchor"],
+            package / opponent["policy"], package / candidate["policy"],
+            settings.ending_argument, settings.candidates, settings.evaluation_iterations,
+            plan["first_pair_seed"], plan["rotations"], output / "preflight",
+        ]
+        if fixed:
+            arguments.extend((package / rollback["value"], package / rollback["policy"]))
+        process([*command, "_app.LearningMatchApp", "--prepare-comparison" if fixed else "--prepare", *arguments],
                 output / "preflight.log", output, "ACTIVATION CONFIGURATION")
         require(receipt(output / "preflight/plan.json") == report["files"]["evidence/match-plan.json"],
                 "Loaded native configuration differs from the evaluated plan")
