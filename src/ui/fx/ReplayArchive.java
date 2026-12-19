@@ -11,6 +11,7 @@ import phase.AdjustmentInput;
 import phase.UnitId;
 import phase.adjustments.*;
 import phase.retreats.RetreatOrder;
+import ui.TrainingReplayLibrary;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
@@ -19,22 +20,45 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.function.Consumer;
 
-/** Completed-directory imports using ArchiveReplayApp's verification path. */
+/** Training, self-play and match imports using ArchiveReplayApp's verification paths. */
 public final class ReplayArchive {
 
     public record Item(String title, Path directory, String fingerprint) {}
 
     private final Path root;
     private final List<Item> items;
+    private final Map<Item, TrainingReplayLibrary.Game> trainingGames = new HashMap<>();
+    private final String description;
 
     public ReplayArchive(Path source, Consumer<String> progress) throws IOException {
+        this(source, progress, null, null);
+    }
+
+    public ReplayArchive(Path source, Consumer<String> progress, Integer round, Long seed) throws IOException {
         root = source.toRealPath();
         Objects.requireNonNull(progress);
         if (!Files.isDirectory(root))
-            throw new IOException("Select the completed game or match directory containing manifest.json.");
-        Map<String, Object> manifest = ValueDatasetJson.parse(read(root.resolve("manifest.json")));
+            throw new IOException("Select a campaign, completed TRAIN cache, self-play game or match directory.");
+        boolean campaign = Files.exists(root.resolve("protocol.json"), LinkOption.NOFOLLOW_LINKS);
+        Map<String, Object> manifest = campaign ? Map.of()
+                : ValueDatasetJson.parse(read(root.resolve("manifest.json")));
         Object schema = manifest.get("schema");
         List<Item> entries = new ArrayList<>();
+        if (campaign || TrainingReplayLibrary.SCHEMA.equals(schema)) {
+            var training = new TrainingReplayLibrary(root, round, seed, progress);
+            for (var game : training.games()) {
+                Item item = new Item(game.title(), game.directory(), game.fingerprint());
+                entries.add(item);
+                trainingGames.put(item, game);
+            }
+            items = List.copyOf(entries);
+            description = "TRAIN: " + items.size() + " published game(s); " + training.pendingGames()
+                    + " unpublished selected game(s). Histories are receipt-checked on selection. "
+                    + "Reopen the directory to refresh.";
+            return;
+        }
+        if (round != null || seed != null)
+            throw new IllegalArgumentException("Round and seed filters apply only to training archives.");
         if (SelfPlayFiles.SCHEMA.equals(schema) || SelfPlayFiles.ENDING_SCHEMA.equals(schema)) {
             progress.accept("Verifying completed game " + root.getFileName());
             var game = SelfPlayDataset.open(root);
@@ -58,14 +82,16 @@ public final class ReplayArchive {
                 entries.add(item(candidate, snapshots ? "TRAINED" : "CANDIDATE"));
             }
         } else {
-            throw new IOException("Expected a completed self-play game or policy-match directory. "
+            throw new IOException("Expected a training campaign, completed TRAIN cache, self-play game or policy match. "
                     + "Unsupported manifest schema: " + schema);
         }
         items = List.copyOf(entries);
+        description = "Archive replay-verified: " + items.size() + " game(s). Select a game to load its turns.";
     }
 
     public Path root() { return root; }
     public List<Item> items() { return items; }
+    public String description() { return description; }
 
     public GameHistory load(Item item) throws IOException {
         if (!items.contains(item))
@@ -73,6 +99,9 @@ public final class ReplayArchive {
         Path path = item.directory().toRealPath();
         if (!path.startsWith(root))
             throw new IOException("Game directory is outside the imported archive");
+        var training = trainingGames.get(item);
+        if (training != null)
+            return training.history();
         var game = SelfPlayDataset.open(path);
         if (!game.fingerprint().equals(item.fingerprint()))
             throw new IOException("Game changed after archive verification: " + path);

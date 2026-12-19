@@ -18,6 +18,7 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.concurrent.Task;
+import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.scene.Scene;
@@ -32,6 +33,7 @@ import javafx.stage.FileChooser;
 import javafx.stage.DirectoryChooser;
 import javafx.stage.Stage;
 import javafx.util.Duration;
+import ui.TrainingReplayLibrary;
 
 import java.io.File;
 import java.io.IOException;
@@ -45,6 +47,23 @@ import java.util.function.Consumer;
 public final class DipToolViewer extends Application {
 
     private record ArchiveGame(ReplayArchive archive, ReplayArchive.Item item) {}
+
+    private record TrainingFilter(Integer round, Long seed) {
+        static TrainingFilter parse(String roundText, String seedText) {
+            try {
+                Integer round = roundText.isBlank() ? null : Integer.valueOf(roundText.strip());
+                Long seed = seedText.isBlank() ? null : Long.valueOf(seedText.strip());
+                if (round != null && (round < 1 || round > 1000))
+                    throw new IllegalArgumentException("Round must be 1..1000.");
+                if (seed != null && seed < 0)
+                    throw new IllegalArgumentException("Seed must be nonnegative.");
+                return new TrainingFilter(round, seed);
+            } catch (NumberFormatException exception) {
+                throw new IllegalArgumentException("Enter a whole-number round and a seed up to "
+                        + Long.MAX_VALUE + ", or leave the fields empty.", exception);
+            }
+        }
+    }
 
     private record Entry(String label, GameHistory history, int index, ArchiveGame archiveGame) {
         Entry(String label, GameHistory history, int index) {
@@ -68,7 +87,7 @@ public final class DipToolViewer extends Application {
     private final Button play = button("Play", this::togglePlayback);
     private final Button open = button("Open archive...", this::chooseArchive);
     private final Button openDatabase = button("Open DB...", this::chooseDatabase);
-    private final MenuItem openMenu = new MenuItem("Open completed archive directory...");
+    private final MenuItem openMenu = new MenuItem("Open replay directory...");
     private final MenuItem databaseMenu = new MenuItem("Open SQLite catalog...");
     private final BooleanProperty busy = new SimpleBooleanProperty();
     private final ObjectProperty<GameLibrary.Page> page = new SimpleObjectProperty<>();
@@ -205,9 +224,11 @@ public final class DipToolViewer extends Application {
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
                             + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
                             + "Browses JReferee SQLite catalogs without modifying them.\n"
-                            + "Imports completed self-play games and policy-match directories, "
-                            + "using ArchiveReplayApp's verification APIs.\n"
-                            + "No policy models or training are loaded. Archive verification replays orders.\n"
+                            + "Imports training campaigns, completed TRAIN caches, self-play games "
+                            + "and policy matches through ArchiveReplayApp's verification APIs.\n"
+                            + "TRAIN histories use receipt-checked snapshots, with replay verified at collection.\n"
+                            + "Self-play and match verification replays orders.\n"
+                            + "No policy models or training are loaded.\n"
                             + "No DipTool .dtf import, press or order editing.",
                     ButtonType.OK);
             alert.initOwner(stage);
@@ -250,8 +271,7 @@ public final class DipToolViewer extends Application {
         stage.setTitle("JReferee - Diplomacy viewer");
         stage.show();
         addInitialPosition();
-        if (!getParameters().getRaw().isEmpty())
-            openPath(Path.of(getParameters().getRaw().getFirst()));
+        openArguments(getParameters().getRaw());
     }
 
     private VBox catalogPane() {
@@ -385,15 +405,49 @@ public final class DipToolViewer extends Application {
 
     private void chooseArchive() {
         DirectoryChooser chooser = new DirectoryChooser();
-        chooser.setTitle("Select a completed self-play game or policy-match directory");
+        chooser.setTitle("Select a campaign, completed TRAIN cache, self-play game or match");
         File directory = chooser.showDialog(stage);
-        if (directory != null)
-            openArchive(directory.toPath());
+        if (directory == null)
+            return;
+        Dialog<TrainingFilter> dialog = new Dialog<>();
+        dialog.initOwner(stage);
+        dialog.setTitle("Open replay directory");
+        dialog.setHeaderText(directory.getAbsolutePath());
+        TextField round = new TextField();
+        TextField seed = new TextField();
+        round.setPromptText("All published rounds");
+        seed.setPromptText("All published seeds");
+        Label help = new Label("Optional TRAIN filters. Leave both empty for self-play games and matches.");
+        help.setWrapText(true);
+        Label error = new Label();
+        error.setWrapText(true);
+        error.setStyle("-fx-text-fill: #a00000;");
+        GridPane fields = new GridPane();
+        fields.setHgap(10);
+        fields.setVgap(8);
+        fields.addRow(0, new Label("Round"), round);
+        fields.addRow(1, new Label("Seed"), seed);
+        VBox content = new VBox(10, help, fields, error);
+        content.setPrefWidth(440);
+        dialog.getDialogPane().setContent(content);
+        ButtonType accept = new ButtonType("Open", ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().addAll(accept, ButtonType.CANCEL);
+        dialog.getDialogPane().lookupButton(accept).addEventFilter(ActionEvent.ACTION, event -> {
+            try {
+                TrainingFilter.parse(round.getText(), seed.getText());
+            } catch (IllegalArgumentException exception) {
+                error.setText(exception.getMessage());
+                event.consume();
+            }
+        });
+        dialog.setResultConverter(button -> button == accept
+                ? TrainingFilter.parse(round.getText(), seed.getText()) : null);
+        dialog.showAndWait().ifPresent(filter -> openArchive(directory.toPath(), filter));
     }
 
-    private void openArchive(Path directory) {
-        background("Verifying archive " + directory.getFileName(),
-                () -> new ReplayArchive(directory, System.out::println), archive -> {
+    private void openArchive(Path directory, TrainingFilter filter) {
+        background("Opening replay directory " + directory.getFileName(),
+                () -> new ReplayArchive(directory, System.out::println, filter.round(), filter.seed()), archive -> {
                     TreeItem<Entry> collection = new TreeItem<>(
                             new Entry(archive.root().getFileName() + " [archive]", null, -1),
                             new Rectangle(11, 9, Color.DARKGOLDENROD));
@@ -403,8 +457,7 @@ public final class DipToolViewer extends Application {
                                 new Rectangle(11, 9, Color.DARKGREEN)));
                     rootItem.getChildren().add(collection);
                     collection.setExpanded(true);
-                    status.setText("Archive verified: " + archive.items().size()
-                            + " game(s). Select a game to load its turns.");
+                    status.setText(archive.description());
                     tree.getSelectionModel().select(collection);
                 });
     }
@@ -451,7 +504,8 @@ public final class DipToolViewer extends Application {
                     .append(annotation.origin() == null ? "-" : annotation.origin())
                     .append(annotation.retreatOrder() ? " (retreat)" : "")
                     .append(": ").append(annotation.successful() == null
-                            ? (position.status().equals("ARCHIVED") ? "NOTE" : "UNREPORTED")
+                            ? (position.status().equals("ARCHIVED")
+                            || position.status().contains(TrainingReplayLibrary.STATUS) ? "NOTE" : "UNREPORTED")
                             : annotation.successful() ? "SUCCESS" : "FAILED")
                     .append(" - ").append(Objects.toString(annotation.reason(), "No reason supplied"))
                     .append("\n");
@@ -547,13 +601,43 @@ public final class DipToolViewer extends Application {
         if (position.status().equals("ARCHIVED"))
             text.append("Archive submissions and verified boards are shown. "
                     + "Implicit actions appear under Outcomes / notes.\n");
+        if (position.status().contains(TrainingReplayLibrary.STATUS))
+            text.append("Training snapshots: provenance, manifest, request and history receipts checked.\n")
+                    .append("Replay was verified during collection. The viewer does not re-adjudicate TRAIN games.\n")
+                    .append("Implicit actions appear under Outcomes / notes.\n");
         return text.toString();
     }
 
-    private void openPath(Path path) {
+    private void openArguments(List<String> args) {
+        if (args.isEmpty())
+            return;
+        try {
+            Path path = Path.of(args.getFirst());
+            String round = "", seed = "";
+            Set<String> seen = new HashSet<>();
+            for (int index = 1; index < args.size(); index += 2) {
+                String option = args.get(index);
+                if (!Set.of("--round", "--seed").contains(option)
+                        || !seen.add(option) || index + 1 == args.size())
+                    throw new IllegalArgumentException("Usage: DipToolViewer <directory-or-db> "
+                            + "[--round number] [--seed number]");
+                if (option.equals("--round"))
+                    round = args.get(index + 1);
+                else
+                    seed = args.get(index + 1);
+            }
+            openPath(path, TrainingFilter.parse(round, seed));
+        } catch (IllegalArgumentException exception) {
+            failure("Unable to open the supplied path", exception);
+        }
+    }
+
+    private void openPath(Path path, TrainingFilter filter) {
         if (Files.isDirectory(path)) {
-            openArchive(path);
+            openArchive(path, filter);
         } else {
+            if (filter.round() != null || filter.seed() != null)
+                throw new IllegalArgumentException("Round and seed filters apply only to training directories.");
             background("Opening database " + path.getFileName(), () -> {
                 GameLibrary candidate = new GameLibrary(path);
                 return new GameLibrary.Database(candidate, candidate.page("", 0));

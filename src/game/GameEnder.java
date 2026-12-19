@@ -73,7 +73,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
         if (this.stoppingWeights.equals(DIPLODOCUS_WEIGHTS))
             return DIPLODOCUS;
         return ( SCHEDULE + ":" + String.join(",", this.stoppingWeights.entrySet().stream()
-                    .map(entry -> entry.getKey() + "=" + entry.getValue()).toList()) );
+                .map(entry -> entry.getKey() + "=" + entry.getValue()).toList()) );
     }
 
     public boolean stochastic() {
@@ -160,7 +160,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
 
     public boolean horizon(GameState state) {
         return ( !stochastic() && state instanceof GameState_Adjustments
-                    && state.moment().year() == fixedYear() );
+                && state.moment().year() == fixedYear() );
     }
 
     public boolean terminal(GameState state) {
@@ -170,7 +170,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
     public boolean ended(GameState state, long seed) {
         checkYear(state.moment().year());
         double weight = stoppingWeight(state.moment());
-        return ( (terminal(state) || weight > 0) && (draw(seed, state.moment().year()) < weight) );
+        return terminal(state) || weight > 0 && draw(seed, state.moment().year()) < weight;
     }
 
     /** A separate keyed draw is independent of searches, phase skips and execution order. */
@@ -209,7 +209,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
 
     public static Nation winner(GameState state) {
         return ( centers(state).entrySet().stream().filter(entry -> entry.getValue() >= Constants.SOLO_SUPPLY_CENTERS)
-                    .map(Map.Entry::getKey).findFirst().orElse(null) );
+                .map(Map.Entry::getKey).findFirst().orElse(null) );
     }
 
     public static Map<Nation, Double> scores(GameState state) {
