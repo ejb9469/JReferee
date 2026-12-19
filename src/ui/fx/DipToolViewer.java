@@ -1,0 +1,689 @@
+package ui.fx;
+
+import contracts.OrderForm;
+import domain.Nation;
+import domain.OrderType;
+import domain.Province;
+import domain.UnitType;
+import game.StandardGameFactory;
+import game.record.GameHistory;
+import javafx.animation.KeyFrame;
+import javafx.animation.Timeline;
+import javafx.application.Application;
+import javafx.application.Platform;
+import javafx.beans.binding.Bindings;
+import javafx.beans.property.ReadOnlyStringWrapper;
+import javafx.beans.property.BooleanProperty;
+import javafx.beans.property.SimpleBooleanProperty;
+import javafx.beans.property.ObjectProperty;
+import javafx.beans.property.SimpleObjectProperty;
+import javafx.concurrent.Task;
+import javafx.geometry.Insets;
+import javafx.geometry.Orientation;
+import javafx.scene.Scene;
+import javafx.scene.control.*;
+import javafx.scene.input.KeyCode;
+import javafx.scene.input.KeyCodeCombination;
+import javafx.scene.input.KeyCombination;
+import javafx.scene.layout.*;
+import javafx.scene.paint.Color;
+import javafx.scene.shape.Rectangle;
+import javafx.stage.FileChooser;
+import javafx.stage.DirectoryChooser;
+import javafx.stage.Stage;
+import javafx.util.Duration;
+
+import java.io.File;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.nio.file.Files;
+import java.util.*;
+import java.util.concurrent.Callable;
+import java.util.function.Consumer;
+
+/** Read-only desktop history viewer for standard Diplomacy games. */
+public final class DipToolViewer extends Application {
+
+    private record ArchiveGame(ReplayArchive archive, ReplayArchive.Item item) {}
+
+    private record Entry(String label, GameHistory history, int index, ArchiveGame archiveGame) {
+        Entry(String label, GameHistory history, int index) {
+            this(label, history, index, null);
+        }
+        @Override public String toString() { return label; }
+    }
+    private final TreeItem<Entry> rootItem = new TreeItem<>(new Entry("JReferee", null, -1));
+    private final TreeView<Entry> tree = new TreeView<>(rootItem);
+    private final TableView<GameHistory.Submission> orders = new TableView<>();
+    private final TextArea positionText = textArea();
+    private final TextArea orderText = textArea();
+    private final TextArea outcomes = textArea();
+    private final TextArea inspector = textArea();
+    private final Label status = new Label();
+    private final Label unavailable = new Label();
+    private final Button first = button("|<", () -> go(0));
+    private final Button previous = button("<", () -> go(currentIndex() - 1));
+    private final Button next = button(">", () -> go(currentIndex() + 1));
+    private final Button last = button(">|", () -> go(turnCount() - 1));
+    private final Button play = button("Play", this::togglePlayback);
+    private final Button open = button("Open archive...", this::chooseArchive);
+    private final Button openDatabase = button("Open DB...", this::chooseDatabase);
+    private final MenuItem openMenu = new MenuItem("Open completed archive directory...");
+    private final MenuItem databaseMenu = new MenuItem("Open SQLite catalog...");
+    private final BooleanProperty busy = new SimpleBooleanProperty();
+    private final ObjectProperty<GameLibrary.Page> page = new SimpleObjectProperty<>();
+    private final ListView<GameLibrary.GameSummary> games = new ListView<>();
+    private final TextField search = new TextField();
+    private final Label databaseName = new Label();
+    private final Label pageLabel = new Label();
+    private final SplitPane sidebar = new SplitPane();
+    private final Timeline playback = new Timeline(new KeyFrame(Duration.seconds(1), event -> {
+        if (currentIndex() < turnCount() - 1)
+            go(currentIndex() + 1);
+        if (currentIndex() == turnCount() - 1)
+            pause();
+    }));
+    private Stage stage;
+    private DiplomacyMap map;
+    private TreeItem<Entry> current;
+    private Province selectedProvince;
+    private Task<?> loading;
+    private GameLibrary library;
+    private String appliedSearch = "";
+    private VBox catalogPane;
+    private TreeItem<Entry> databaseHistory;
+    private TreeItem<Entry> loadedArchive;
+
+    public static void main(String[] args) {
+        launch(args);
+    }
+
+    @Override
+    public void start(Stage stage) {
+        this.stage = stage;
+        try {
+            map = new DiplomacyMap(this::inspect);
+        } catch (IOException exception) {
+            failure("Unable to open the map", exception);
+            Platform.exit();
+            return;
+        }
+        playback.setCycleCount(Timeline.INDEFINITE);
+        open.disableProperty().bind(busy);
+        openMenu.disableProperty().bind(busy);
+        openDatabase.disableProperty().bind(busy);
+        databaseMenu.disableProperty().bind(busy);
+        tree.disableProperty().bind(busy);
+        rootItem.setExpanded(true);
+        rootItem.setGraphic(new Rectangle(11, 9, Color.NAVY));
+        tree.setShowRoot(true);
+        tree.setId("games");
+        tree.getSelectionModel().selectedItemProperty().addListener((observable, old, item) -> {
+            if (item == null)
+                return;
+            if (item.getValue().archiveGame() != null && item.getChildren().isEmpty()) {
+                loadArchiveGame(item);
+            } else if (item.getValue().index() < 0) {
+                if (!item.getChildren().isEmpty())
+                    tree.getSelectionModel().select(item.getChildren().getFirst());
+            } else {
+                display(item);
+            }
+        });
+
+        orders.setId("orders");
+        TableColumn<GameHistory.Submission, String> power = new TableColumn<>("Power");
+        power.setCellValueFactory(cell ->
+                new ReadOnlyStringWrapper(cell.getValue().owner().name()));
+        power.setPrefWidth(120);
+        TableColumn<GameHistory.Submission, String> order = new TableColumn<>("Submitted order");
+        order.setCellValueFactory(cell -> new ReadOnlyStringWrapper(submissionText(cell.getValue())));
+        order.setPrefWidth(600);
+        orders.getColumns().add(power);
+        orders.getColumns().add(order);
+        orders.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        orders.getSelectionModel().selectedItemProperty().addListener((observable, old, item) -> {
+            if (item != null && item.origin() != null)
+                map.select(item.origin());
+        });
+
+        Slider zoom = new Slider(1, 3, 1);
+        zoom.setPrefWidth(100);
+        zoom.setAccessibleText("Map zoom");
+        ScrollPane scroll = new ScrollPane(map);
+        scroll.setPannable(true);
+        map.prefWidthProperty().bind(Bindings.createDoubleBinding(
+                () -> Math.max(1, scroll.getViewportBounds().getWidth()) * zoom.getValue(),
+                scroll.viewportBoundsProperty(), zoom.valueProperty()));
+        map.prefHeightProperty().bind(Bindings.createDoubleBinding(
+                () -> Math.max(1, scroll.getViewportBounds().getHeight()) * zoom.getValue(),
+                scroll.viewportBoundsProperty(), zoom.valueProperty()));
+
+        CheckBox arrows = new CheckBox("Order arrows");
+        arrows.setSelected(true);
+        arrows.setTooltip(new Tooltip("Submitted moves, retreats, supports and convoys; "
+                + "arrows do not imply success."));
+        arrows.selectedProperty().addListener((observable, old, value) -> map.showArrows(value));
+        CheckBox labels = new CheckBox("Labels");
+        labels.setSelected(true);
+        labels.selectedProperty().addListener((observable, old, value) -> map.showLabels(value));
+        first.setId("first");
+        previous.setId("previous");
+        next.setId("next");
+        last.setId("last");
+        play.setId("play");
+        first.setAccessibleText("First position");
+        previous.setAccessibleText("Previous position");
+        next.setAccessibleText("Next position");
+        last.setAccessibleText("Last position");
+        ToolBar tools = new ToolBar(button("New", this::addInitialPosition), openDatabase, open,
+                new Separator(), first, previous, next, last, play,
+                new Separator(), arrows, labels, new Separator(), new Label("Zoom"), zoom,
+                button("Fit", () -> zoom.setValue(1)));
+
+        openMenu.setOnAction(event -> chooseArchive());
+        openMenu.setAccelerator(new KeyCodeCombination(KeyCode.O, KeyCombination.SHORTCUT_DOWN));
+        databaseMenu.setOnAction(event -> chooseDatabase());
+        MenuItem initial = new MenuItem("Standard starting position");
+        initial.setOnAction(event -> addInitialPosition());
+        MenuItem exit = new MenuItem("Exit");
+        exit.setOnAction(event -> stage.close());
+        Menu file = new Menu("File", null, databaseMenu, openMenu, new SeparatorMenuItem(), exit);
+        Menu gameMenu = new Menu("Game", null, initial);
+        Menu turnMenu = new Menu("Turn");
+        for (Button control : List.of(first, previous, next, last, play)) {
+            MenuItem item = new MenuItem(control == play ? "Play / pause" : control.getAccessibleText());
+            item.disableProperty().bind(control.disableProperty());
+            item.setOnAction(event -> control.fire());
+            turnMenu.getItems().add(item);
+        }
+        MenuItem about = new MenuItem("About");
+        about.setOnAction(event -> {
+            Alert alert = new Alert(Alert.AlertType.INFORMATION,
+                    "A read-only JReferee / JavaFX viewer.\n\n"
+                            + "Layout inspired by DipTool's game tree, map and orders.\n"
+                            + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
+                            + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
+                            + "Browses JReferee SQLite catalogs without modifying them.\n"
+                            + "Imports completed self-play games and policy-match directories, "
+                            + "using ArchiveReplayApp's verification APIs.\n"
+                            + "No policy models or training are loaded. Archive verification replays orders.\n"
+                            + "No DipTool .dtf import, press or order editing.",
+                    ButtonType.OK);
+            alert.initOwner(stage);
+            alert.setHeaderText("JReferee desktop viewer");
+            alert.showAndWait();
+        });
+
+        inspector.setText("Select a province or an order.");
+        tree.setMinWidth(190);
+        catalogPane = catalogPane();
+        sidebar.setOrientation(Orientation.VERTICAL);
+        sidebar.getItems().add(tree);
+        sidebar.setMinWidth(240);
+
+        unavailable.setWrapText(true);
+        unavailable.setMaxWidth(500);
+        unavailable.setMouseTransparent(true);
+        StackPane mapHost = new StackPane(scroll, unavailable);
+        orderText.setId("order-text");
+        TabPane details = new TabPane(new Tab("Orders", orderText), new Tab("Order list", orders),
+                new Tab("Position", positionText), new Tab("Outcomes / notes", outcomes),
+                new Tab("Province", inspector));
+        details.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        SplitPane vertical = new SplitPane(mapHost, details);
+        vertical.setOrientation(Orientation.VERTICAL);
+        vertical.setDividerPositions(0.70);
+        SplitPane horizontal = new SplitPane(sidebar, vertical);
+        horizontal.setDividerPositions(0.29);
+
+        status.setPadding(new Insets(6, 10, 6, 10));
+        BorderPane window = new BorderPane(horizontal);
+        window.setTop(new VBox(new MenuBar(file, gameMenu, turnMenu,
+                new Menu("Help", null, about)), tools));
+        window.setBottom(status);
+        window.setStyle("-fx-font-family: 'SansSerif'; -fx-font-size: 12px;"
+                + " -fx-base: #d4d0c8; -fx-accent: #000080; -fx-focus-color: #000080;");
+        stage.setScene(new Scene(window, 1180, 820));
+        stage.setMinWidth(980);
+        stage.setMinHeight(650);
+        stage.setTitle("JReferee - Diplomacy viewer");
+        stage.show();
+        addInitialPosition();
+        if (!getParameters().getRaw().isEmpty())
+            openPath(Path.of(getParameters().getRaw().getFirst()));
+    }
+
+    private VBox catalogPane() {
+        databaseName.setMaxWidth(Double.MAX_VALUE);
+        search.setId("catalog-search");
+        search.setPromptText("Title, competition, source or ID");
+        Button find = button("Search", () -> loadPage(search.getText().strip(), 0));
+        find.setId("catalog-search-button");
+        search.setOnAction(event -> find.fire());
+        search.disableProperty().bind(busy);
+        find.disableProperty().bind(busy);
+        HBox query = new HBox(5, search, find);
+        HBox.setHgrow(search, Priority.ALWAYS);
+
+        games.setId("catalog-games");
+        games.setPlaceholder(new Label("No matching games."));
+        games.disableProperty().bind(busy);
+        games.setCellFactory(list -> new ListCell<>() {
+            @Override protected void updateItem(GameLibrary.GameSummary game, boolean empty) {
+                super.updateItem(game, empty);
+                setText(empty || game == null ? null : game.displayTitle() + "\n"
+                        + game.source() + " / " + game.phaseCount() + " phases"
+                        + (game.competition() == null ? "" : " / " + game.competition()));
+                setTooltip(empty || game == null ? null : new Tooltip(game.displayTitle()
+                        + "\nCatalog ID: " + game.id() + "\nSource ID: " + game.externalKey()));
+            }
+        });
+        games.setOnMouseClicked(event -> {
+            if (event.getClickCount() == 2 && games.getSelectionModel().getSelectedItem() != null)
+                openSelectedGame();
+        });
+        games.setOnKeyPressed(event -> {
+            if (event.getCode() == KeyCode.ENTER
+                    && games.getSelectionModel().getSelectedItem() != null) {
+                openSelectedGame();
+                event.consume();
+            }
+        });
+        Button openGame = button("Open selected game", this::openSelectedGame);
+        openGame.setId("catalog-open");
+        openGame.disableProperty().bind(busy.or(games.getSelectionModel().selectedItemProperty().isNull()));
+        Button back = button("<", () -> loadPage(appliedSearch, page.get().offset() - GameLibrary.PAGE_SIZE));
+        Button forward = button(">", () -> loadPage(appliedSearch, page.get().offset() + GameLibrary.PAGE_SIZE));
+        back.setId("catalog-previous");
+        forward.setId("catalog-next");
+        back.setAccessibleText("Previous page of games");
+        forward.setAccessibleText("Next page of games");
+        back.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> busy.get() || page.get() == null || !page.get().hasPrevious(), busy, page));
+        forward.disableProperty().bind(Bindings.createBooleanBinding(
+                () -> busy.get() || page.get() == null || !page.get().hasNext(), busy, page));
+        HBox paging = new HBox(6, back, forward, pageLabel);
+        VBox box = new VBox(6, databaseName, query, games, paging, openGame);
+        box.setPadding(new Insets(8));
+        box.setMinHeight(180);
+        VBox.setVgrow(games, Priority.ALWAYS);
+        return box;
+    }
+
+    private void chooseDatabase() {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Open a JReferee SQLite catalog");
+        chooser.getExtensionFilters().addAll(
+                new FileChooser.ExtensionFilter("SQLite databases", "*.sqlite", "*.sqlite3", "*.db", "*.db3"),
+                new FileChooser.ExtensionFilter("All files", "*.*"));
+        File file = chooser.showOpenDialog(stage);
+        if (file != null)
+            background("Opening database " + file.getName(), () -> {
+                GameLibrary candidate = new GameLibrary(file.toPath());
+                return new GameLibrary.Database(candidate, candidate.page("", 0));
+            }, result -> showPage(result.library(), result.page(), ""));
+    }
+
+    private void loadPage(String query, long offset) {
+        GameLibrary currentLibrary = Objects.requireNonNull(library);
+        background("Searching " + currentLibrary.path().getFileName(),
+                () -> currentLibrary.page(query, offset),
+                result -> showPage(currentLibrary, result, query));
+    }
+
+    private void showPage(GameLibrary library, GameLibrary.Page page, String query) {
+        this.library = library;
+        this.page.set(page);
+        appliedSearch = query;
+        search.setText(query);
+        games.getSelectionModel().clearSelection();
+        games.getItems().setAll(page.games());
+        if (!page.games().isEmpty())
+            games.scrollTo(0);
+        databaseName.setText(library.path().getFileName() + " (read-only)");
+        databaseName.setTooltip(new Tooltip(library.path().toString()));
+        pageLabel.setText(page.total() == 0 ? "0 games"
+                : (page.offset() + 1) + "-" + (page.offset() + page.games().size()) + " of " + page.total());
+        if (!sidebar.getItems().contains(catalogPane)) {
+            sidebar.getItems().addFirst(catalogPane);
+            sidebar.setDividerPositions(0.44);
+        }
+        status.setText("Catalog: " + library.path().getFileName()
+                + "  |  " + page.total() + " matching games  |  Read-only");
+    }
+
+    private void openSelectedGame() {
+        GameLibrary.GameSummary game = Objects.requireNonNull(games.getSelectionModel().getSelectedItem());
+        GameLibrary currentLibrary = Objects.requireNonNull(library);
+        background("Opening " + game.displayTitle(), () -> currentLibrary.load(game.id()), loaded -> {
+            TreeItem<Entry> previous = databaseHistory;
+            addHistory(loaded.title(), loaded.history());
+            databaseHistory = rootItem.getChildren().getLast();
+            if (previous != null)
+                rootItem.getChildren().remove(previous);
+        });
+    }
+
+    /** Adds an imported or locally recorded history; call on the FX application thread. */
+    public void addHistory(String title, GameHistory history) {
+        if (!Platform.isFxApplicationThread())
+            throw new IllegalStateException("addHistory must run on the JavaFX application thread");
+        Objects.requireNonNull(title);
+        Objects.requireNonNull(history);
+        pause();
+        TreeItem<Entry> game = new TreeItem<>(new Entry(title, history, -1),
+                new Rectangle(11, 9, Color.DARKGREEN));
+        for (int index = 0; index < history.positions().size(); index++)
+            game.getChildren().add(new TreeItem<>(new Entry(
+                    turnLabel(history.positions().get(index)), history, index),
+                    new Rectangle(11, 9, Color.ROYALBLUE)));
+        rootItem.getChildren().add(game);
+        game.setExpanded(true);
+        tree.getSelectionModel().select(game.getChildren().getFirst());
+    }
+
+    private void chooseArchive() {
+        DirectoryChooser chooser = new DirectoryChooser();
+        chooser.setTitle("Select a completed self-play game or policy-match directory");
+        File directory = chooser.showDialog(stage);
+        if (directory != null)
+            openArchive(directory.toPath());
+    }
+
+    private void openArchive(Path directory) {
+        background("Verifying archive " + directory.getFileName(),
+                () -> new ReplayArchive(directory, System.out::println), archive -> {
+                    TreeItem<Entry> collection = new TreeItem<>(
+                            new Entry(archive.root().getFileName() + " [archive]", null, -1),
+                            new Rectangle(11, 9, Color.DARKGOLDENROD));
+                    for (var item : archive.items())
+                        collection.getChildren().add(new TreeItem<>(
+                                new Entry(item.title(), null, -1, new ArchiveGame(archive, item)),
+                                new Rectangle(11, 9, Color.DARKGREEN)));
+                    rootItem.getChildren().add(collection);
+                    collection.setExpanded(true);
+                    status.setText("Archive verified: " + archive.items().size()
+                            + " game(s). Select a game to load its turns.");
+                    tree.getSelectionModel().select(collection);
+                });
+    }
+
+    private void loadArchiveGame(TreeItem<Entry> item) {
+        ArchiveGame source = item.getValue().archiveGame();
+        background("Loading " + item.getValue().label(), () -> source.archive().load(source.item()), history -> {
+            TreeItem<Entry> previous = loadedArchive;
+            List<TreeItem<Entry>> turns = new ArrayList<>();
+            for (int index = 0; index < history.positions().size(); index++)
+                turns.add(new TreeItem<>(new Entry(turnLabel(history.positions().get(index)), history, index),
+                        new Rectangle(11, 9, Color.ROYALBLUE)));
+            item.getChildren().setAll(turns);
+            item.setExpanded(true);
+            loadedArchive = item;
+            tree.getSelectionModel().select(turns.getFirst());
+            // Retain one archive game's positions; other entries remain available for lazy loading.
+            if (previous != null && previous != item) {
+                previous.setExpanded(false);
+                previous.getChildren().clear();
+            }
+        });
+    }
+
+    private void addInitialPosition() {
+        addHistory("Standard game", GameHistory.from(StandardGameFactory.create1901()));
+    }
+
+    private void display(TreeItem<Entry> item) {
+        current = item;
+        GameHistory.Position position = position();
+        String title = item.getParent().getValue().label() + "  /  " + turnLabel(position);
+        stage.setTitle("JReferee - " + title);
+        orders.getItems().setAll(position.orders());
+        orders.setPlaceholder(new Label(position.ordersKnown()
+                ? "No submitted orders." : "Orders are unavailable for this position."));
+        map.show(position);
+        unavailable.setText(position.board() == null ? "Board unavailable\n" + position.boardError() : "");
+        unavailable.setVisible(position.board() == null);
+        positionText.setText(describe(position));
+        StringBuilder report = new StringBuilder();
+        for (var annotation : position.annotations())
+            report.append(annotation.nation()).append(" ")
+                    .append(annotation.origin() == null ? "-" : annotation.origin())
+                    .append(annotation.retreatOrder() ? " (retreat)" : "")
+                    .append(": ").append(annotation.successful() == null
+                            ? (position.status().equals("ARCHIVED") ? "NOTE" : "UNREPORTED")
+                            : annotation.successful() ? "SUCCESS" : "FAILED")
+                    .append(" - ").append(Objects.toString(annotation.reason(), "No reason supplied"))
+                    .append("\n");
+        outcomes.setText(report.isEmpty() ? "No outcome annotations supplied." : report.toString());
+        StringBuilder text = new StringBuilder(title).append("\n\n");
+        for (Nation nation : Nation.values()) {
+            var nationOrders = position.orders().stream().filter(o -> o.owner() == nation).toList();
+            for (var submission : nationOrders)
+                text.append(readableOrder(submission)).append("\n");
+            if (!nationOrders.isEmpty())
+                text.append("\n");
+        }
+        if (position.orders().isEmpty())
+            text.append(position.ordersKnown() ? "No submitted orders." : "Submitted orders unavailable.");
+        orderText.setText(text.toString());
+        orderText.positionCaret(0);
+        first.setDisable(currentIndex() == 0);
+        previous.setDisable(currentIndex() == 0);
+        next.setDisable(currentIndex() == turnCount() - 1);
+        last.setDisable(currentIndex() == turnCount() - 1);
+        play.setDisable(turnCount() < 2);
+        updateStatus();
+        if (selectedProvince != null)
+            inspect(selectedProvince);
+    }
+
+    private void inspect(Province province) {
+        selectedProvince = Province.canonical(province);
+        if (current == null)
+            return;
+        var position = position();
+        StringBuilder text = new StringBuilder(selectedProvince.fullName)
+                .append(" (").append(selectedProvince).append(")\n");
+        if (position.board() == null) {
+            inspector.setText(text + "\nBoard unavailable: " + position.boardError());
+            return;
+        }
+        if (selectedProvince.supplyCenter) {
+            boolean known = position.reportedCenters() == null
+                    || position.reportedCenters().contains(selectedProvince);
+            text.append("Supply center: ").append(known
+                    ? Objects.toString(position.board().ownerOf(selectedProvince), "neutral")
+                    : "ownership unavailable").append("\n");
+        }
+        position.board().locations().forEach((unit, location) -> {
+            if (Province.canonical(location) == selectedProvince)
+                text.append(OrderForm.unitText(unit, location)).append("\n");
+        });
+        position.dislodged().forEach((unit, location) -> {
+            if (Province.canonical(location) == selectedProvince)
+                text.append("Dislodged: ").append(OrderForm.unitText(unit, location)).append("\n");
+        });
+        for (var order : position.orders())
+            if (order.origin() != null && Province.canonical(order.origin()) == selectedProvince)
+                text.append(submissionText(order)).append("\n");
+        inspector.setText(text.toString());
+        updateStatus();
+    }
+
+    private void updateStatus() {
+        status.setText("Position " + (currentIndex() + 1) + " of " + turnCount()
+                + "  |  " + position().status() + "  |  Read-only"
+                + (position().dislodgementsKnown() ? "" : "  |  Dislodgement data unavailable")
+                + (selectedProvince == null ? "" : "  |  " + selectedProvince.fullName));
+    }
+
+    private static String describe(GameHistory.Position position) {
+        StringBuilder text = new StringBuilder(turnLabel(position))
+                .append("\nStatus: ").append(position.status()).append("\n");
+        if (position.board() == null)
+            return text.append("Board unavailable: ").append(position.boardError()).toString();
+        boolean partial = position.reportedCenters() != null && Arrays.stream(Province.values())
+                .anyMatch(p -> p.parent == null && p.supplyCenter && !position.reportedCenters().contains(p));
+        text.append("\nPOWER          UNITS  CENTERS\n");
+        for (Nation nation : Nation.values()) {
+            long units = position.board().locations().keySet().stream()
+                    .filter(unit -> unit.owner() == nation).count();
+            long centers = position.board().owners().values().stream().filter(owner -> owner == nation).count();
+            text.append(String.format(Locale.ROOT, "%-14s %5d  %s%d%n",
+                    nation, units, partial ? ">=" : "", centers));
+        }
+        text.append("\nA = army; F = fleet. Dashed red tokens are dislodged units.\n")
+                .append("Arrows show submitted orders; dashed S/C arrows mark support/convoy destinations.\n")
+                .append("Reported outcomes are shown separately; an arrow does not imply success.\n");
+        if (partial)
+            text.append("Center ownership is partially reported; counts are lower bounds.\n");
+        if (!position.dislodgementsKnown())
+            text.append("Dislodgement data is unavailable from this source.\n");
+        if (!position.ordersKnown())
+            text.append("Submitted orders are unavailable.\n");
+        if (position.terminal())
+            text.append("Final recorded position.\n");
+        if (position.status().equals("ARCHIVED"))
+            text.append("Archive submissions and verified boards are shown. "
+                    + "Implicit actions appear under Outcomes / notes.\n");
+        return text.toString();
+    }
+
+    private void openPath(Path path) {
+        if (Files.isDirectory(path)) {
+            openArchive(path);
+        } else {
+            background("Opening database " + path.getFileName(), () -> {
+                GameLibrary candidate = new GameLibrary(path);
+                return new GameLibrary.Database(candidate, candidate.page("", 0));
+            }, result -> showPage(result.library(), result.page(), ""));
+        }
+    }
+
+    private <T> void background(String message, Callable<T> action, Consumer<T> success) {
+        if (busy.get())
+            throw new IllegalStateException("Another file or database operation is still running");
+        pause();
+        busy.set(true);
+        status.setText(message + "...");
+        Task<T> task = new Task<>() {
+            @Override protected T call() throws Exception {
+                return action.call();
+            }
+        };
+        loading = task;
+        task.setOnSucceeded(event -> {
+            busy.set(false);
+            success.accept(task.getValue());
+        });
+        task.setOnFailed(event -> {
+            busy.set(false);
+            if (current != null)
+                tree.getSelectionModel().select(current);
+            status.setText(message + " failed.");
+            failure(message + " failed", task.getException());
+        });
+        task.setOnCancelled(event -> busy.set(false));
+        Thread thread = new Thread(task, "jreferee-viewer-io");
+        thread.setDaemon(true);
+        thread.start();
+    }
+
+    private void go(int index) {
+        if (current != null && index >= 0 && index < turnCount())
+            tree.getSelectionModel().select(current.getParent().getChildren().get(index));
+    }
+
+    private void togglePlayback() {
+        if (playback.getStatus() == Timeline.Status.RUNNING) {
+            pause();
+        } else if (turnCount() > 1) {
+            if (currentIndex() == turnCount() - 1)
+                go(0);
+            play.setText("Pause");
+            playback.play();
+        }
+    }
+
+    private void pause() {
+        playback.stop();
+        play.setText("Play");
+    }
+
+    private int currentIndex() { return current == null ? 0 : current.getValue().index(); }
+    private int turnCount() { return current == null ? 0 : current.getParent().getChildren().size(); }
+    private GameHistory.Position position() {
+        return current.getValue().history().positions().get(currentIndex());
+    }
+
+    private static String turnLabel(GameHistory.Position position) {
+        String phase = switch (position.moment().gamePhase()) {
+            case SPRING_MOVEMENT -> "Spring %d Movement";
+            case SPRING_RETREAT -> "Spring %d Retreat";
+            case FALL_MOVEMENT -> "Fall %d Movement";
+            case FALL_RETREAT -> "Fall %d Retreat";
+            case WINTER_ADJUSTMENT -> "Winter %d Adjustment";
+        };
+        return phase.formatted(position.moment().year())
+                + (position.terminal() ? " [final]" : "");
+    }
+
+    private static String submissionText(GameHistory.Submission order) {
+        return OrderForm.format(order, order.origin())
+                + (Boolean.TRUE.equals(order.viaConvoy()) ? " VIA CONVOY" : "");
+    }
+
+    private static String readableOrder(GameHistory.Submission order) {
+        String power = order.owner().name();
+        power = power.charAt(0) + power.substring(1).toLowerCase(Locale.ROOT);
+        if (order.orderType() == OrderType.WAIVE)
+            return power + ": WAIVE";
+        String unit = order.unitType() == UnitType.ARMY ? "Army " : "Fleet ";
+        String target = order.target() == null ? "?" : order.target().fullName;
+        String auxiliary = order.auxiliaryTarget() == null ? "" : " -> " + order.auxiliaryTarget().fullName;
+        return power + ": " + unit + order.origin().fullName + switch (order.orderType()) {
+            case MOVE -> " -> " + target
+                    + (Boolean.TRUE.equals(order.viaConvoy()) ? " VIA CONVOY" : "");
+            case HOLD -> " HOLD";
+            case SUPPORT -> " SUPPORT " + target + auxiliary;
+            case CONVOY -> " CONVOY " + target + auxiliary;
+            case RETREAT -> order.target() == null ? " DISBAND" : " RETREAT -> " + target;
+            case BUILD -> " BUILD";
+            case DESTROY -> " DISBAND";
+            case WAIVE -> throw new IllegalStateException("Waive already formatted");
+        };
+    }
+
+    private static TextArea textArea() {
+        TextArea area = new TextArea();
+        area.setEditable(false);
+        area.setWrapText(true);
+        area.setStyle("-fx-font-family: monospace;");
+        return area;
+    }
+
+    private static Button button(String label, Runnable action) {
+        Button button = new Button(label);
+        button.setOnAction(event -> action.run());
+        return button;
+    }
+
+    private void failure(String message, Throwable exception) {
+        exception.printStackTrace(System.err);
+        Alert alert = new Alert(Alert.AlertType.ERROR,
+                Objects.toString(exception.getMessage(), exception.getClass().getSimpleName()),
+                ButtonType.OK);
+        if (stage.isShowing())
+            alert.initOwner(stage);
+        alert.setHeaderText(message);
+        alert.showAndWait();
+    }
+
+    @Override
+    public void stop() {
+        pause();
+        if (loading != null)
+            loading.cancel();
+    }
+}

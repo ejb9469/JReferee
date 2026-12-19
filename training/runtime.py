@@ -24,7 +24,7 @@ SOURCES = (
     "agents/execution/AgentDecision.java", "_app/PolicyMatchApp.java",
     "game/GameEnder.java", "agents/evaluation/NeuralRolloutEvaluator.java",
     "_app/SelfPlayGameApp.java", "_app/AgentPerformanceApp.java",
-    "ui/ArchiveReplayServer.java", "_app/ArchiveReplayApp.java",
+    "ui/ArchiveReplayServer.java", "ui/TrainingReplayArchive.java", "_app/ArchiveReplayApp.java",
     "testing/selfcheck/GruPolicySelfCheck.java", "testing/selfcheck/NeuralValueParitySelfCheck.java",
     "testing/selfcheck/BootstrapLearningSelfCheck.java", "testing/selfcheck/GameEnderSelfCheck.java",
 )
@@ -86,7 +86,7 @@ def parallel(jobs, workers, operation, phase="COLLECT", unit="games"):
     stop = threading.Event()
     pool = ThreadPoolExecutor(max_workers=workers)
     futures = {pool.submit(operation, job, stop): index for index, job in enumerate(jobs)}
-    results = [None] * len(jobs)
+    results = [None] * len(futures)
     try:
         for ordinal, future in enumerate(as_completed(futures), 1):
             results[futures[future]] = future.result()

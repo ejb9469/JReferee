@@ -38,8 +38,10 @@ async function start() {
     for (const entry of catalog.entries) {
         const comparison = entry.candidateScore === undefined ? ""
             : ` | SoS ${percent(entry.referenceScore)}% / ${percent(entry.candidateScore)}%`;
+        const context = catalog.overview.mode === "TRAINING" ? `TRAIN | round ${entry.round} | `
+            : catalog.overview.mode === "MATCH" ? entry.power + " | " : "";
         $("#entry").append(node("option",
-            `${entry.id + 1}: ${catalog.overview.mode === "MATCH" ? entry.power + " | " : ""}seed ${entry.seed}${comparison}`,
+            `${entry.id + 1}: ${context}seed ${entry.seed}${comparison}`,
             { value: entry.id }));
     }
     const overall = catalog.overview.overall;
@@ -48,6 +50,10 @@ async function start() {
             + `${percent(overall.mean_delta)} percentage points; rotation SE `
             + `${overall.standard_error === null ? "unavailable" : percent(overall.standard_error) + " points"}. `
             + endingDescription(catalog.overview)
+        : catalog.overview.mode === "TRAINING"
+        ? `${catalog.title}: ${catalog.overview.games} completed TRAIN games; `
+            + `${catalog.overview.pendingGames} selected games await publication. `
+            + `${endingDescription(catalog.overview)} Restart the viewer to include newly published games.`
         : `${catalog.title}: ${catalog.overview.termination}; ${endingDescription(catalog.overview)}`;
     $("#entry").addEventListener("change", () => loadEntry().catch(fail));
     $("#moment").addEventListener("change", () => show(Number($("#moment").value)));
@@ -74,7 +80,9 @@ async function loadEntry() {
     $("#selection").disabled = true;
     $("#navigation").disabled = true;
     $("#status").className = "";
-    $("#status").textContent = "Loading and replay-verifying the selected archive(s)...";
+    $("#status").textContent = catalog.overview.mode === "TRAINING"
+        ? "Loading receipt-checked training history..."
+        : "Loading and replay-verifying the selected archive(s)...";
     $("#panels").replaceChildren();
     $("#center-chart").replaceChildren();
     $("#score-chart").replaceChildren();
@@ -107,7 +115,9 @@ async function loadEntry() {
             games: loaded.games.map(({ frames, ...metadata }) => metadata)
         }, null, 2);
         $("#navigation").disabled = false;
-        $("#status").textContent = "Verified saved replay. Phase navigation performs no search or adjudication.";
+        $("#status").textContent = catalog.overview.mode === "TRAINING"
+            ? "Training history receipts and recorded timeline verified. Viewing performs no search or adjudication."
+            : "Verified saved replay. Phase navigation performs no search or adjudication.";
         show(0);
     } catch (error) {
         if (error.name !== "AbortError") {

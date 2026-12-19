@@ -24,8 +24,8 @@ import java.util.function.Consumer;
 import static io.training.SelfPlayFiles.object;
 
 /**
- * Read-only, model-free viewing of completed self-play archives and matches.
- * A loaded pair contains display snapshots, not models or search state.
+ * Read-only, model-free viewing of completed self-play, training games and matches.
+ * Selected games are retained as display snapshots.
  */
 public final class ArchiveReplayServer implements AutoCloseable {
 
@@ -44,7 +44,11 @@ public final class ArchiveReplayServer implements AutoCloseable {
             "maps/standard.svg", "image/svg+xml");
 
     private record Archive(Path directory, String fingerprint, String label) { }
-    private record Entry(Map<String, Object> description, List<Archive> archives) { }
+    private record Entry(Map<String, Object> description, List<Archive> archives, TrainingReplayArchive.Game training) {
+        Entry(Map<String, Object> description, List<Archive> archives) {
+            this(description, archives, null);
+        }
+    }
 
     private final List<Entry> entries = new ArrayList<>();
     private final Map<String, byte[]> assets = new HashMap<>();
@@ -58,14 +62,29 @@ public final class ArchiveReplayServer implements AutoCloseable {
     public ArchiveReplayServer(
             Path source, int port, Path assetRoot, Consumer<String> progress
     ) throws IOException {
+        this(source, port, assetRoot, progress, null, null);
+    }
+
+    public ArchiveReplayServer(
+            Path source, int port, Path assetRoot, Consumer<String> progress, Integer round, Long seed
+    ) throws IOException {
 
         Objects.requireNonNull(progress, "progress");
         if (port < 0 || port > 65535)
             throw new IllegalArgumentException("Port must be 0..65535");
         Path root = source.toRealPath();
-        Map<String, Object> manifest = document(root.resolve("manifest.json"));
+        boolean campaign = Files.exists(root.resolve("protocol.json"), LinkOption.NOFOLLOW_LINKS);
+        Map<String, Object> manifest = campaign ? Map.of() : document(root.resolve("manifest.json"));
+        boolean training = campaign || TrainingReplayArchive.SCHEMA.equals(manifest.get("schema"));
+        if (!training && (round != null || seed != null))
+            throw new IllegalArgumentException("Round and seed filters apply only to training archives");
         Map<String, Object> overview;
-        if (Set.of(PolicyMatchApp.SCHEMA, PolicyMatchApp.ENDING_SCHEMA).contains(manifest.get("schema"))) {
+        if (training) {
+            var loaded = TrainingReplayArchive.open(root, round, seed, progress);
+            for (var game : loaded.games())
+                entries.add(new Entry(game.description(entries.size()), List.of(), game));
+            overview = loaded.overview();
+        } else if (Set.of(PolicyMatchApp.SCHEMA, PolicyMatchApp.ENDING_SCHEMA).contains(manifest.get("schema"))) {
             progress.accept("Verifying the completed match before serving it.");
             manifest = ValueDatasetJson.parse(PolicyMatchApp.verify(root, progress));
             var receipts = ValueDatasetJson.object(manifest.get("files"));
@@ -104,7 +123,7 @@ public final class ArchiveReplayServer implements AutoCloseable {
                     "gameEnder", game.configuration().gameEnder().specification(),
                     "termination", game.outcome().termination().name());
         } else {
-            throw new IllegalArgumentException("Expected a completed self-play game or policy match");
+            throw new IllegalArgumentException("Expected a training campaign, completed TRAIN cache, self-play game or policy match");
         }
         Map<String, String> colors = new LinkedHashMap<>();
         for (Nation power : Nation.values())
@@ -137,6 +156,8 @@ public final class ArchiveReplayServer implements AutoCloseable {
         if (cachedId != id) {
             Entry entry = entries.get(id);
             List<Map<String, Object>> games = new ArrayList<>();
+            if (entry.training() != null)
+                games.add(entry.training().display());
             for (Archive archive : entry.archives()) {
                 var game = SelfPlayDataset.open(archive.directory());
                 if (!game.fingerprint().equals(archive.fingerprint()))
@@ -168,10 +189,7 @@ public final class ArchiveReplayServer implements AutoCloseable {
             for (OrderForm order : orders) {
                 var raw = SelfPlayRecorder.order(phase.state(), order);
                 Province origin = raw.get("origin") == null ? null : Province.valueOf((String) raw.get("origin"));
-                shown.add(object("nation", order.owner().name(), "type", order.orderType().name(),
-                        "unitType", raw.get("unit_type"), "origin", raw.get("origin"),
-                        "target", raw.get("target"), "auxiliaryTarget", raw.get("auxiliary_target"),
-                        "text", OrderForm.format(order, origin), "implicit", false));
+                shown.add(submission(order, origin));
             }
             if (phase.state() instanceof GameState_Retreats retreats) {
                 for (var unit : retreats.movementResult().dislodgements().values())
@@ -209,31 +227,46 @@ public final class ArchiveReplayServer implements AutoCloseable {
                 "seed", Long.toString(game.configuration().seed()), "lastYear", game.configuration().gameEnder().lastYear(),
                 "gameEnder", game.configuration().gameEnder().specification(),
                 "termination", game.outcome().termination().name(),
-                "winner", game.outcome().centerCounts().entrySet().stream().filter(entry -> entry.getValue() >= Constants.SOLO_SUPPLY_CENTERS)
+                "winner", game.outcome().centerCounts().entrySet().stream().filter(entry -> entry.getValue() >= 18)
                         .map(entry -> entry.getKey().name()).findFirst().orElse(null),
                 "models", models, "frames", frames);
 
     }
 
+    static Map<String, Object> submission(OrderForm order, Province origin) {
+        return object("nation", order.owner().name(), "type", order.orderType().name(),
+                "unitType", order.unitType() == null ? null : order.unitType().name(),
+                "origin", origin == null ? null : origin.name(),
+                "target", order.target() == null ? null : order.target().name(),
+                "auxiliaryTarget", order.auxiliaryTarget() == null ? null : order.auxiliaryTarget().name(),
+                "text", OrderForm.format(order, origin), "implicit", false);
+    }
+
     private static Map<String, Object> frame(GameState state, boolean terminal) {
+        List<Map<String, Object>> dislodged = new ArrayList<>();
+        if (state instanceof GameState_Retreats retreats)
+            retreats.movementResult().dislodgements().values().forEach(unit -> dislodged.add(object(
+                    "nation", unit.unit().owner().name(), "type", unit.unit().unitType().name(),
+                    "province", unit.displacedFrom().name())));
+        return frame(state.moment(), state.board(), dislodged, terminal);
+    }
+
+    static Map<String, Object> frame(
+            GameMoment moment, BoardState board, List<Map<String, Object>> dislodged, boolean terminal
+    ) {
         Map<Nation, Integer> counts = new EnumMap<>(Nation.class);
         for (Nation power : Nation.values())
             counts.put(power, 0);
-        state.board().owners().values().forEach(power -> counts.merge(power, 1, Integer::sum));
+        board.owners().values().forEach(power -> counts.merge(power, 1, Integer::sum));
         Map<String, Object> centers = new LinkedHashMap<>(), scores = new LinkedHashMap<>();
         var rewards = ScoringSystem.SUM_OF_SQUARES.rewards(counts);
         for (Nation power : Nation.values()) {
             centers.put(power.name(), counts.get(power));
             scores.put(power.name(), rewards.get(power));
         }
-        List<Map<String, Object>> dislodged = new ArrayList<>();
-        if (state instanceof GameState_Retreats retreats)
-            retreats.movementResult().dislodgements().values().forEach(unit -> dislodged.add(object(
-                    "nation", unit.unit().owner().name(), "type", unit.unit().unitType().name(),
-                    "province", unit.displacedFrom().name())));
-        return object("year", state.moment().year(), "phase", state.moment().gamePhase().name(), "final", terminal,
+        return object("year", moment.year(), "phase", moment.gamePhase().name(), "final", terminal,
                 "board", ValueDatasetJson.parse(BoardSnapshotJsonWriter.toJson(
-                        BoardSnapshotMapper.from(state.moment(), state.board()))),
+                        BoardSnapshotMapper.from(moment, board))),
                 "centers", centers, "scores", scores, "dislodged", dislodged,
                 "orders", List.of(), "emptyActions", List.of());
     }
@@ -270,7 +303,7 @@ public final class ArchiveReplayServer implements AutoCloseable {
             String path = exchange.getRequestURI().getPath();
             String query = exchange.getRequestURI().getRawQuery();
             if (path.equals("/api/replay")) {
-                if (query == null || !query.matches("id=[0-9]{1,3}")) {
+                if (query == null || !query.matches("id=[0-9]{1,7}")) {
                     error(exchange, 400, "Expected one numeric entry id");
                     return;
                 }
@@ -311,12 +344,18 @@ public final class ArchiveReplayServer implements AutoCloseable {
 
     private static void send(HttpExchange exchange, int status, String type, byte[] bytes) throws IOException {
         var headers = exchange.getResponseHeaders();
+        headers.set("Content-Type", type + "; charset=utf-8");
+        headers.set("Cache-Control", "no-store");
+        headers.set("X-Content-Type-Options", "nosniff");
         headers.set("Referrer-Policy", "no-referrer");
         headers.set("X-Frame-Options", "DENY");
         headers.set("Content-Security-Policy", "default-src 'none'; script-src 'self'; "
                 + "style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; "
                 + "base-uri 'none'; frame-ancestors 'none'");
-        HttpResponses.send(exchange, status, type + "; charset=utf-8", bytes);
+        exchange.sendResponseHeaders(status, bytes.length);
+        try (OutputStream body = exchange.getResponseBody()) {
+            body.write(bytes);
+        }
     }
 
 
