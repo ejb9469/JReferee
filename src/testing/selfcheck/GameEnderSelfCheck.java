@@ -23,12 +23,30 @@ public final class GameEnderSelfCheck {
     public static void main(String[] args) throws Exception {
         if (args.length != 0)
             throw new IllegalArgumentException("Usage: GameEnderSelfCheck");
+        fixedHorizon();
         weights();
         customSchedule();
         retreat();
         streams();
         archives();
         System.out.println("GameEnderSelfCheck passed");
+    }
+
+    private static void fixedHorizon() {
+        GameEnder ender = GameEnder.fixed(1902);
+        BoardState board = StandardGameFactory.create1901().snapshot().board();
+        for (int year : new int[]{1901, 1902}) {
+            GameState fall = new GameState_Movement(new GameMoment(year, GamePhase.FALL_MOVEMENT), board);
+            GameState winter = new Simulator().advance(BootstrapDataset.game(fall), holds(fall));
+            require(winter instanceof GameState_Adjustments, "Fixture has no winter boundary");
+            for (long seed : new long[]{0, 7, Long.MAX_VALUE}) {
+                require(!ender.ended(fall, seed), "Fixed horizon ended before winter");
+                require(ender.ended(winter, seed) == (year == 1902),
+                        "Fixed horizon must end at its configured winter regardless of seed");
+            }
+        }
+        rejects(() -> ender.ended(new GameState_Movement(
+                new GameMoment(1903, GamePhase.SPRING_MOVEMENT), board), 7));
     }
 
     private static void customSchedule() {
@@ -108,11 +126,20 @@ public final class GameEnderSelfCheck {
         for (var province : domain.Province.values())
             if (province.parent == null && province.supplyCenter && centers.size() < 18)
                 centers.put(province, Nation.FRANCE);
-        var solo = new GameState_Movement(new GameMoment(1913, GamePhase.SPRING_MOVEMENT),
-                new BoardState(Map.of(), centers));
-        int calls = leaves.size();
-        require(evaluator.observe(solo).values().get(Nation.FRANCE) == 1
-                && leaves.size() == calls, "A solo called the continuation model");
+        for (int year : new int[]{1908, 1913}) {
+            for (GamePhase phase : List.of(GamePhase.SPRING_MOVEMENT, GamePhase.FALL_MOVEMENT)) {
+                var solo = new GameState_Movement(new GameMoment(year, phase), new BoardState(Map.of(), centers));
+                for (long seed : new long[]{0, 7, Long.MAX_VALUE})
+                    require(ender.ended(solo, seed) && GameEnder.fixed(1930).ended(solo, seed),
+                            "A solo must end regardless of phase, seed, or stopping probability");
+                int calls = leaves.size();
+                require(evaluator.observe(solo).values().get(Nation.FRANCE) == 1
+                        && leaves.size() == calls, "A solo called the continuation model");
+            }
+        }
+        rejects(() -> ender.ended(new GameState_Movement(
+                new GameMoment(GameEnder.EMERGENCY_YEAR + 1, GamePhase.SPRING_MOVEMENT),
+                new BoardState(Map.of(), centers)), 7));
         try {
             ender.checkYear(GameEnder.EMERGENCY_YEAR + 1);
             throw new AssertionError("Emergency limit returned a completed score");
@@ -159,6 +186,8 @@ public final class GameEnderSelfCheck {
                         Order.move(german, Province.Bur), Order.supportMove(support, Province.Mun, Province.Bur)),
                         0, ActionCandidate.Source.HEURISTIC)));
         require(retreats instanceof GameState_Retreats, "Fixture has no pending retreats");
+        require(!GameEnder.fixed(1912).ended(retreats, 7) && !GameEnder.diplodocus().ended(retreats, 7),
+                "Pending fall retreats must finish before the ending boundary");
         Map<Nation, Double> predicted = new EnumMap<>(Nation.class);
         for (Nation nation : Nation.values())
             predicted.put(nation, nation == Nation.FRANCE ? 0.9 : nation == Nation.GERMANY ? 0.1 : 0.0);

@@ -109,7 +109,7 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
             for (var entry : entries.entrySet()) {
                 if (!(entry.getKey() instanceof String year) || !year.matches("[1-9][0-9]{3}")
                         || !(entry.getValue() instanceof Number weight))
-                    throw new IllegalArgumentException("Invalid stopping schedule entry");
+                    throw new IllegalArgumentException("Invalid stopping year key");
                 weights.put(Integer.parseInt(year), weight.doubleValue());
             }
             return stochastic(weights);
@@ -167,10 +167,13 @@ public record GameEnder(Integer lastYear, NavigableMap<Integer, Double> stopping
         return !(state instanceof GameState_Retreats) && winner(state) != null || horizon(state);
     }
 
+    /** Terminal outcomes take precedence over year-stop draws. */
     public boolean ended(GameState state, long seed) {
         checkYear(state.moment().year());
+        if (terminal(state))
+            return true;
         double weight = stoppingWeight(state.moment());
-        return terminal(state) || weight > 0 && draw(seed, state.moment().year()) < weight;
+        return ( weight > 0 && draw(seed, state.moment().year()) < weight );
     }
 
     /** A separate keyed draw is independent of searches, phase skips and execution order. */
