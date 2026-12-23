@@ -235,20 +235,10 @@ public final class DipToolViewer extends Application {
         MenuItem about = new MenuItem("About");
         about.setOnAction(event -> {
             Alert alert = new Alert(Alert.AlertType.INFORMATION,
-                    "A read-only JReferee / JavaFX viewer.\n\n"
-                            + "Layout inspired by DipTool's game tree, map and orders.\n"
+                    "JReferee+JavaFX viewer.\n\n"
+                            + "Layout inspired by DipTool's game tree, map and orders.\n\n"
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
-                            + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
-                            + "Browses JReferee SQLite catalogs without modifying them.\n"
-                            + "Participant search uses stored DiploBN player names and webDiplomacy usernames.\n"
-                            + "File > Save board image exports the full board as a 1835 x 1360 PNG, "
-                            + "including the current label and order-arrow settings.\n"
-                            + "Imports training campaigns, completed TRAIN/VALIDATION caches, self-play games "
-                            + "and policy matches through ArchiveReplayApp's verification APIs.\n"
-                            + "Bootstrap histories use receipt-checked snapshots, with replay verified at collection.\n"
-                            + "Self-play and match verification replays orders.\n"
-                            + "No policy models or training are loaded.\n"
-                            + "No DipTool .dtf import, press or order editing.",
+                            + "and J. Fatula III; retain its GPL notice when redistributing.\n\n",
                     ButtonType.OK);
             alert.initOwner(stage);
             alert.setHeaderText("JReferee desktop viewer");
