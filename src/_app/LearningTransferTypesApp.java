@@ -2,6 +2,7 @@ package _app;
 
 import agents.encoding.NeuralSearchType;
 import agents.search.*;
+import domain.GamePhase;
 import game.*;
 import io.training.SelfPlayFiles;
 

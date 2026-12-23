@@ -4,7 +4,7 @@ import domain.Constants;
 import domain.Nation;
 import game.BoardState;
 import game.GameMoment;
-import game.GamePhase;
+import domain.GamePhase;
 
 import java.nio.ByteBuffer;
 import java.util.List;

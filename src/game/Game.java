@@ -1,6 +1,7 @@
 package game;
 
 import contracts.Snapshot;
+import domain.GamePhase;
 import domain.Nation;
 import game.press.PressLedger;
 import game.press.PressMessage;
@@ -67,7 +68,7 @@ public class Game
 
     private             BoardState board;
     private             int year;
-    private             GamePhase phase;
+    private GamePhase phase;
 
     /*
      * Stored only while a retreat phase is active. Retreat processing needs

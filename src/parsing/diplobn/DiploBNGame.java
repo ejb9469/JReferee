@@ -1,7 +1,7 @@
 package parsing.diplobn;
 
 import game.Game;
-import game.GamePhase;
+import domain.GamePhase;
 import game.GameMoment;
 import game.record.GameHistory;
 import phase.adjustments.DisbandOrder;

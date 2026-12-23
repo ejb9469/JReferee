@@ -7,7 +7,7 @@ import domain.OrderType;
 import domain.Province;
 import domain.UnitType;
 import game.BoardState;
-import game.GamePhase;
+import domain.GamePhase;
 import game.GameMoment;
 import game.GameState_Movement;
 import phase.Order;

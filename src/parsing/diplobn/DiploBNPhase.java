@@ -1,7 +1,7 @@
 package parsing.diplobn;
 
 import game.BoardState;
-import game.GamePhase;
+import domain.GamePhase;
 import phase.Order;
 import phase.adjustments.AdjustmentOrder;
 import phase.retreats.RetreatOrder;

@@ -1,10 +1,7 @@
 package testing.selfcheck;
 
 import contracts.Snapshot;
-import domain.Nation;
-import domain.OrderType;
-import domain.Province;
-import domain.UnitType;
+import domain.*;
 import game.*;
 import game.press.PressLedger;
 import game.press.PressMessage;

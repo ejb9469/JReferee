@@ -4,7 +4,7 @@ import domain.Constants;
 
 import domain.Nation;
 import game.GameMoment;
-import game.GamePhase;
+import domain.GamePhase;
 import io.catalog.GameSource;
 import parsing.diplobn.DiploBNGame;
 import parsing.diplobn.DiploBNParser;

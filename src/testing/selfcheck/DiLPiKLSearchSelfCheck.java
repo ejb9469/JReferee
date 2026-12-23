@@ -5,6 +5,7 @@ import agents.generation.*;
 import agents.search.*;
 import agents.simulation.Simulator;
 import contracts.OrderForm;
+import domain.GamePhase;
 import domain.Nation;
 import domain.Province;
 import domain.UnitType;

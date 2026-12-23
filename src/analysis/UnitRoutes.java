@@ -4,11 +4,10 @@ import domain.Constants;
 
 import analysis.openings.Classifier;
 import analysis.openings.Opening;
-import domain.Nation;
 import domain.Province;
 import game.BoardState;
 import game.GameMoment;
-import game.GamePhase;
+import domain.GamePhase;
 import game.record.AdjustmentPhaseRecord;
 import game.record.GameRecord;
 import game.record.MovementPhaseRecord;

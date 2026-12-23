@@ -3,7 +3,7 @@ package testing;
 import domain.Province;
 import domain.OrderType;
 import game.Game;
-import game.GamePhase;
+import domain.GamePhase;
 import parsing.diplobn.DiploBNGame;
 import parsing.diplobn.DiploBNOrder;
 import parsing.diplobn.DiploBNOrderResolution;

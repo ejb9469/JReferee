@@ -2,6 +2,7 @@ package io.training;
 
 import domain.Constants;
 
+import domain.GamePhase;
 import game.*;
 import io.catalog.SourceFingerprints;
 

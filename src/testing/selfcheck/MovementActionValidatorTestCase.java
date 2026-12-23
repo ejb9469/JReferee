@@ -2,10 +2,7 @@ package testing.selfcheck;
 
 import agents.generation.*;
 import contracts.OrderForm;
-import domain.Nation;
-import domain.OrderType;
-import domain.Province;
-import domain.UnitType;
+import domain.*;
 import game.*;
 import phase.MovementInput;
 import phase.Order;

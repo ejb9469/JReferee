@@ -13,7 +13,7 @@ import domain.Province;
 import domain.UnitType;
 import game.BoardState;
 import game.GameMoment;
-import game.GamePhase;
+import domain.GamePhase;
 import game.GameState_Movement;
 import phase.MovementInput;
 import phase.Order;

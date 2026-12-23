@@ -4,6 +4,7 @@ import agents.evaluation.Evaluator;
 import agents.evaluation.SCEvaluator;
 import agents.evaluation.ScoringEvaluator;
 import agents.generation.ActionCandidate;
+import domain.GamePhase;
 import misc.scoring.ScoringSystem;
 import agents.simulation.Simulator;
 import domain.Nation;

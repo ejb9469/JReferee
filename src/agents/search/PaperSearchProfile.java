@@ -2,7 +2,7 @@ package agents.search;
 
 import domain.Constants;
 
-import game.GamePhase;
+import domain.GamePhase;
 import game.GameState;
 
 import java.util.Objects;

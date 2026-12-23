@@ -6,7 +6,7 @@ import domain.Nation;
 import domain.Province;
 import game.BoardState;
 import game.GameMoment;
-import game.GamePhase;
+import domain.GamePhase;
 import game.StandardGameFactory;
 import phase.Order;
 import phase.UnitId;

@@ -7,6 +7,7 @@ import agents.policy.GruMovementPolicy;
 import agents.search.PaperSearchProfile;
 import agents.simulation.Simulator;
 import contracts.OrderForm;
+import domain.GamePhase;
 import domain.Nation;
 import game.*;
 import game.record.*;

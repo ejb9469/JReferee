@@ -1,5 +1,6 @@
 package testing.selfcheck;
 
+import domain.GamePhase;
 import domain.Nation;
 import domain.Province;
 import domain.UnitType;

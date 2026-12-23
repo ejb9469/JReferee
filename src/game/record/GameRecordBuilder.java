@@ -3,7 +3,6 @@ package game.record;
 import game.BoardState;
 import game.Game;
 import game.GameMoment;
-import game.GamePhase;
 import game.GameState;
 import game.Moment;
 import phase.Order;

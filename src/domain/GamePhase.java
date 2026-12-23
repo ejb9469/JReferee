@@ -1,4 +1,4 @@
-package game;
+package domain;
 
 /**
  * The five adjudication phases in one Diplomacy game year.

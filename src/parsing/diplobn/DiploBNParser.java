@@ -2,7 +2,7 @@ package parsing.diplobn;
 
 import domain.*;
 import game.BoardState;
-import game.GamePhase;
+import domain.GamePhase;
 import io.json.JsonAccess;
 import io.json.JsonReader;
 import parsing.ParseException;

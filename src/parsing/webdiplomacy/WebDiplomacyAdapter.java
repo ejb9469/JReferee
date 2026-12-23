@@ -3,7 +3,6 @@ package parsing.webdiplomacy;
 import contracts.OrderForms;
 import domain.*;
 import game.*;
-import io.catalog.SourceFingerprints;
 import io.json.JsonAccess;
 import io.json.JsonReader;
 import parsing.ParseException;

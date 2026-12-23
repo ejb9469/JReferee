@@ -8,7 +8,7 @@ import domain.Province;
 import domain.UnitType;
 import game.BoardState;
 import game.GameMoment;
-import game.GamePhase;
+import domain.GamePhase;
 import io.json.JsonAccess;
 import io.json.JsonReader;
 import misc.scoring.ScoringSystem;

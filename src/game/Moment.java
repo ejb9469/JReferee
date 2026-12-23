@@ -1,5 +1,6 @@
 package game;
 
+import domain.GamePhase;
 import org.jetbrains.annotations.NotNull;
 
 import java.time.Instant;

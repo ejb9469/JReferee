@@ -79,7 +79,7 @@ public final class NeuralMovementSpec {
     public static int powerId(Nation power) { return power == null ? 0 : id(POWERS, power.name()); }
     public static int unitTypeId(UnitType type) { return id(UNIT_TYPES, Objects.requireNonNull(type, "type").name()); }
     public static int orderTypeId(OrderType type) { return id(ORDER_TYPES, Objects.requireNonNull(type, "type").name()); }
-    public static int phaseId(game.GamePhase phase) { return id(PHASES, Objects.requireNonNull(phase, "phase").name()); }
+    public static int phaseId(GamePhase phase) { return id(PHASES, Objects.requireNonNull(phase, "phase").name()); }
     public static String toJson() { return JSON; }
     public static String sha256() { return HASH; }
 

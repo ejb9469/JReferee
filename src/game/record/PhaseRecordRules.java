@@ -1,7 +1,7 @@
 package game.record;
 
 import game.BoardState;
-import game.GamePhase;
+import domain.GamePhase;
 import game.Moment;
 import phase.PhaseResult;
 import phase.movement.MovementResult;

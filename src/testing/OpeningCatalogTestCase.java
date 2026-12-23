@@ -4,7 +4,7 @@ import _app.OpeningCatalogApp;
 import analysis.openings.Classifier;
 import domain.Nation;
 import game.GameMoment;
-import game.GamePhase;
+import domain.GamePhase;
 import parsing.diplobn.DiploBNGame;
 import parsing.diplobn.DiploBNParser;
 import parsing.diplobn.DiploBNPhase;
@@ -13,7 +13,6 @@ import java.io.ByteArrayOutputStream;
 import java.io.PrintStream;
 import java.nio.charset.StandardCharsets;
 import java.sql.*;
-import java.util.List;
 import java.util.Map;
 
 

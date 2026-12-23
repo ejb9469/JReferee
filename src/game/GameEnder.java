@@ -2,6 +2,7 @@ package game;
 
 import domain.Constants;
 
+import domain.GamePhase;
 import domain.Nation;
 import misc.scoring.ScoringSystem;
 

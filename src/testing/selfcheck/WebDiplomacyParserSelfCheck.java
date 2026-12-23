@@ -2,7 +2,7 @@ package testing.selfcheck;
 
 import domain.*;
 import contracts.OrderForms;
-import game.GamePhase;
+import domain.GamePhase;
 import game.StandardGameFactory;
 import game.record.GameHistory;
 import io.GameHistoryJson;
