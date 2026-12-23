@@ -2,6 +2,8 @@ package ui.fx;
 
 import game.record.GameHistory;
 import io.GameHistoryJson;
+import io.catalog.CatalogSearch;
+import io.catalog.GameSource;
 import io.json.JsonReader;
 import parsing.diplobn.DiploBNParser;
 import parsing.webdiplomacy.WebDiplomacyParser;
@@ -11,6 +13,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.sql.*;
 import java.util.*;
+import java.util.function.Predicate;
 
 /** Read-only access to the same catalog schema used by GameBrowserServer. */
 public final class GameLibrary {
@@ -29,14 +32,28 @@ public final class GameLibrary {
     public record GameSummary(String id, String source, String externalKey,
                               String title, String competition, int phaseCount) {
         public String displayTitle() {
-            return title == null || title.isBlank() ? externalKey : title;
+            return ( title == null || title.isBlank() ? externalKey : title );
         }
     }
 
-    public record Page(List<GameSummary> games, long offset, long total) {
+    public record Query(String text, List<String> participants, CatalogSearch.MatchMode mode) {
+        public Query {
+            Objects.requireNonNull(text, "text");
+            participants = List.copyOf(participants);
+            Objects.requireNonNull(mode, "mode");
+        }
+        public static Query textOnly(String text) {
+            return ( new Query(text, List.of(), CatalogSearch.MatchMode.ALL) );
+        }
+    }
+
+    public record Page(List<GameSummary> games, long offset, long total, long withoutParticipantNames) {
         public Page { games = List.copyOf(games); }
-        public boolean hasPrevious() { return offset > 0; }
-        public boolean hasNext() { return offset + games.size() < total; }
+        public Page(List<GameSummary> games, long offset, long total) {
+            this(games, offset, total, 0);
+        }
+        public boolean hasPrevious() { return ( offset > 0 ); }
+        public boolean hasNext() { return ( offset + games.size() < total ); }
     }
 
     public record LoadedGame(String title, GameHistory history) {}
@@ -57,7 +74,7 @@ public final class GameLibrary {
             throw new IOException("Add JReferee's sqlite-jdbc library to the runtime classpath.", exception);
         }
         url = "jdbc:sqlite:" + this.path.toUri().toASCIIString() + "?mode=ro";
-        try (Connection connection = connect();
+        try (Connection connection = connect();  // try-with-resources block (actually-tries nothing)
              Statement statement = connection.createStatement();
              ResultSet ignored = statement.executeQuery(
                      "SELECT " + COLUMNS + ", source_payload FROM catalog_game LIMIT 0")) {
@@ -71,11 +88,17 @@ public final class GameLibrary {
     public Path path() { return path; }
 
     public Page page(String search, long requestedOffset) throws SQLException {
-        Objects.requireNonNull(search);
+        return ( page(Query.textOnly(search), requestedOffset) );
+    }
+
+    public Page page(Query query, long requestedOffset) throws SQLException {
+        Objects.requireNonNull(query, "query");
         if (requestedOffset < 0)
             throw new IllegalArgumentException("Page offset must be nonnegative");
-        String pattern = "%" + search.strip().toLowerCase(Locale.ROOT)
+        String pattern = "%" + query.text().strip().toLowerCase(Locale.ROOT)
                 .replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%";
+        if (!query.participants().isEmpty())
+            return ( participantPage(pattern, query, requestedOffset) );
         try (Connection connection = connect()) {
             connection.setAutoCommit(false);
             long total;
@@ -87,8 +110,7 @@ public final class GameLibrary {
                     total = rows.getLong(1);
                 }
             }
-            long offset = total == 0 ? 0
-                    : Math.min(requestedOffset, ((total - 1) / PAGE_SIZE) * PAGE_SIZE);
+            long offset = pageOffset(total, requestedOffset);
             List<GameSummary> games = new ArrayList<>();
             try (PreparedStatement statement = connection.prepareStatement(
                     "SELECT " + COLUMNS + " FROM catalog_game " + SEARCH
@@ -98,15 +120,60 @@ public final class GameLibrary {
                 statement.setLong(7, offset);
                 try (ResultSet rows = statement.executeQuery()) {
                     while (rows.next())
-                        games.add(new GameSummary(rows.getString("catalog_id"),
-                                rows.getString("source_type"), rows.getString("external_key"),
-                                rows.getString("title"), rows.getString("competition"),
-                                rows.getInt("source_phase_count")));
+                        games.add(summary(rows));
                 }
             }
             connection.commit();
-            return new Page(games, offset, total);
+            return ( new Page(games, offset, total) );
         }
+    }
+
+    private Page participantPage(String pattern, Query query, long requestedOffset) throws SQLException {
+        Predicate<Collection<String>> matches = CatalogSearch.participantMatcher(query.participants(), query.mode());
+        List<GameSummary> found = new ArrayList<>();
+        long unavailable = 0;
+        try (Connection connection = connect();
+             PreparedStatement statement = connection.prepareStatement(
+                     "SELECT " + COLUMNS + ", source_payload FROM catalog_game " + SEARCH
+                             + " ORDER BY lower(coalesce(title, '')), catalog_id")) {
+            bindSearch(statement, pattern);
+            try (ResultSet rows = statement.executeQuery()) {
+                while (rows.next()) {
+                    if (Thread.currentThread().isInterrupted())
+                        throw new SQLException("Participant search interrupted");
+                    String id = rows.getString("catalog_id");
+                    String source = rows.getString("source_type");
+                    String payload = rows.getString("source_payload");
+                    if (source == null || payload == null)
+                        throw new SQLException("Catalog game " + id + " has no source type or stored payload");
+                    List<String> names;
+                    try {
+                        names = CatalogSearch.participantNames(
+                                GameSource.valueOf(source), payload);
+                    } catch (IllegalArgumentException exception) {
+                        throw new SQLException("Cannot read participant names for catalog game "
+                                + id + ": " + exception.getMessage(), exception);
+                    }
+                    if (names.isEmpty())
+                        unavailable++;
+                    else if (matches.test(names))
+                        found.add(summary(rows));
+                }
+            }
+        }
+        int start = Math.toIntExact(pageOffset(found.size(), requestedOffset));
+        int end = (int) Math.min((long) start + PAGE_SIZE, found.size());
+        return ( new Page(found.subList(start, end), start, found.size(), unavailable) );
+    }
+
+    private static long pageOffset(long total, long requested) {
+        return ( total == 0 ? 0 : Math.min(requested, ((total - 1) / PAGE_SIZE) * PAGE_SIZE) );
+    }
+
+    private static GameSummary summary(ResultSet rows) throws SQLException {
+        return ( new GameSummary(rows.getString("catalog_id"), rows.getString("source_type"),
+                  rows.getString("external_key"), rows.getString("title"),
+                  rows.getString("competition"), rows.getInt("source_phase_count")) );
     }
 
     public LoadedGame load(String id) throws SQLException {
@@ -137,7 +204,7 @@ public final class GameLibrary {
             case "LOCAL_FILE" -> decodeJson(payload, title).history();
             default -> throw new IllegalArgumentException("Unsupported catalog source: " + source);
         };
-        return new LoadedGame(title + " [" + source + "]", history);
+        return ( new LoadedGame(title + " [" + source + "]", history) );
     }
 
     /** Detects SQLite by its file header; JSON is dispatched by its source schema. */
@@ -148,13 +215,13 @@ public final class GameLibrary {
         }
         if (Arrays.equals(header, "SQLite format 3\0".getBytes(java.nio.charset.StandardCharsets.US_ASCII))) {
             GameLibrary library = new GameLibrary(path);
-            return new Database(library, library.page("", 0));
+            return ( new Database(library, library.page("", 0)) );
         }
-        return new History(readJson(path));
+        return ( new History(readJson(path)) );
     }
 
     public static LoadedGame readJson(Path path) throws IOException {
-        return decodeJson(Files.readString(path), path.getFileName().toString());
+        return ( decodeJson(Files.readString(path), path.getFileName().toString()) );
     }
 
     private static LoadedGame decodeJson(String payload, String title) {
@@ -162,13 +229,13 @@ public final class GameLibrary {
             throw new IllegalArgumentException("Expected a JSON game object");
         Object schema = root.get("schema");
         if ("jreferee-game-history-v1".equals(schema))
-            return new LoadedGame(title, GameHistoryJson.read(payload));
+            return ( new LoadedGame(title, GameHistoryJson.read(payload)) );
         if ("jreferee-webdiplomacy-raw-v1".equals(schema))
-            return new LoadedGame(title, new WebDiplomacyParser().parse(payload));
+            return ( new LoadedGame(title, new WebDiplomacyParser().parse(payload)) );
         if (schema == null && root.containsKey("GamePhases")) {
             var game = new DiploBNParser().parse(payload);
             String label = game.gameLabel();
-            return new LoadedGame(label == null || label.isBlank() ? title : label, game.history());
+            return ( new LoadedGame(label == null || label.isBlank() ? title : label, game.history()) );
         }
         throw new IllegalArgumentException("Unsupported JSON format. Expected a DiploBN game "
                 + "(GamePhases), a jreferee-webdiplomacy-raw-v1 bundle, "
@@ -177,11 +244,12 @@ public final class GameLibrary {
     }
 
     private Connection connect() throws SQLException {
-        return DriverManager.getConnection(url);
+        return ( DriverManager.getConnection(url) );
     }
 
     private static void bindSearch(PreparedStatement statement, String pattern) throws SQLException {
         for (int index = 1; index <= 5; index++)
             statement.setString(index, pattern);
     }
+
 }

@@ -20,7 +20,7 @@ import java.util.function.Consumer;
 import static io.training.SelfPlayFiles.object;
 import static io.training.ValueDatasetJson.*;
 
-/** Receipt-checked display snapshots from published bootstrap TRAIN games. */
+/** Receipt-checked display snapshots from completed bootstrap games. */
 final class TrainingReplayArchive {
 
     static final String SCHEMA = "jreferee-bootstrap-game-v2";
@@ -46,7 +46,7 @@ final class TrainingReplayArchive {
                 Map<String, Object> request, List<Pin> pins) {
         Map<String, Object> description(int id) {
             return object("id", id, "power", Nation.ENGLAND.name(), "seed", request.get("seed"),
-                    "round", request.get("round"), "split", "TRAIN", "termination", manifest.get("termination"));
+                    "round", request.get("round"), "split", request.get("split"), "termination", manifest.get("termination"));
         }
 
         Map<String, Object> display() throws IOException {
@@ -81,9 +81,9 @@ final class TrainingReplayArchive {
             require(text(manifest, "termination").equals(termination(last, ending, seed)),
                     "Training history ending differs from its manifest");
             frames.add(frame(last, List.of(), true));
-            return object("label", "TRAIN", "id", text(request, "protocol_sha256") + ":" + seed,
+            return object("label", text(request, "split"), "id", text(request, "protocol_sha256") + ":" + seed,
                     "archiveSha256", pins.getLast().receipt().get("sha256"),
-                    "seed", Long.toString(seed), "round", request.get("round"), "split", "TRAIN",
+                    "seed", Long.toString(seed), "round", request.get("round"), "split", request.get("split"),
                     "lastYear", ending.lastYear(), "gameEnder", ending.specification(),
                     "termination", manifest.get("termination"), "winner", winner(last),
                     "models", object("anchor", request.get("anchor"), "policy", request.get("policy"),
@@ -95,6 +95,13 @@ final class TrainingReplayArchive {
 
     static Catalog open(Path root, Integer selectedRound, Long selectedSeed, Consumer<String> progress)
             throws IOException {
+        return open(root, selectedRound, selectedSeed, progress, false);
+    }
+
+    static Catalog open(Path root, Integer selectedRound, Long selectedSeed, Consumer<String> progress,
+                        boolean includeValidation) throws IOException {
+        Set<String> splits = includeValidation ? Set.of("TRAIN", "VALIDATION") : Set.of("TRAIN");
+        String splitLabel = includeValidation ? "TRAIN/VALIDATION" : "TRAIN";
         require(selectedRound == null || selectedRound >= 1 && selectedRound <= 1000, "Round must be 1..1000");
         require(selectedSeed == null || selectedSeed >= 0, "Seed must be nonnegative");
         List<Game> games = new ArrayList<>();
@@ -103,7 +110,7 @@ final class TrainingReplayArchive {
         Path protocolPath = relative(root, "protocol.json");
         boolean campaign = !Files.notExists(protocolPath, LinkOption.NOFOLLOW_LINKS);
         if (campaign) {
-            progress.accept("Reading published TRAIN game metadata; histories load when selected.");
+            progress.accept("Reading published " + splitLabel + " game metadata; histories load when selected.");
             Document identity = document(relative(root, "identity.json"), null);
             Document protocol = document(protocolPath, ValueDatasetJson.object(identity.value().get("protocol")));
             var plan = protocol.value();
@@ -126,7 +133,7 @@ final class TrainingReplayArchive {
                     String split = text(assigned, "split");
                     require(seeds.add(seed) && Set.of("TRAIN", "VALIDATION").contains(split),
                             "Duplicate seed or invalid training split");
-                    if (!split.equals("TRAIN") || selectedRound != null && selectedRound != number
+                    if (!splits.contains(split) || selectedRound != null && selectedRound != number
                             || selectedSeed != null && selectedSeed != seed)
                         continue;
                     Path container = relative(root, String.format(Locale.ROOT, "rounds/%04d/games/%d", number, seed));
@@ -141,38 +148,43 @@ final class TrainingReplayArchive {
                             "Unexpected training game publication path");
                     Path manifest = relative(container, name);
                     Game game = game(manifest.getParent(), ValueDatasetJson.object(publication.value().get("receipt")),
-                            List.of(identity.pin(), protocol.pin(), publication.pin()));
+                            List.of(identity.pin(), protocol.pin(), publication.pin()), splits);
                     require(number == count(game.request(), "round") && seed == seed(game.request())
+                                    && split.equals(game.request().get("split"))
                                     && protocol.pin().receipt().get("sha256").equals(game.request().get("protocol_sha256"))
                                     && ending.equals(GameEnder.from(ValueDatasetJson.object(game.request().get("game_ender")))),
-                            "Published game differs from its assigned campaign, round, seed or ending");
+                            "Published game differs from its assigned campaign, round, seed, split or ending");
                     games.add(game);
                 }
             }
         } else {
-            Game game = game(root, null, List.of());
+            Game game = game(root, null, List.of(), splits);
             require((selectedRound == null || selectedRound == count(game.request(), "round"))
                     && (selectedSeed == null || selectedSeed == seed(game.request())), "Game does not match the selected round or seed");
             ending = GameEnder.from(ValueDatasetJson.object(game.request().get("game_ender")));
             games.add(game);
         }
-        require(!games.isEmpty(), "No published TRAIN games match this selection; finish collection or choose another round/seed");
-        progress.accept("Available TRAIN games: " + games.size() + "; unpublished selected games: " + pending);
-        return new Catalog(List.copyOf(games), object("mode", "TRAINING", "split", "TRAIN",
+        require(!games.isEmpty(), "No published " + splitLabel + " games match this selection; finish collection or choose another round/seed");
+        progress.accept("Available " + splitLabel + " games: " + games.size() + "; unpublished selected games: " + pending);
+        String catalogSplit = String.join("/", games.stream()
+                .map(game -> text(game.request(), "split")).distinct().sorted().toList());
+        return new Catalog(List.copyOf(games), object("mode", "TRAINING", "split", catalogSplit,
                 "games", games.size(), "pendingGames", pending, "campaign", campaign,
                 "lastYear", ending.lastYear(), "gameEnder", ending.specification(),
                 "verification", "MANIFEST_REQUEST_HISTORY_RECEIPTS", "catalogRefresh", "RESTART_VIEWER"));
     }
 
-    private static Game game(Path directory, Object expected, List<Pin> provenance) throws IOException {
+    private static Game game(Path directory, Object expected, List<Pin> provenance, Set<String> splits)
+            throws IOException {
         Document manifest = document(relative(directory, "manifest.json"), expected);
         var row = manifest.value();
         require(SCHEMA.equals(row.get("schema")) && Boolean.TRUE.equals(row.get("complete"))
                         && Boolean.TRUE.equals(row.get("replay_verified")) && Boolean.FALSE.equals(row.get("evaluation_only"))
-                        && "TRAIN".equals(row.get("split"))
                         && "jreferee-movement-bootstrap-sos-v2".equals(row.get("target_contract"))
                         && Set.of("SOLO", "HORIZON", "STOCHASTIC_END").contains(row.get("termination")),
-                "Expected a completed bootstrap TRAIN game");
+                "Expected a completed, replay-verified bootstrap game with evaluation_only=false");
+        require(splits.contains(text(row, "split")),
+                "Unsupported bootstrap split: " + row.get("split") + "; expected " + String.join("/", new TreeSet<>(splits)));
         var files = ValueDatasetJson.object(row.get("files"));
         require(files.keySet().equals(PAYLOADS), "Unexpected training payload inventory");
         Document request = document(relative(directory, "request.json"), ValueDatasetJson.object(files.get("request.json")));
@@ -373,4 +385,5 @@ final class TrainingReplayArchive {
     private static void require(boolean condition, String message) {
         if (!condition) throw new IllegalArgumentException(message);
     }
+
 }

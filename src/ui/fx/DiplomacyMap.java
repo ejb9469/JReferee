@@ -1,16 +1,21 @@
 package ui.fx;
 
+import contracts.OrderForms;
 import domain.Nation;
 import domain.OrderType;
 import domain.Province;
 import domain.UnitType;
 import game.record.GameHistory;
 import phase.UnitId;
+import javafx.application.Platform;
 import javafx.geometry.Point2D;
+import javafx.geometry.Rectangle2D;
 import javafx.scene.AccessibleRole;
 import javafx.scene.Group;
 import javafx.scene.Node;
+import javafx.scene.SnapshotParameters;
 import javafx.scene.control.Tooltip;
+import javafx.scene.image.WritableImage;
 import javafx.scene.input.KeyCode;
 import javafx.scene.layout.Pane;
 import javafx.scene.paint.Color;
@@ -40,6 +45,7 @@ import java.util.regex.Pattern;
 public final class DiplomacyMap extends Pane {
 
     private static final double WIDTH = 1835, HEIGHT = 1360;
+    private static final double IMPLIED_MOVE_OPACITY = 0.50;
     private static final Color SEA = Color.web("#bad3fa");
     private static final Color LAND = Color.web("#f6f6f4");
     private static final String RESOURCE = "ui/maps/standard-jdip.svg";
@@ -47,6 +53,7 @@ public final class DiplomacyMap extends Pane {
             Pattern.compile("(translate|rotate)\\(([^)]+)\\)");
 
     private final Group drawing = new Group();
+    private final Group viewport = new Group(drawing);
     private final Group labels = new Group();
     private final Group centers = new Group();
     private final Group arrows = new Group();
@@ -98,6 +105,7 @@ public final class DiplomacyMap extends Pane {
             shape.setFill(switch (element.getAttribute("class")) {
                 case "water" -> SEA;
                 case "nopower" -> LAND;
+                case "impassable" -> color(Nation.GERMANY).darker().darker();
                 default -> Color.web("#c1c1bd");
             });
             String id = element.getAttribute("id");
@@ -118,7 +126,7 @@ public final class DiplomacyMap extends Pane {
             Text text = new Text(number(element, "x"), number(element, "y"),
                     element.getTextContent().strip());
             text.setFont(Font.font("SansSerif", FontWeight.BOLD, 20));
-            text.setFill(Color.web("#384449"));
+            text.setFill("SWI".equals(text.getText()) ? LAND : Color.web("#384449"));
             transform(text, element.getAttribute("transform"));
             labels.getChildren().add(text);
         }
@@ -136,8 +144,8 @@ public final class DiplomacyMap extends Pane {
         drawing.getChildren().addAll(new Rectangle(WIDTH, HEIGHT, SEA),
                 geography, centers, labels, arrows, units);
         drawing.setClip(new Rectangle(WIDTH, HEIGHT));
-        drawing.setManaged(false);
-        getChildren().add(drawing);
+        viewport.setManaged(false);
+        getChildren().add(viewport);
         setMinSize(0, 0);
         setStyle("-fx-background-color: #bad3fa;");
     }
@@ -173,16 +181,40 @@ public final class DiplomacyMap extends Pane {
                     + (!known ? "ownership unavailable" : owner == null ? "neutral" : owner.name()));
             centers.getChildren().add(marker);
         });
+        Set<SupportedMove> impliedMoves = new HashSet<>();
         for (var order : position.orders()) {
+            if (order.origin() == null)
+                continue;
+            Point2D from = anchors.get(order.origin());
+            Color orderColor = color(order.owner());
+            if (order.orderType() == OrderType.HOLD) {
+                hold(from, orderColor);
+                continue;
+            }
+            boolean supportMove = order.orderType() == OrderType.SUPPORT
+                    && order.auxiliaryTarget() != null;
             Province destination = switch (order.orderType()) {
                 case MOVE, RETREAT -> order.target();
                 case SUPPORT -> order.auxiliaryTarget() == null ? order.target() : order.auxiliaryTarget();
                 case CONVOY -> order.auxiliaryTarget();
                 default -> null;
             };
-            if (order.origin() != null && destination != null)
-                arrow(anchors.get(order.origin()), anchors.get(destination),
-                        color(order.owner()), order.orderType());
+            if (destination != null) {
+                Point2D to = anchors.get(destination);
+                if (supportMove) {
+                    SupportedMove move = supportedMove(order);
+                    Point2D moveFrom = anchors.get(move.origin());
+                    Point2D moveTo = anchors.get(move.destination());
+                    to = moveFrom.midpoint(arrowTip(moveFrom, moveTo));
+                    if (move.implied() && impliedMoves.add(move)) {
+                        Color moveColor = move.owner() == null ? Color.GRAY : color(move.owner());
+                        Group preview = arrow(moveFrom, moveTo, moveColor, OrderType.MOVE, false);
+                        preview.setOpacity(IMPLIED_MOVE_OPACITY);
+                        arrows.getChildren().add(0, preview);
+                    }
+                }
+                arrows.getChildren().add(arrow(from, to, orderColor, order.orderType(), supportMove));
+            }
         }
         position.board().locations().forEach((unit, province) -> token(unit, province, false));
         position.dislodged().forEach((unit, province) -> token(unit, province, true));
@@ -194,6 +226,18 @@ public final class DiplomacyMap extends Pane {
 
     public void showArrows(boolean visible) {
         arrows.setVisible(visible);
+    }
+
+    /** Captures the full board at its native resolution with the current display options. */
+    public WritableImage snapshotBoard() {
+        if (!Platform.isFxApplicationThread())
+            throw new IllegalStateException("snapshotBoard must run on the JavaFX application thread");
+        if (position == null || position.board() == null)
+            throw new IllegalStateException("No board is available to save");
+        SnapshotParameters parameters = new SnapshotParameters();
+        parameters.setFill(SEA);
+        parameters.setViewport(new Rectangle2D(0, 0, WIDTH, HEIGHT));
+        return drawing.snapshot(parameters, new WritableImage((int) WIDTH, (int) HEIGHT));
     }
 
     public void select(Province province) {
@@ -232,12 +276,42 @@ public final class DiplomacyMap extends Pane {
         units.getChildren().add(token);
     }
 
-    private void arrow(Point2D from, Point2D to, Color color, OrderType type) {
+    private record SupportedMove(Province origin, Province destination, Nation owner, boolean implied) {}
+
+    private SupportedMove supportedMove(GameHistory.Submission support) {
+        for (var candidate : position.orders()) {
+            if (OrderForms.supportMatches(support, candidate, candidate.origin()))
+                return new SupportedMove(candidate.origin(), candidate.target(), candidate.owner(), false);
+        }
+        Province origin = Objects.requireNonNull(support.target(), "Support-move origin");
+        for (var entry : position.board().locations().entrySet()) {
+            if (Province.equalsIgnoreCoast(origin, entry.getValue()))
+                return new SupportedMove(entry.getValue(), support.auxiliaryTarget(),
+                        entry.getKey().owner(), true);
+        }
+        return new SupportedMove(origin, support.auxiliaryTarget(), null, true);
+    }
+
+    private static Point2D arrowTip(Point2D from, Point2D to) {
+        return to.subtract(to.subtract(from).normalize().multiply(24));
+    }
+
+    private void hold(Point2D at, Color color) {
+        Circle ring = new Circle(at.getX(), at.getY(), 32, Color.TRANSPARENT);
+        ring.setStroke(color);
+        ring.setStrokeWidth(5);
+        arrows.getChildren().add(ring);
+    }
+
+    private Group arrow(Point2D from, Point2D to, Color color, OrderType type,
+                        boolean connectToLine) {
+        Group graphic = new Group();
         Point2D delta = to.subtract(from);
         if (delta.magnitude() < 1)
-            return;
+            return graphic;
         Point2D direction = delta.normalize();
-        Point2D tip = to.subtract(direction.multiply(24));
+        // A support-move touches its junction without the usual province clearance.
+        Point2D tip = connectToLine ? to : arrowTip(from, to);
         Point2D base = tip.subtract(direction.multiply(20));
         Point2D side = new Point2D(-direction.getY(), direction.getX()).multiply(9);
         Line line = new Line(from.getX(), from.getY(), tip.getX(), tip.getY());
@@ -250,13 +324,14 @@ public final class DiplomacyMap extends Pane {
                     type == OrderType.SUPPORT ? "S" : "C");
             label.setFont(Font.font("SansSerif", FontWeight.BOLD, 22));
             label.setFill(color);
-            arrows.getChildren().add(label);
+            graphic.getChildren().add(label);
         }
         Polygon head = new Polygon(tip.getX(), tip.getY(),
                 base.getX() + side.getX(), base.getY() + side.getY(),
                 base.getX() - side.getX(), base.getY() - side.getY());
         head.setFill(color);
-        arrows.getChildren().addAll(line, head);
+        graphic.getChildren().addAll(line, head);
+        return graphic;
     }
 
     private void interactive(Node node, Province province, String description) {
@@ -279,9 +354,9 @@ public final class DiplomacyMap extends Pane {
     @Override
     protected void layoutChildren() {
         double scale = Math.min(getWidth() / WIDTH, getHeight() / HEIGHT);
-        drawing.getTransforms().setAll(new Scale(scale, scale));
-        drawing.setLayoutX((getWidth() - WIDTH * scale) / 2);
-        drawing.setLayoutY((getHeight() - HEIGHT * scale) / 2);
+        viewport.getTransforms().setAll(new Scale(scale, scale));
+        viewport.setLayoutX((getWidth() - WIDTH * scale) / 2);
+        viewport.setLayoutY((getHeight() - HEIGHT * scale) / 2);
     }
 
     public static Color color(Nation nation) {
@@ -370,4 +445,5 @@ public final class DiplomacyMap extends Pane {
                 throw new IOException("Unsupported map transform: " + value);
         }
     }
+
 }

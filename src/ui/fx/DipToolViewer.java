@@ -7,6 +7,7 @@ import domain.Province;
 import domain.UnitType;
 import game.StandardGameFactory;
 import game.record.GameHistory;
+import io.catalog.CatalogSearch;
 import javafx.animation.KeyFrame;
 import javafx.animation.Timeline;
 import javafx.application.Application;
@@ -23,6 +24,7 @@ import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
+import javafx.scene.image.PixelFormat;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.KeyCodeCombination;
 import javafx.scene.input.KeyCombination;
@@ -35,10 +37,14 @@ import javafx.stage.Stage;
 import javafx.util.Duration;
 import ui.TrainingReplayLibrary;
 
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.awt.image.DataBufferInt;
 import java.io.File;
 import java.io.IOException;
 import java.nio.file.Path;
 import java.nio.file.Files;
+import java.nio.file.StandardCopyOption;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
@@ -89,10 +95,14 @@ public final class DipToolViewer extends Application {
     private final Button openDatabase = button("Open DB...", this::chooseDatabase);
     private final MenuItem openMenu = new MenuItem("Open replay directory...");
     private final MenuItem databaseMenu = new MenuItem("Open SQLite catalog...");
+    private final MenuItem saveBoardMenu = new MenuItem("Save board image...");
     private final BooleanProperty busy = new SimpleBooleanProperty();
     private final ObjectProperty<GameLibrary.Page> page = new SimpleObjectProperty<>();
     private final ListView<GameLibrary.GameSummary> games = new ListView<>();
     private final TextField search = new TextField();
+    private final TextField participantSearch = new TextField();
+    private final ComboBox<CatalogSearch.MatchMode> participantMode = new ComboBox<>();
+    private final Label participantInfo = new Label();
     private final Label databaseName = new Label();
     private final Label pageLabel = new Label();
     private final SplitPane sidebar = new SplitPane();
@@ -108,7 +118,7 @@ public final class DipToolViewer extends Application {
     private Province selectedProvince;
     private Task<?> loading;
     private GameLibrary library;
-    private String appliedSearch = "";
+    private GameLibrary.Query appliedQuery = GameLibrary.Query.textOnly("");
     private VBox catalogPane;
     private TreeItem<Entry> databaseHistory;
     private TreeItem<Entry> loadedArchive;
@@ -132,6 +142,7 @@ public final class DipToolViewer extends Application {
         openMenu.disableProperty().bind(busy);
         openDatabase.disableProperty().bind(busy);
         databaseMenu.disableProperty().bind(busy);
+        saveBoardMenu.disableProperty().bind(busy.or(map.visibleProperty().not()));
         tree.disableProperty().bind(busy);
         rootItem.setExpanded(true);
         rootItem.setGraphic(new Rectangle(11, 9, Color.NAVY));
@@ -203,11 +214,16 @@ public final class DipToolViewer extends Application {
         openMenu.setOnAction(event -> chooseArchive());
         openMenu.setAccelerator(new KeyCodeCombination(KeyCode.O, KeyCombination.SHORTCUT_DOWN));
         databaseMenu.setOnAction(event -> chooseDatabase());
+        saveBoardMenu.setId("save-board-image");
+        saveBoardMenu.setOnAction(event -> saveBoardImage());
+        saveBoardMenu.setAccelerator(new KeyCodeCombination(
+                KeyCode.S, KeyCombination.SHORTCUT_DOWN, KeyCombination.SHIFT_DOWN));
         MenuItem initial = new MenuItem("Standard starting position");
         initial.setOnAction(event -> addInitialPosition());
         MenuItem exit = new MenuItem("Exit");
         exit.setOnAction(event -> stage.close());
-        Menu file = new Menu("File", null, databaseMenu, openMenu, new SeparatorMenuItem(), exit);
+        Menu file = new Menu("File", null, databaseMenu, openMenu, new SeparatorMenuItem(),
+                saveBoardMenu, new SeparatorMenuItem(), exit);
         Menu gameMenu = new Menu("Game", null, initial);
         Menu turnMenu = new Menu("Turn");
         for (Button control : List.of(first, previous, next, last, play)) {
@@ -224,9 +240,12 @@ public final class DipToolViewer extends Application {
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
                             + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
                             + "Browses JReferee SQLite catalogs without modifying them.\n"
-                            + "Imports training campaigns, completed TRAIN caches, self-play games "
+                            + "Participant search uses stored DiploBN player names and webDiplomacy usernames.\n"
+                            + "File > Save board image exports the full board as a 1835 x 1360 PNG, "
+                            + "including the current label and order-arrow settings.\n"
+                            + "Imports training campaigns, completed TRAIN/VALIDATION caches, self-play games "
                             + "and policy matches through ArchiveReplayApp's verification APIs.\n"
-                            + "TRAIN histories use receipt-checked snapshots, with replay verified at collection.\n"
+                            + "Bootstrap histories use receipt-checked snapshots, with replay verified at collection.\n"
                             + "Self-play and match verification replays orders.\n"
                             + "No policy models or training are loaded.\n"
                             + "No DipTool .dtf import, press or order editing.",
@@ -278,13 +297,36 @@ public final class DipToolViewer extends Application {
         databaseName.setMaxWidth(Double.MAX_VALUE);
         search.setId("catalog-search");
         search.setPromptText("Title, competition, source or ID");
-        Button find = button("Search", () -> loadPage(search.getText().strip(), 0));
+        Button find = button("Search", () -> loadPage(searchQuery(), 0));
         find.setId("catalog-search-button");
         search.setOnAction(event -> find.fire());
         search.disableProperty().bind(busy);
         find.disableProperty().bind(busy);
         HBox query = new HBox(5, search, find);
         HBox.setHgrow(search, Priority.ALWAYS);
+
+        participantSearch.setId("participant-search");
+        participantSearch.setPromptText("Participants: Alice; Bob");
+        participantSearch.setAccessibleText("Participant names separated by semicolons");
+        participantSearch.setTooltip(new Tooltip("Whole names, case-insensitive; separate names with ;. "
+                + "Combined with the title/source filter above."));
+        participantSearch.disableProperty().bind(busy);
+        participantSearch.setOnAction(event -> find.fire());
+        participantMode.setId("participant-match");
+        participantMode.getItems().setAll(CatalogSearch.MatchMode.values());
+        participantMode.setValue(CatalogSearch.MatchMode.ALL);
+        participantMode.setAccessibleText("Match all or any participant names");
+        participantMode.setTooltip(new Tooltip("ALL: every named participant. ANY: at least one."));
+        participantMode.disableProperty().bind(busy);
+        HBox participants = new HBox(5, participantSearch, participantMode);
+        HBox.setHgrow(participantSearch, Priority.ALWAYS);
+        participantSearch.setMinWidth(0);
+        participantInfo.setId("participant-info");
+        participantInfo.setWrapText(true);
+        participantInfo.setText("Exact names; separate with ;. Only stored participant names are searchable.");
+        Button clear = button("Clear filters", () -> loadPage(GameLibrary.Query.textOnly(""), 0));
+        clear.setId("catalog-clear");
+        clear.disableProperty().bind(busy);
 
         games.setId("catalog-games");
         games.setPlaceholder(new Label("No matching games."));
@@ -313,8 +355,8 @@ public final class DipToolViewer extends Application {
         Button openGame = button("Open selected game", this::openSelectedGame);
         openGame.setId("catalog-open");
         openGame.disableProperty().bind(busy.or(games.getSelectionModel().selectedItemProperty().isNull()));
-        Button back = button("<", () -> loadPage(appliedSearch, page.get().offset() - GameLibrary.PAGE_SIZE));
-        Button forward = button(">", () -> loadPage(appliedSearch, page.get().offset() + GameLibrary.PAGE_SIZE));
+        Button back = button("<", () -> loadPage(appliedQuery, page.get().offset() - GameLibrary.PAGE_SIZE));
+        Button forward = button(">", () -> loadPage(appliedQuery, page.get().offset() + GameLibrary.PAGE_SIZE));
         back.setId("catalog-previous");
         forward.setId("catalog-next");
         back.setAccessibleText("Previous page of games");
@@ -324,9 +366,10 @@ public final class DipToolViewer extends Application {
         forward.disableProperty().bind(Bindings.createBooleanBinding(
                 () -> busy.get() || page.get() == null || !page.get().hasNext(), busy, page));
         HBox paging = new HBox(6, back, forward, pageLabel);
-        VBox box = new VBox(6, databaseName, query, games, paging, openGame);
+        VBox box = new VBox(6, databaseName, query, participants, participantInfo,
+                games, paging, new HBox(6, openGame, clear));
         box.setPadding(new Insets(8));
-        box.setMinHeight(180);
+        box.setMinHeight(280);
         VBox.setVgrow(games, Priority.ALWAYS);
         return box;
     }
@@ -342,21 +385,84 @@ public final class DipToolViewer extends Application {
             background("Opening database " + file.getName(), () -> {
                 GameLibrary candidate = new GameLibrary(file.toPath());
                 return new GameLibrary.Database(candidate, candidate.page("", 0));
-            }, result -> showPage(result.library(), result.page(), ""));
+            }, result -> showPage(result.library(), result.page(), GameLibrary.Query.textOnly("")));
     }
 
-    private void loadPage(String query, long offset) {
+    private void saveBoardImage() {
+        pause();
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle("Save board image");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("PNG image", "*.png"));
+        chooser.setInitialFileName("board-" + position().moment().year() + "-"
+                + position().moment().gamePhase().name().toLowerCase(Locale.ROOT) + ".png");
+        File file = chooser.showSaveDialog(stage);
+        if (file == null)
+            return;
+        Path target = file.toPath().toAbsolutePath();
+        if (!file.getName().toLowerCase(Locale.ROOT).endsWith(".png")) {
+            target = target.resolveSibling(file.getName() + ".png");
+            // The chooser confirmed the original name, so check the appended filename separately.
+            if (Files.exists(target)) {
+                Alert replace = new Alert(Alert.AlertType.CONFIRMATION,
+                        "Replace " + target + "?", ButtonType.YES, ButtonType.NO);
+                replace.initOwner(stage);
+                replace.setHeaderText("An image with this name already exists");
+                if (replace.showAndWait().orElse(ButtonType.NO) != ButtonType.YES)
+                    return;
+            }
+        }
+        try {
+            var snapshot = map.snapshotBoard();
+            int width = (int) snapshot.getWidth(), height = (int) snapshot.getHeight();
+            BufferedImage image = new BufferedImage(width, height, BufferedImage.TYPE_INT_ARGB);
+            int[] pixels = ((DataBufferInt) image.getRaster().getDataBuffer()).getData();
+            snapshot.getPixelReader().getPixels(0, 0, width, height,
+                    PixelFormat.getIntArgbInstance(), pixels, 0, width);
+            Path destination = target;
+            background("Saving board image", () -> {
+                writeBoardImage(destination, image);
+                return destination;
+            }, saved -> status.setText("Saved board image: " + saved));
+        } catch (IllegalArgumentException | IllegalStateException exception) {
+            failure("Unable to capture the board", exception);
+        }
+    }
+
+    private static void writeBoardImage(Path target, BufferedImage image) throws IOException {
+        Path temporary = Files.createTempFile(target.getParent(), ".jreferee-board-", ".png");
+        try {
+            if (!ImageIO.write(image, "png", temporary.toFile()))
+                throw new IOException("No PNG image writer is available");
+            Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+    }
+
+    private GameLibrary.Query searchQuery() {
+        List<String> names = participantSearch.getText().isBlank() ? List.of()
+                : Arrays.stream(participantSearch.getText().split(";", -1)).map(String::strip).toList();
+        return new GameLibrary.Query(search.getText().strip(), names, participantMode.getValue());
+    }
+
+    private void loadPage(GameLibrary.Query query, long offset) {
         GameLibrary currentLibrary = Objects.requireNonNull(library);
         background("Searching " + currentLibrary.path().getFileName(),
                 () -> currentLibrary.page(query, offset),
                 result -> showPage(currentLibrary, result, query));
     }
 
-    private void showPage(GameLibrary library, GameLibrary.Page page, String query) {
+    private void showPage(GameLibrary library, GameLibrary.Page page, GameLibrary.Query query) {
         this.library = library;
         this.page.set(page);
-        appliedSearch = query;
-        search.setText(query);
+        appliedQuery = query;
+        search.setText(query.text());
+        participantSearch.setText(String.join("; ", query.participants()));
+        participantMode.setValue(query.mode());
+        participantInfo.setText(query.participants().isEmpty()
+                ? "Exact names; separate with ;. Only stored participant names are searchable."
+                : query.mode() + " participant filter. " + page.withoutParticipantNames()
+                + " game(s) matching the text filter have no stored names and were excluded.");
         games.getSelectionModel().clearSelection();
         games.getItems().setAll(page.games());
         if (!page.games().isEmpty())
@@ -405,7 +511,7 @@ public final class DipToolViewer extends Application {
 
     private void chooseArchive() {
         DirectoryChooser chooser = new DirectoryChooser();
-        chooser.setTitle("Select a campaign, completed TRAIN cache, self-play game or match");
+        chooser.setTitle("Select a campaign, completed TRAIN/VALIDATION cache, self-play game or match");
         File directory = chooser.showDialog(stage);
         if (directory == null)
             return;
@@ -417,7 +523,7 @@ public final class DipToolViewer extends Application {
         TextField seed = new TextField();
         round.setPromptText("All published rounds");
         seed.setPromptText("All published seeds");
-        Label help = new Label("Optional TRAIN filters. Leave both empty for self-play games and matches.");
+        Label help = new Label("Optional TRAIN/VALIDATION filters. Leave both empty for self-play games and matches.");
         help.setWrapText(true);
         Label error = new Label();
         error.setWrapText(true);
@@ -602,8 +708,8 @@ public final class DipToolViewer extends Application {
             text.append("Archive submissions and verified boards are shown. "
                     + "Implicit actions appear under Outcomes / notes.\n");
         if (position.status().contains(TrainingReplayLibrary.STATUS))
-            text.append("Training snapshots: provenance, manifest, request and history receipts checked.\n")
-                    .append("Replay was verified during collection. The viewer does not re-adjudicate TRAIN games.\n")
+            text.append("Bootstrap snapshots: provenance, manifest, request and history receipts checked.\n")
+                    .append("Replay was verified during collection. The viewer does not re-adjudicate these games.\n")
                     .append("Implicit actions appear under Outcomes / notes.\n");
         return text.toString();
     }
@@ -641,7 +747,7 @@ public final class DipToolViewer extends Application {
             background("Opening database " + path.getFileName(), () -> {
                 GameLibrary candidate = new GameLibrary(path);
                 return new GameLibrary.Database(candidate, candidate.page("", 0));
-            }, result -> showPage(result.library(), result.page(), ""));
+            }, result -> showPage(result.library(), result.page(), GameLibrary.Query.textOnly("")));
         }
     }
 
@@ -770,4 +876,5 @@ public final class DipToolViewer extends Application {
         if (loading != null)
             loading.cancel();
     }
+
 }

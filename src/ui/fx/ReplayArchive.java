@@ -38,7 +38,7 @@ public final class ReplayArchive {
         root = source.toRealPath();
         Objects.requireNonNull(progress);
         if (!Files.isDirectory(root))
-            throw new IOException("Select a campaign, completed TRAIN cache, self-play game or match directory.");
+            throw new IOException("Select a campaign, completed TRAIN/VALIDATION cache, self-play game or match directory.");
         boolean campaign = Files.exists(root.resolve("protocol.json"), LinkOption.NOFOLLOW_LINKS);
         Map<String, Object> manifest = campaign ? Map.of()
                 : ValueDatasetJson.parse(read(root.resolve("manifest.json")));
@@ -52,9 +52,9 @@ public final class ReplayArchive {
                 trainingGames.put(item, game);
             }
             items = List.copyOf(entries);
-            description = "TRAIN: " + items.size() + " published game(s); " + training.pendingGames()
+            description = "Bootstrap archive: " + items.size() + " completed game(s); " + training.pendingGames()
                     + " unpublished selected game(s). Histories are receipt-checked on selection. "
-                    + "Reopen the directory to refresh.";
+                    + "Game titles identify the TRAIN or VALIDATION split. Reopen the directory to refresh.";
             return;
         }
         if (round != null || seed != null)
@@ -82,7 +82,7 @@ public final class ReplayArchive {
                 entries.add(item(candidate, snapshots ? "TRAINED" : "CANDIDATE"));
             }
         } else {
-            throw new IOException("Expected a training campaign, completed TRAIN cache, self-play game or policy match. "
+            throw new IOException("Expected a training campaign, completed TRAIN/VALIDATION cache, self-play game or policy match. "
                     + "Unsupported manifest schema: " + schema);
         }
         items = List.copyOf(entries);

@@ -13,18 +13,18 @@ import java.util.function.Consumer;
 
 import static io.training.ValueDatasetJson.*;
 
-/** Typed desktop access to ArchiveReplayApp's receipt-checked TRAIN snapshots. */
+/** Typed desktop access to receipt-checked TRAIN and VALIDATION snapshots. */
 public final class TrainingReplayLibrary {
 
     public static final String SCHEMA = TrainingReplayArchive.SCHEMA;
-    public static final String STATUS = "TRAIN - RECEIPT CHECKED";
+    public static final String STATUS = "RECEIPT CHECKED";
 
     private final List<Game> games;
     private final long pendingGames;
 
     public TrainingReplayLibrary(Path root, Integer round, Long seed, Consumer<String> progress)
             throws IOException {
-        var catalog = TrainingReplayArchive.open(root, round, seed, progress);
+        var catalog = TrainingReplayArchive.open(root, round, seed, progress, true);
         games = catalog.games().stream().map(Game::new).toList();
         pendingGames = count(catalog.overview(), "pendingGames");
     }
@@ -40,7 +40,7 @@ public final class TrainingReplayLibrary {
         }
 
         public String title() {
-            return "Round " + count(source.request(), "round") + " / TRAIN / seed "
+            return "Round " + count(source.request(), "round") + " / " + text(source.request(), "split") + " / seed "
                     + text(source.request(), "seed") + " / " + text(source.manifest(), "termination");
         }
 
@@ -53,6 +53,7 @@ public final class TrainingReplayLibrary {
         public GameHistory history() throws IOException {
             // display() rechecks pinned provenance and validates the selected history.
             var display = source.display();
+            String replayStatus = text(display, "split") + " - " + STATUS;
             List<GameHistory.Position> positions = new ArrayList<>();
             for (Object raw : list(display.get("frames"))) {
                 var frame = object(raw);
@@ -89,7 +90,7 @@ public final class TrainingReplayLibrary {
                 }
                 boolean terminal = Boolean.TRUE.equals(frame.get("final"));
                 String status = terminal
-                        ? "FINAL - " + text(display, "termination") + " / " + STATUS : STATUS;
+                        ? "FINAL - " + text(display, "termination") + " / " + replayStatus : replayStatus;
                 positions.add(new GameHistory.Position(null, status, moment, board, orders, notes,
                         units(frame.get("dislodged")), true, true, terminal));
             }
@@ -121,4 +122,5 @@ public final class TrainingReplayLibrary {
             throw new IllegalArgumentException("Expected a training snapshot array");
         return entries;
     }
+
 }
