@@ -10,6 +10,7 @@ import phase.UnitId;
 import javafx.application.Platform;
 import javafx.geometry.Point2D;
 import javafx.geometry.Rectangle2D;
+import javafx.geometry.VPos;
 import javafx.scene.AccessibleRole;
 import javafx.scene.Group;
 import javafx.scene.Node;
@@ -45,7 +46,7 @@ import java.util.regex.Pattern;
 public final class DiplomacyMap extends Pane {
 
     private static final double WIDTH = 1835, HEIGHT = 1360;
-    private static final double IMPLIED_MOVE_OPACITY = 0.50;
+    private static final double IMPLIED_MOVE_OPACITY = 0.35;
     private static final Color SEA = Color.web("#bad3fa");
     private static final Color LAND = Color.web("#f6f6f4");
     private static final String RESOURCE = "ui/maps/standard-jdip.svg";
@@ -58,6 +59,9 @@ public final class DiplomacyMap extends Pane {
     private final Group centers = new Group();
     private final Group arrows = new Group();
     private final Group units = new Group();
+    private final Group annotations = new Group();
+    private record AnnotationAnchor(Point2D point, double scale) {}
+    private final Map<String, AnnotationAnchor> annotationAnchors = new HashMap<>();
     private final Map<Province, SVGPath> territories = new EnumMap<>(Province.class);
     private final Map<Province, Point2D> anchors = new EnumMap<>(Province.class);
     private final Map<Province, Point2D> centerPoints = new EnumMap<>(Province.class);
@@ -141,8 +145,10 @@ public final class DiplomacyMap extends Pane {
 
         labels.setMouseTransparent(true);
         arrows.setMouseTransparent(true);
+        annotations.setId("map-move-symbols");
+        annotations.setMouseTransparent(true);
         drawing.getChildren().addAll(new Rectangle(WIDTH, HEIGHT, SEA),
-                geography, centers, labels, arrows, units);
+                geography, centers, labels, arrows, units, annotations);
         drawing.setClip(new Rectangle(WIDTH, HEIGHT));
         viewport.setManaged(false);
         getChildren().add(viewport);
@@ -155,6 +161,8 @@ public final class DiplomacyMap extends Pane {
         centers.getChildren().clear();
         arrows.getChildren().clear();
         units.getChildren().clear();
+        annotations.getChildren().clear();
+        annotationAnchors.clear();
         setVisible(position.board() != null);
         if (position.board() == null)
             return;
@@ -178,7 +186,7 @@ public final class DiplomacyMap extends Pane {
             Group marker = new Group(ring, new Circle(point.getX(), point.getY(), 3,
                     Color.web("#363d42")));
             interactive(marker, province, province.fullName + ": "
-                    + (!known ? "ownership unavailable" : owner == null ? "neutral" : owner.name()));
+                    + (!known ? "ownership unavailable" : owner == null ? "neutral" : DiplomacyText.countryName(owner)));
             centers.getChildren().add(marker);
         });
         Set<SupportedMove> impliedMoves = new HashSet<>();
@@ -218,6 +226,26 @@ public final class DiplomacyMap extends Pane {
         }
         position.board().locations().forEach((unit, province) -> token(unit, province, false));
         position.dislodged().forEach((unit, province) -> token(unit, province, true));
+    }
+
+    /** Displays chess annotations beside their visible units in the current position. */
+    public void showAnnotations(Map<String, MoveNotes.Symbol> symbols) {
+        annotations.getChildren().clear();
+        symbols.forEach((order, symbol) -> {
+            AnnotationAnchor anchor = annotationAnchors.get(order);
+            if (anchor == null)
+                return;
+            Text text = new Text(anchor.point().getX(), anchor.point().getY(), symbol.text());
+            text.setUserData(order);
+            text.setTextOrigin(VPos.BOTTOM);
+            text.setFont(Font.font("SansSerif", FontWeight.BOLD, 28 * anchor.scale()));
+            text.setUnderline(true);
+            text.setFill(Color.web(symbol.color()));
+            text.setStroke(Color.web("#202020"));
+            text.setStrokeWidth(0.5);
+            text.setStrokeType(StrokeType.OUTSIDE);
+            annotations.getChildren().add(text);
+        });
     }
 
     public void showLabels(boolean visible) {
@@ -271,8 +299,16 @@ public final class DiplomacyMap extends Pane {
         token.setTranslateY(point.getY() - (dislodged ? 30 : 0));
         if (dislodged)
             token.getTransforms().add(new Scale(0.75, 0.75));
+        double scale = dislodged ? 0.75 : 1;
+        Point2D annotation = new Point2D(token.getTranslateX() + 27 * scale,
+                token.getTranslateY() - 20 * scale);
+        for (var order : position.orders()) {
+            if (order.owner() == unit.owner() && order.unitType() == unit.unitType()
+                    && order.origin() != null && Province.equalsIgnoreCoast(order.origin(), province))
+                annotationAnchors.put(MoveNotes.key(order), new AnnotationAnchor(annotation, scale));
+        }
         interactive(token, province, (dislodged ? "Dislodged: " : "")
-                + unit.owner() + " " + unit.unitType() + " " + province);
+                + DiplomacyText.countryName(unit.owner()) + " " + unit.unitType() + " " + province);
         units.getChildren().add(token);
     }
 
@@ -338,7 +374,7 @@ public final class DiplomacyMap extends Pane {
         node.setAccessibleRole(AccessibleRole.BUTTON);
         node.setAccessibleText(description);
         node.setFocusTraversable(true);
-        Tooltip.install(node, new Tooltip(description));
+        Tooltip.install(node, DiplomacyText.tooltip(new DiplomacyText.Content().text(description)));
         node.setOnMouseClicked(event -> {
             select(province);
             event.consume();

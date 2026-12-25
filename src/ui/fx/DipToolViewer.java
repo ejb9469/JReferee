@@ -1,6 +1,5 @@
 package ui.fx;
 
-import contracts.OrderForm;
 import domain.Nation;
 import domain.OrderType;
 import domain.Province;
@@ -80,10 +79,10 @@ public final class DipToolViewer extends Application {
     private final TreeItem<Entry> rootItem = new TreeItem<>(new Entry("JReferee", null, -1));
     private final TreeView<Entry> tree = new TreeView<>(rootItem);
     private final TableView<GameHistory.Submission> orders = new TableView<>();
-    private final TextArea positionText = textArea();
-    private final TextArea orderText = textArea();
-    private final TextArea outcomes = textArea();
-    private final TextArea inspector = textArea();
+    private final DiplomacyText positionText = new DiplomacyText();
+    private final DiplomacyText orderText = new DiplomacyText();
+    private final DiplomacyText outcomes = new DiplomacyText();
+    private final DiplomacyText inspector = new DiplomacyText();
     private final Label status = new Label();
     private final Label unavailable = new Label();
     private final Button first = button("|<", () -> go(0));
@@ -114,6 +113,7 @@ public final class DipToolViewer extends Application {
     }));
     private Stage stage;
     private DiplomacyMap map;
+    private MoveAnnotations annotations;
     private TreeItem<Entry> current;
     private Province selectedProvince;
     private Task<?> loading;
@@ -138,6 +138,17 @@ public final class DipToolViewer extends Application {
             return;
         }
         playback.setCycleCount(Timeline.INDEFINITE);
+        annotations = new MoveAnnotations(orders, busy, this::pause, this::failure, symbols -> {
+            map.showAnnotations(symbols);
+            orders.refresh();
+            refreshMoveText();
+            if (selectedProvince != null)
+                inspect(selectedProvince);
+        });
+        stage.setOnCloseRequest(event -> {
+            if (!annotations.confirmClose())
+                event.consume();
+        });
         open.disableProperty().bind(busy);
         openMenu.disableProperty().bind(busy);
         openDatabase.disableProperty().bind(busy);
@@ -162,14 +173,28 @@ public final class DipToolViewer extends Application {
         });
 
         orders.setId("orders");
+        orders.setFixedCellSize(28);
+        orders.setStyle("-fx-selection-bar: #dce8f8; -fx-selection-bar-non-focused: #edf2f7;");
         TableColumn<GameHistory.Submission, String> power = new TableColumn<>("Power");
         power.setCellValueFactory(cell ->
-                new ReadOnlyStringWrapper(cell.getValue().owner().name()));
+                new ReadOnlyStringWrapper(DiplomacyText.countryName(cell.getValue().owner())));
+        power.setCellFactory(column -> DiplomacyText.cell(value -> new DiplomacyText.Content().text(value)));
         power.setPrefWidth(120);
+        TableColumn<GameHistory.Submission, String> mark = new TableColumn<>("Symbol");
+        mark.setCellValueFactory(cell -> {
+            MoveNotes.Symbol symbol = annotations.symbol(cell.getValue());
+            return new ReadOnlyStringWrapper(symbol == null ? "" : symbol.text());
+        });
+        mark.setPrefWidth(70);
+        mark.setSortable(false);
+        mark.setCellFactory(column -> DiplomacyText.cell(value -> value.isEmpty()
+                ? new DiplomacyText.Content() : new DiplomacyText.Content().symbol(MoveNotes.Symbol.parse(value))));
         TableColumn<GameHistory.Submission, String> order = new TableColumn<>("Submitted order");
         order.setCellValueFactory(cell -> new ReadOnlyStringWrapper(submissionText(cell.getValue())));
+        order.setCellFactory(column -> DiplomacyText.cell(value -> new DiplomacyText.Content().text(value)));
         order.setPrefWidth(600);
         orders.getColumns().add(power);
+        orders.getColumns().add(mark);
         orders.getColumns().add(order);
         orders.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         orders.getSelectionModel().selectedItemProperty().addListener((observable, old, item) -> {
@@ -221,7 +246,10 @@ public final class DipToolViewer extends Application {
         MenuItem initial = new MenuItem("Standard starting position");
         initial.setOnAction(event -> addInitialPosition());
         MenuItem exit = new MenuItem("Exit");
-        exit.setOnAction(event -> stage.close());
+        exit.setOnAction(event -> {
+            if (annotations.confirmClose())
+                stage.close();
+        });
         Menu file = new Menu("File", null, databaseMenu, openMenu, new SeparatorMenuItem(),
                 saveBoardMenu, new SeparatorMenuItem(), exit);
         Menu gameMenu = new Menu("Game", null, initial);
@@ -234,12 +262,31 @@ public final class DipToolViewer extends Application {
         }
         MenuItem about = new MenuItem("About");
         about.setOnAction(event -> {
-            Alert alert = new Alert(Alert.AlertType.INFORMATION,
-                    "JReferee+JavaFX viewer.\n\n"
-                            + "Layout inspired by DipTool's game tree, map and orders.\n\n"
+            Alert alert = new Alert(Alert.AlertType.INFORMATION, "", ButtonType.OK);
+            DiplomacyText.Content help = new DiplomacyText.Content().text(
+                    "A read-only JReferee / JavaFX viewer.\n\n"
+                            + "Layout inspired by DipTool's game tree, map and orders.\n"
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
-                            + "and J. Fatula III; retain its GPL notice when redistributing.\n\n",
-                    ButtonType.OK);
+                            + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
+                            + "Browses JReferee SQLite catalogs without modifying them.\n"
+                            + "Participant search uses stored DiploBN player names and webDiplomacy usernames.\n"
+                            + "Select one or more orders in Order list and choose Annotate selected. "
+                            + "My annotations supports editing and separate .notes.json files per game.\n"
+                            + "Colored, bold, underlined marks appear above the unit's right corner.\n"
+                            + "File > Save board image exports the full board as a 1835 x 1360 PNG, "
+                            + "including the current label and order-arrow settings.\n"
+                            + "Imports training campaigns, completed TRAIN/VALIDATION caches, self-play games "
+                            + "and policy matches through ArchiveReplayApp's verification APIs.\n"
+                            + "Bootstrap histories use receipt-checked snapshots, with replay verified at collection.\n"
+                            + "Self-play and match verification replays orders.\n"
+                            + "No policy models or training are loaded.\n"
+                            + "No DipTool .dtf import, press or order editing.\n\n"
+                            + "Symbol buttons: ");
+            for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values())
+                help.symbol(symbol).text("  ");
+            help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C.");
+            alert.getDialogPane().setContent(DiplomacyText.inline(help));
+            alert.getDialogPane().setPrefWidth(640);
             alert.initOwner(stage);
             alert.setHeaderText("JReferee desktop viewer");
             alert.showAndWait();
@@ -257,9 +304,18 @@ public final class DipToolViewer extends Application {
         unavailable.setMouseTransparent(true);
         StackPane mapHost = new StackPane(scroll, unavailable);
         orderText.setId("order-text");
-        TabPane details = new TabPane(new Tab("Orders", orderText), new Tab("Order list", orders),
-                new Tab("Position", positionText), new Tab("Outcomes / notes", outcomes),
-                new Tab("Province", inspector));
+        positionText.setId("position-text");
+        outcomes.setId("outcome-text");
+        inspector.setId("province-text");
+        VBox orderList = new VBox(5, orders, annotations.symbolButtons(), annotations.addButton());
+        VBox.setVgrow(orders, Priority.ALWAYS);
+        Tab annotationsTab = new Tab("My annotations", annotations);
+        annotationsTab.textProperty().bind(annotations.tabTitleProperty());
+        annotationsTab.disableProperty().bind(busy);
+        TabPane details = new TabPane(new Tab("Orders", orderText.scrollPane()), new Tab("Order list", orderList),
+                annotationsTab,
+                new Tab("Position", positionText.scrollPane()), new Tab("Outcomes / notes", outcomes.scrollPane()),
+                new Tab("Province", inspector.scrollPane()));
         details.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         SplitPane vertical = new SplitPane(mapHost, details);
         vertical.setOrientation(Orientation.VERTICAL);
@@ -587,37 +643,15 @@ public final class DipToolViewer extends Application {
         GameHistory.Position position = position();
         String title = item.getParent().getValue().label() + "  /  " + turnLabel(position);
         stage.setTitle("JReferee - " + title);
+        orders.getSelectionModel().clearSelection();
         orders.getItems().setAll(position.orders());
+        map.show(position);
+        annotations.show(item.getParent().getValue().label(), item.getValue().history(), item.getValue().index());
         orders.setPlaceholder(new Label(position.ordersKnown()
                 ? "No submitted orders." : "Orders are unavailable for this position."));
-        map.show(position);
         unavailable.setText(position.board() == null ? "Board unavailable\n" + position.boardError() : "");
         unavailable.setVisible(position.board() == null);
         positionText.setText(describe(position));
-        StringBuilder report = new StringBuilder();
-        for (var annotation : position.annotations())
-            report.append(annotation.nation()).append(" ")
-                    .append(annotation.origin() == null ? "-" : annotation.origin())
-                    .append(annotation.retreatOrder() ? " (retreat)" : "")
-                    .append(": ").append(annotation.successful() == null
-                            ? (position.status().equals("ARCHIVED")
-                            || position.status().contains(TrainingReplayLibrary.STATUS) ? "NOTE" : "UNREPORTED")
-                            : annotation.successful() ? "SUCCESS" : "FAILED")
-                    .append(" - ").append(Objects.toString(annotation.reason(), "No reason supplied"))
-                    .append("\n");
-        outcomes.setText(report.isEmpty() ? "No outcome annotations supplied." : report.toString());
-        StringBuilder text = new StringBuilder(title).append("\n\n");
-        for (Nation nation : Nation.values()) {
-            var nationOrders = position.orders().stream().filter(o -> o.owner() == nation).toList();
-            for (var submission : nationOrders)
-                text.append(readableOrder(submission)).append("\n");
-            if (!nationOrders.isEmpty())
-                text.append("\n");
-        }
-        if (position.orders().isEmpty())
-            text.append(position.ordersKnown() ? "No submitted orders." : "Submitted orders unavailable.");
-        orderText.setText(text.toString());
-        orderText.positionCaret(0);
         first.setDisable(currentIndex() == 0);
         previous.setDisable(currentIndex() == 0);
         next.setDisable(currentIndex() == turnCount() - 1);
@@ -626,6 +660,44 @@ public final class DipToolViewer extends Application {
         updateStatus();
         if (selectedProvince != null)
             inspect(selectedProvince);
+    }
+
+    private void refreshMoveText() {
+        if (current == null)
+            return;
+        GameHistory.Position position = position();
+        DiplomacyText.Content text = new DiplomacyText.Content()
+                .text(current.getParent().getValue().label() + "  /  " + turnLabel(position) + "\n\n");
+        for (Nation nation : Nation.values()) {
+            var nationOrders = position.orders().stream().filter(order -> order.owner() == nation).toList();
+            for (var order : nationOrders)
+                text.text(readableOrder(order)).symbolSuffix(annotations.symbol(order)).text("\n");
+            if (!nationOrders.isEmpty())
+                text.text("\n");
+        }
+        if (position.orders().isEmpty())
+            text.text(position.ordersKnown() ? "No submitted orders." : "Submitted orders unavailable.");
+        orderText.setContent(text);
+        DiplomacyText.Content report = new DiplomacyText.Content();
+        for (var annotation : position.annotations()) {
+            String verdict = annotation.successful() == null
+                    ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
+                    ? "NOTE" : "UNREPORTED")
+                    : annotation.successful() ? "SUCCESS" : "FAILED";
+            report.text(DiplomacyText.countryName(annotation.nation()) + " "
+                    + Objects.toString(annotation.origin(), "-")
+                    + (annotation.retreatOrder() ? " (retreat)" : "")
+                    + ": " + verdict + " - " + Objects.toString(annotation.reason(), "No reason supplied"));
+            position.orders().stream().filter(order -> order.owner() == annotation.nation()
+                            && (Objects.equals(order.origin(), annotation.origin())
+                            || order.origin() != null && annotation.origin() != null
+                            && Province.equalsIgnoreCoast(order.origin(), annotation.origin())))
+                    .map(annotations::symbol).filter(Objects::nonNull).distinct().forEach(report::symbolSuffix);
+            report.text("\n");
+        }
+        if (position.annotations().isEmpty())
+            report.text("No outcome annotations supplied.");
+        outcomes.setContent(report);
     }
 
     private void inspect(Province province) {
@@ -643,21 +715,23 @@ public final class DipToolViewer extends Application {
             boolean known = position.reportedCenters() == null
                     || position.reportedCenters().contains(selectedProvince);
             text.append("Supply center: ").append(known
-                    ? Objects.toString(position.board().ownerOf(selectedProvince), "neutral")
+                    ? position.board().ownerOf(selectedProvince) == null ? "neutral"
+                    : DiplomacyText.countryName(position.board().ownerOf(selectedProvince))
                     : "ownership unavailable").append("\n");
         }
         position.board().locations().forEach((unit, location) -> {
             if (Province.canonical(location) == selectedProvince)
-                text.append(OrderForm.unitText(unit, location)).append("\n");
+                text.append(DiplomacyText.unitText(unit, location)).append("\n");
         });
         position.dislodged().forEach((unit, location) -> {
             if (Province.canonical(location) == selectedProvince)
-                text.append("Dislodged: ").append(OrderForm.unitText(unit, location)).append("\n");
+                text.append("Dislodged: ").append(DiplomacyText.unitText(unit, location)).append("\n");
         });
+        DiplomacyText.Content content = new DiplomacyText.Content().text(text.toString());
         for (var order : position.orders())
             if (order.origin() != null && Province.canonical(order.origin()) == selectedProvince)
-                text.append(submissionText(order)).append("\n");
-        inspector.setText(text.toString());
+                content.text(submissionText(order)).symbolSuffix(annotations.symbol(order)).text("\n");
+        inspector.setContent(content);
         updateStatus();
     }
 
@@ -681,7 +755,7 @@ public final class DipToolViewer extends Application {
                     .filter(unit -> unit.owner() == nation).count();
             long centers = position.board().owners().values().stream().filter(owner -> owner == nation).count();
             text.append(String.format(Locale.ROOT, "%-14s %5d  %s%d%n",
-                    nation, units, partial ? ">=" : "", centers));
+                    DiplomacyText.countryName(nation), units, partial ? ">=" : "", centers));
         }
         text.append("\nA = army; F = fleet. Dashed red tokens are dislodged units.\n")
                 .append("Arrows show submitted orders; dashed S/C arrows mark support/convoy destinations.\n")
@@ -810,13 +884,11 @@ public final class DipToolViewer extends Application {
     }
 
     private static String submissionText(GameHistory.Submission order) {
-        return OrderForm.format(order, order.origin())
-                + (Boolean.TRUE.equals(order.viaConvoy()) ? " VIA CONVOY" : "");
+        return DiplomacyText.orderText(order);
     }
 
     private static String readableOrder(GameHistory.Submission order) {
-        String power = order.owner().name();
-        power = power.charAt(0) + power.substring(1).toLowerCase(Locale.ROOT);
+        String power = DiplomacyText.countryName(order.owner());
         if (order.orderType() == OrderType.WAIVE)
             return power + ": WAIVE";
         String unit = order.unitType() == UnitType.ARMY ? "Army " : "Fleet ";
@@ -833,14 +905,6 @@ public final class DipToolViewer extends Application {
             case DESTROY -> " DISBAND";
             case WAIVE -> throw new IllegalStateException("Waive already formatted");
         };
-    }
-
-    private static TextArea textArea() {
-        TextArea area = new TextArea();
-        area.setEditable(false);
-        area.setWrapText(true);
-        area.setStyle("-fx-font-family: monospace;");
-        return area;
     }
 
     private static Button button(String label, Runnable action) {
