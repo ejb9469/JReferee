@@ -32,7 +32,8 @@ public final class MoveNotes {
         DUBIOUS("?!", "#ff8c00"),
         INTERESTING("!?", "#ffbf00"),
         GOOD("!", "#66a832"),
-        BRILLIANT("!!", "#40e0d0");
+        BRILLIANT("!!", "#40e0d0"),
+        DESCRIPTION("...", "#505050");
 
         private final String text;
         private final String color;

@@ -81,7 +81,6 @@ public final class DipToolViewer extends Application {
     private final TableView<GameHistory.Submission> orders = new TableView<>();
     private final DiplomacyText positionText = new DiplomacyText();
     private final DiplomacyText orderText = new DiplomacyText();
-    private final DiplomacyText outcomes = new DiplomacyText();
     private final DiplomacyText inspector = new DiplomacyText();
     private final Label status = new Label();
     private final Label unavailable = new Label();
@@ -268,7 +267,8 @@ public final class DipToolViewer extends Application {
                             + "Layout inspired by DipTool's game tree, map and orders.\n"
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
                             + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
-                            + "Browses JReferee SQLite catalogs without modifying them.\n");
+                            + "Browses JReferee SQLite catalogs without modifying them.\n"
+                            + "Reported results appear beneath their orders in the Orders tab.\n");
             for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values())
                 help.symbol(symbol).text("  ");
             help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C.");
@@ -292,7 +292,6 @@ public final class DipToolViewer extends Application {
         StackPane mapHost = new StackPane(scroll, unavailable);
         orderText.setId("order-text");
         positionText.setId("position-text");
-        outcomes.setId("outcome-text");
         inspector.setId("province-text");
         VBox orderList = new VBox(5, orders, annotations.symbolButtons(), annotations.addButton());
         VBox.setVgrow(orders, Priority.ALWAYS);
@@ -301,7 +300,7 @@ public final class DipToolViewer extends Application {
         annotationsTab.disableProperty().bind(busy);
         TabPane details = new TabPane(new Tab("Orders", orderText.scrollPane()), new Tab("Order list", orderList),
                 annotationsTab,
-                new Tab("Position", positionText.scrollPane()), new Tab("Outcomes / notes", outcomes.scrollPane()),
+                new Tab("Position", positionText.scrollPane()),
                 new Tab("Province", inspector.scrollPane()));
         details.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         SplitPane vertical = new SplitPane(mapHost, details);
@@ -655,36 +654,63 @@ public final class DipToolViewer extends Application {
         GameHistory.Position position = position();
         DiplomacyText.Content text = new DiplomacyText.Content()
                 .text(current.getParent().getValue().label() + "  /  " + turnLabel(position) + "\n\n");
+        Map<GameHistory.Submission, List<GameHistory.Annotation>> results = new LinkedHashMap<>();
+        List<GameHistory.Annotation> unmatched = new ArrayList<>();
+        for (var result : position.annotations()) {
+            GameHistory.Submission order = matchingOrder(position, result);
+            if (order == null)
+                unmatched.add(result);
+            else
+                results.computeIfAbsent(order, key -> new ArrayList<>()).add(result);
+        }
         for (Nation nation : Nation.values()) {
             var nationOrders = position.orders().stream().filter(order -> order.owner() == nation).toList();
-            for (var order : nationOrders)
+            for (var order : nationOrders) {
                 text.text(readableOrder(order)).symbolSuffix(annotations.symbol(order)).text("\n");
+                for (var result : results.getOrDefault(order, List.of()))
+                    text.text("\t" + resultText(position, result).replace("\n", "\n\t") + "\n");
+            }
             if (!nationOrders.isEmpty())
                 text.text("\n");
         }
         if (position.orders().isEmpty())
-            text.text(position.ordersKnown() ? "No submitted orders." : "Submitted orders unavailable.");
-        orderText.setContent(text);
-        DiplomacyText.Content report = new DiplomacyText.Content();
-        for (var annotation : position.annotations()) {
-            String verdict = annotation.successful() == null
-                    ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
-                    ? "NOTE" : "UNREPORTED")
-                    : annotation.successful() ? "SUCCESS" : "FAILED";
-            report.text(DiplomacyText.countryName(annotation.nation()) + " "
-                    + Objects.toString(annotation.origin(), "-")
-                    + (annotation.retreatOrder() ? " (retreat)" : "")
-                    + ": " + verdict + " - " + Objects.toString(annotation.reason(), "No reason supplied"));
-            position.orders().stream().filter(order -> order.owner() == annotation.nation()
-                            && (Objects.equals(order.origin(), annotation.origin())
-                            || order.origin() != null && annotation.origin() != null
-                            && Province.equalsIgnoreCoast(order.origin(), annotation.origin())))
-                    .map(annotations::symbol).filter(Objects::nonNull).distinct().forEach(report::symbolSuffix);
-            report.text("\n");
+            text.text(position.ordersKnown() ? "No submitted orders.\n" : "Submitted orders unavailable.\n");
+        if (!unmatched.isEmpty()) {
+            text.text("\nOther results / notes (no unique submitted order):\n");
+            for (var result : unmatched)
+                text.text("\t" + DiplomacyText.countryName(result.nation()) + " "
+                        + Objects.toString(result.origin(), "-") + (result.retreatOrder() ? " (retreat)" : "")
+                        + ": " + resultText(position, result).replace("\n", "\n\t") + "\n");
         }
         if (position.annotations().isEmpty())
-            report.text("No outcome annotations supplied.");
-        outcomes.setContent(report);
+            text.text("No outcome annotations supplied.");
+        orderText.setContent(text);
+    }
+
+    private static GameHistory.Submission matchingOrder(
+            GameHistory.Position position, GameHistory.Annotation result) {
+        // Location-free archive notes can describe implicit actions for an entire power.
+        if (result.origin() == null && result.successful() == null)
+            return null;
+        var candidates = position.orders().stream()
+                .filter(order -> order.owner() == result.nation()
+                        && (order.orderType() == OrderType.RETREAT) == result.retreatOrder()).toList();
+        var matches = candidates.stream()
+                .filter(order -> order.origin() == result.origin()).toList();
+        if (matches.isEmpty() && result.origin() != null)
+            matches = candidates.stream().filter(order -> order.origin() != null
+                    && (order.origin().parent == null || result.origin().parent == null)
+                    && Province.equalsIgnoreCoast(order.origin(), result.origin())).toList();
+        return matches.size() == 1 ? matches.getFirst() : null;
+    }
+
+    private static String resultText(GameHistory.Position position, GameHistory.Annotation result) {
+        String verdict = result.successful() == null
+                ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
+                ? "NOTE" : "UNREPORTED")
+                : result.successful() ? "SUCCESS" : "FAILED";
+        return verdict + " - " + Objects.toString(result.reason(), "No reason supplied")
+                .replace("\r\n", "\n").replace('\r', '\n');
     }
 
     private void inspect(Province province) {
@@ -746,7 +772,7 @@ public final class DipToolViewer extends Application {
         }
         text.append("\nA = army; F = fleet. Dashed red tokens are dislodged units.\n")
                 .append("Arrows show submitted orders; dashed S/C arrows mark support/convoy destinations.\n")
-                .append("Reported outcomes are shown separately; an arrow does not imply success.\n");
+                .append("Reported outcomes appear beneath their orders in Orders; an arrow does not imply success.\n");
         if (partial)
             text.append("Center ownership is partially reported; counts are lower bounds.\n");
         if (!position.dislodgementsKnown())
@@ -757,11 +783,11 @@ public final class DipToolViewer extends Application {
             text.append("Final recorded position.\n");
         if (position.status().equals("ARCHIVED"))
             text.append("Archive submissions and verified boards are shown. "
-                    + "Implicit actions appear under Outcomes / notes.\n");
+                    + "Implicit actions appear under Other results / notes in Orders.\n");
         if (position.status().contains(TrainingReplayLibrary.STATUS))
             text.append("Bootstrap snapshots: provenance, manifest, request and history receipts checked.\n")
                     .append("Replay was verified during collection. The viewer does not re-adjudicate these games.\n")
-                    .append("Implicit actions appear under Outcomes / notes.\n");
+                    .append("Implicit actions appear under Other results / notes in Orders.\n");
         return text.toString();
     }
 

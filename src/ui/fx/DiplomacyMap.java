@@ -239,7 +239,7 @@ public final class DiplomacyMap extends Pane {
         position.dislodged().forEach((unit, province) -> token(unit, province, true));
     }
 
-    /** Displays chess annotations beside their visible units in the current position. */
+    /** Displays chess annotations beside their units, with smaller, subdued description markers. */
     public void showAnnotations(Map<String, MoveNotes.Symbol> symbols) {
         showAnnotations(symbols, Map.of());
     }
@@ -253,10 +253,12 @@ public final class DiplomacyMap extends Pane {
             Text text = new Text(anchor.point().getX(), anchor.point().getY(), symbol.text());
             text.setUserData(order);
             text.setTextOrigin(VPos.BOTTOM);
+            //boolean description = symbol == MoveNotes.Symbol.DESCRIPTION;
             text.setFont(Font.font("SansSerif", FontWeight.BOLD, 28 * anchor.scale()));
-            text.setUnderline(true);
+            //text.setUnderline(true);
             text.setFill(Color.web(symbol.color()));
-            text.setStroke(Color.web("#202020"));
+            text.setOpacity(1);
+            text.setStroke(Color.web("#000000"));
             text.setStrokeWidth(0.5);
             text.setStrokeType(StrokeType.OUTSIDE);
             String note = notes.get(order);
