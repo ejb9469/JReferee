@@ -120,8 +120,8 @@ final class CandidateConvoyGraph {
         if (sea.isAdjacentTo(territory))
             return true;
 
-        for (Province coast : Province.values())
-            if (coast.parent == territory && sea.isAdjacentTo(coast))
+        for (Province coast : endpoint.coasts())
+            if (sea.isAdjacentTo(coast))
                 return true;
 
         return false;

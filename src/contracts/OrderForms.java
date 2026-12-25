@@ -5,6 +5,7 @@ import org.jetbrains.annotations.Nullable;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.EnumSet;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
@@ -76,7 +77,7 @@ public abstract class OrderForms {
 
         for (T orderForm : orderForms) {
             Objects.requireNonNull(orderForm, "orderForm");
-            if (orderForm.orderType() == orderType)
+            if (orderType == orderForm.orderType())
                 result.add(orderForm);
         }
 
@@ -150,6 +151,26 @@ public abstract class OrderForms {
     }
 
     /**
+     * Legal geometric move destinations in enum order, including possible Army
+     * convoy endpoints. Actual convoy availability remains order-dependent.
+     */
+    public static List<Province> potentialMoveDestinations(UnitType unitType, Province origin) {
+        Objects.requireNonNull(unitType, "unitType");
+        Objects.requireNonNull(origin, "origin");
+        if (!isValidUnitLocation(unitType, origin))
+            throw new IllegalArgumentException("Invalid " + unitType + " location: " + origin);
+
+        Set<Province> candidates = EnumSet.noneOf(Province.class);
+        candidates.addAll(origin.neighbors());
+        if (unitType == UnitType.ARMY && origin.hasCoast())
+            for (Province destination : Province.values())
+                if (isPotentialConvoyMove(origin, destination))
+                    candidates.add(destination);
+        candidates.removeIf(destination -> !isPotentialMove(unitType, origin, destination));
+        return List.copyOf(candidates);
+    }
+
+    /**
      * Supplies an omitted Fleet destination coast when exactly one is reachable.
      * Explicit, unreachable, and ambiguous destinations are left unchanged.
      */
@@ -161,9 +182,8 @@ public abstract class OrderForms {
             return destination;
 
         Province uniqueCoast = null;
-        for (Province coast : Province.values()) {
-            if (coast.parent != destination
-                    || !isPotentialMove(UnitType.FLEET, origin, coast))
+        for (Province coast : destination.coasts()) {
+            if (!isPotentialMove(UnitType.FLEET, origin, coast))
                 continue;
 
             if (uniqueCoast != null)
@@ -302,10 +322,10 @@ public abstract class OrderForms {
         if (order == null
                 || currentLocation == null
                 || order.unitType() == null
-                || !isValidUnitLocation(order.unitType(), currentLocation)
                 || order.orderType() != OrderType.RETREAT
                 || order.target() == null
                 || order.auxiliaryTarget() != null
+                || !isValidUnitLocation(order.unitType(), currentLocation)
                 || Province.equalsIgnoreCoast(currentLocation, order.target()))
             return false;
 

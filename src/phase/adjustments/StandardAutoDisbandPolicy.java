@@ -1,5 +1,6 @@
 package phase.adjustments;
 
+import domain.GameMap;
 import domain.Nation;
 import domain.Province;
 import domain.UnitType;
@@ -112,20 +113,14 @@ public final class StandardAutoDisbandPolicy
             frontier.addLast(ownedCenter);
         }
 
-        Map<Province, Province[]> adjacency = Province.getAdjacencyMap();
+        GameMap map = Province.defaultMap();
 
         while (!frontier.isEmpty()) {
 
             Province current = frontier.removeFirst();
             int currentDistance = distances.get(current);
 
-            Province[] neighbors = adjacency.get(current);
-
-            if (neighbors == null)
-                throw new IllegalStateException(
-                        "Province has no adjacency entry: " + current);
-
-            for (Province neighbor : neighbors) {
+            for (Province neighbor : current.neighbors(map)) {
                 if (distances.containsKey(neighbor))
                     continue;
                 distances.put(neighbor, currentDistance + 1);
@@ -156,11 +151,7 @@ public final class StandardAutoDisbandPolicy
             if (entry.getValue() != nation)
                 continue;
 
-            Province ownedTerritory = Province.canonical(entry.getKey());
-
-            for (Province candidate : Province.values())
-                if (Province.canonical(candidate) == ownedTerritory)
-                    locations.add(candidate);
+            locations.addAll(entry.getKey().representations());
 
         }
 
@@ -261,14 +252,9 @@ public final class StandardAutoDisbandPolicy
          * naturally reach one of its explicit split-coast representations.
          * Take the closest equivalent map location.
          */
-        Province territory = Province.canonical(location);
         int shortestEquivalentDistance = Integer.MAX_VALUE;
 
-        for (Province candidate : Province.values()) {
-
-            if (Province.canonical(candidate) != territory)
-                continue;
-
+        for (Province candidate : location.representations()) {
             Integer candidateDistance = distances.get(candidate);
 
             if (candidateDistance != null)

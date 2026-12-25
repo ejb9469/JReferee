@@ -78,8 +78,7 @@ public final class MovementInput {
             if (type == OrderType.SUPPORT && auxiliary != null) {
                 List<Province> possible = new ArrayList<>();
                 possible.add(auxiliary);
-                for (Province province : Province.values())
-                    if (province.parent == auxiliary) possible.add(province);
+                possible.addAll(auxiliary.coasts());
                 destinations = List.copyOf(possible);
             } else destinations = List.of();
         }
@@ -104,9 +103,9 @@ public final class MovementInput {
 
         public UnitType unitType() { return unitType; }
         public Province origin() { return origin; }
-        public OrderType type() { return type; }
         public Province target() { return target; }
         public Province auxiliary() { return auxiliary; }
+        public OrderType type() { return type; }
         public String label() { return label; }
 
         public Province destination() {
@@ -223,4 +222,5 @@ public final class MovementInput {
         if (action.size() != slots.size())
             throw new IllegalArgumentException("A complete action needs one index per slot");
     }
+
 }

@@ -17,6 +17,7 @@ import phase.retreats.RetreatOrder;
 import phase.retreats.RetreatProcessor;
 
 import java.util.ArrayList;
+import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -65,7 +66,10 @@ public class LegalOrderGenerator {
                     continue;
 
                 List<RetreatOrder> orders = new ArrayList<>();
-                for (Province destination : Province.values()) {
+                Province displacedFrom = retreats.movementResult().dislodgements().get(unit).displacedFrom();
+                Set<Province> destinations = EnumSet.noneOf(Province.class);
+                destinations.addAll(displacedFrom.neighbors());
+                for (Province destination : destinations) {
                     RetreatOrder order = new RetreatOrder(unit, destination);
                     if (RetreatProcessor.isLegalRetreat(order, retreats.movementResult()))
                         orders.add(order);
@@ -104,12 +108,8 @@ public class LegalOrderGenerator {
         List<Order> orders = new ArrayList<>();
         orders.add(Order.hold(issuer));
 
-        for (Province destination : Province.values())
-            if (OrderForms.isPotentialMove(
-                    issuer.unitType(),
-                    currentLocation,
-                    destination))
-                orders.add(Order.move(issuer, destination));
+        for (Province destination : OrderForms.potentialMoveDestinations(issuer.unitType(), currentLocation))
+            orders.add(Order.move(issuer, destination));
 
         addSupportOrders(orders, issuer, currentLocation, locations);
 
@@ -140,13 +140,8 @@ public class LegalOrderGenerator {
                     supportedLocation))
                 supports.add(Order.supportHold(issuer, Province.canonical(supportedLocation)));
 
-            for (Province destination : Province.values()) {
-                if (!OrderForms.isPotentialMove(
-                        supportedUnit.unitType(),
-                        supportedLocation,
-                        destination))
-                    continue;
-
+            for (Province destination : OrderForms.potentialMoveDestinations(
+                    supportedUnit.unitType(), supportedLocation)) {
                 if (OrderForms.canSupportTo(
                         issuer.unitType(),
                         supportingLocation,

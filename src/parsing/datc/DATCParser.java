@@ -22,6 +22,7 @@ public class DATCParser implements TestCaseParser {
     public AdjudicatorTestCase parse(String source) {
 
         List<Order> orders = new ArrayList<>();
+        Map<String, Province> namesToAbbrsMap = Province.getAliasesMap();
 
         String[] sourceLines = source.lines().toArray(String[]::new);
         Nation nation = null;
@@ -43,7 +44,6 @@ public class DATCParser implements TestCaseParser {
 
                 // Parse ORIGIN (pos0)
                 Province origin;
-                Map<String, Province> namesToAbbrsMap = Province.populateAliasesMap();
                 String originStr;
                 byte extraIndex = 0;
                 if (namesToAbbrsMap.containsKey(descriptorParts[1]))  // e.g. "Clyde"
@@ -62,15 +62,15 @@ public class DATCParser implements TestCaseParser {
                 String orderTypeStr = descriptorParts[2+extraIndex];
                 switch (orderTypeStr.charAt(0)) {
                     case '-' ->
-                        orderType = OrderType.MOVE;
+                            orderType = OrderType.MOVE;
                     case 'S' ->
-                        orderType = OrderType.SUPPORT;
+                            orderType = OrderType.SUPPORT;
                     case 'H' ->
-                        orderType = OrderType.HOLD;
+                            orderType = OrderType.HOLD;
                     case 'C' ->
-                        orderType = OrderType.CONVOY;
+                            orderType = OrderType.CONVOY;
                     default ->
-                        orderType = null;
+                            orderType = null;
                 }
 
                 // Parse pos1 and pos2
