@@ -139,7 +139,7 @@ public final class DipToolViewer extends Application {
         }
         playback.setCycleCount(Timeline.INDEFINITE);
         annotations = new MoveAnnotations(orders, busy, this::pause, this::failure, symbols -> {
-            map.showAnnotations(symbols);
+            map.showAnnotations(symbols, annotations.textAnnotations());
             orders.refresh();
             refreshMoveText();
             if (selectedProvince != null)
@@ -268,20 +268,7 @@ public final class DipToolViewer extends Application {
                             + "Layout inspired by DipTool's game tree, map and orders.\n"
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
                             + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
-                            + "Browses JReferee SQLite catalogs without modifying them.\n"
-                            + "Participant search uses stored DiploBN player names and webDiplomacy usernames.\n"
-                            + "Select one or more orders in Order list and choose Annotate selected. "
-                            + "My annotations supports editing and separate .notes.json files per game.\n"
-                            + "Colored, bold, underlined marks appear above the unit's right corner.\n"
-                            + "File > Save board image exports the full board as a 1835 x 1360 PNG, "
-                            + "including the current label and order-arrow settings.\n"
-                            + "Imports training campaigns, completed TRAIN/VALIDATION caches, self-play games "
-                            + "and policy matches through ArchiveReplayApp's verification APIs.\n"
-                            + "Bootstrap histories use receipt-checked snapshots, with replay verified at collection.\n"
-                            + "Self-play and match verification replays orders.\n"
-                            + "No policy models or training are loaded.\n"
-                            + "No DipTool .dtf import, press or order editing.\n\n"
-                            + "Symbol buttons: ");
+                            + "Browses JReferee SQLite catalogs without modifying them.\n");
             for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values())
                 help.symbol(symbol).text("  ");
             help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C.");
@@ -927,6 +914,8 @@ public final class DipToolViewer extends Application {
     @Override
     public void stop() {
         pause();
+        if (map != null)
+            map.showAnnotations(Map.of());
         if (loading != null)
             loading.cancel();
     }

@@ -20,8 +20,7 @@ import java.util.*;
 import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
-/** Optional per-game annotation editor */
-
+/** Optional per-game annotation editor; source histories remain unchanged. */
 public final class MoveAnnotations extends VBox {
 
     private static final class Book {
@@ -71,7 +70,8 @@ public final class MoveAnnotations extends VBox {
                 + "Each text note can cover several orders. A symbol button sets one chess annotation "
                 + "on each selected order; click it again or use Clear symbols to remove it. "
                 + "Mixed selections leave all symbol buttons unselected. Save annotations stores both "
-                + "symbols and text in a separate .notes.json file for each game.");
+                + "symbols and text in a separate .notes.json file for each game. "
+                + "Hover over a map symbol to read the text notes attached to that order.");
         help.setWrapText(true);
         list.setId("move-note-list");
         list.setStyle("-fx-selection-bar: #dce8f8; -fx-selection-bar-non-focused: #edf2f7;");
@@ -120,6 +120,16 @@ public final class MoveAnnotations extends VBox {
 
     public MoveNotes.Symbol symbol(GameHistory.Submission order) {
         return book == null ? null : book.notes.symbols(turn).get(MoveNotes.key(order));
+    }
+
+    public Map<String, String> textAnnotations() {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (book != null)
+            for (MoveNotes.Note note : book.notes.entries())
+                if (note.turn() == turn)
+                    for (String order : note.orders())
+                        result.merge(order, note.text(), (first, next) -> first + "\n\n" + next);
+        return Map.copyOf(result);
     }
 
     public FlowPane symbolButtons() {

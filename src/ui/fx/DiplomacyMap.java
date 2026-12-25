@@ -7,6 +7,7 @@ import domain.Province;
 import domain.UnitType;
 import game.record.GameHistory;
 import phase.UnitId;
+import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.geometry.Point2D;
 import javafx.geometry.Rectangle2D;
@@ -16,6 +17,7 @@ import javafx.scene.Group;
 import javafx.scene.Node;
 import javafx.scene.SnapshotParameters;
 import javafx.scene.control.Tooltip;
+import javafx.scene.control.ScrollPane;
 import javafx.scene.image.WritableImage;
 import javafx.scene.input.KeyCode;
 import javafx.scene.layout.Pane;
@@ -27,6 +29,7 @@ import javafx.scene.text.Text;
 import javafx.scene.transform.Rotate;
 import javafx.scene.transform.Scale;
 import javafx.scene.transform.Translate;
+import javafx.util.Duration;
 import org.w3c.dom.Document;
 import org.w3c.dom.Element;
 import org.xml.sax.SAXException;
@@ -60,8 +63,16 @@ public final class DiplomacyMap extends Pane {
     private final Group arrows = new Group();
     private final Group units = new Group();
     private final Group annotations = new Group();
-    private record AnnotationAnchor(Point2D point, double scale) {}
+    private record AnnotationAnchor(Point2D point, double scale, Province province) {}
     private final Map<String, AnnotationAnchor> annotationAnchors = new HashMap<>();
+    private record AnnotationPopup(Tooltip tooltip, PauseTransition show, PauseTransition hide) {
+        void close() {
+            show.stop();
+            hide.stop();
+            tooltip.hide();
+        }
+    }
+    private final List<AnnotationPopup> annotationTooltips = new ArrayList<>();
     private final Map<Province, SVGPath> territories = new EnumMap<>(Province.class);
     private final Map<Province, Point2D> anchors = new EnumMap<>(Province.class);
     private final Map<Province, Point2D> centerPoints = new EnumMap<>(Province.class);
@@ -146,7 +157,7 @@ public final class DiplomacyMap extends Pane {
         labels.setMouseTransparent(true);
         arrows.setMouseTransparent(true);
         annotations.setId("map-move-symbols");
-        annotations.setMouseTransparent(true);
+        annotations.setPickOnBounds(false);
         drawing.getChildren().addAll(new Rectangle(WIDTH, HEIGHT, SEA),
                 geography, centers, labels, arrows, units, annotations);
         drawing.setClip(new Rectangle(WIDTH, HEIGHT));
@@ -161,7 +172,7 @@ public final class DiplomacyMap extends Pane {
         centers.getChildren().clear();
         arrows.getChildren().clear();
         units.getChildren().clear();
-        annotations.getChildren().clear();
+        clearAnnotations();
         annotationAnchors.clear();
         setVisible(position.board() != null);
         if (position.board() == null)
@@ -230,7 +241,11 @@ public final class DiplomacyMap extends Pane {
 
     /** Displays chess annotations beside their visible units in the current position. */
     public void showAnnotations(Map<String, MoveNotes.Symbol> symbols) {
-        annotations.getChildren().clear();
+        showAnnotations(symbols, Map.of());
+    }
+
+    public void showAnnotations(Map<String, MoveNotes.Symbol> symbols, Map<String, String> notes) {
+        clearAnnotations();
         symbols.forEach((order, symbol) -> {
             AnnotationAnchor anchor = annotationAnchors.get(order);
             if (anchor == null)
@@ -244,8 +259,61 @@ public final class DiplomacyMap extends Pane {
             text.setStroke(Color.web("#202020"));
             text.setStrokeWidth(0.5);
             text.setStrokeType(StrokeType.OUTSIDE);
+            String note = notes.get(order);
+            if (note == null || note.isBlank()) {
+                text.setMouseTransparent(true);
+            } else {
+                text.setPickOnBounds(true);
+                text.setAccessibleText(symbol.text() + "\n" + note);
+                Tooltip tooltip = DiplomacyText.tooltip(new DiplomacyText.Content().text(note));
+                if (tooltip.getGraphic() instanceof DiplomacyText content && content.prefHeight(-1) > 300) {
+                    ScrollPane scroll = new ScrollPane(content);
+                    scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+                    scroll.setPrefViewportWidth(content.prefWidth(-1));
+                    scroll.setPrefViewportHeight(300);
+                    scroll.setStyle("-fx-background: #fffde7; -fx-background-color: #fffde7;");
+                    tooltip.setGraphic(scroll);
+                }
+                installAnnotationTooltip(text, tooltip);
+                text.setOnMouseClicked(event -> {
+                    select(anchor.province());
+                    event.consume();
+                });
+            }
             annotations.getChildren().add(text);
         });
+    }
+
+    private void installAnnotationTooltip(Text text, Tooltip tooltip) {
+        PauseTransition show = new PauseTransition(Duration.millis(500));
+        PauseTransition hide = new PauseTransition(Duration.millis(200));
+        tooltip.setAutoHide(true);
+        tooltip.setHideOnEscape(true);
+        tooltip.setConsumeAutoHidingEvents(false);
+        show.setOnFinished(event -> {
+            var bounds = text.localToScreen(text.getBoundsInLocal());
+            if (bounds != null && text.getScene().getWindow().isShowing())
+                tooltip.show(text, bounds.getMaxX() + 8, bounds.getMaxY() + 4);
+        });
+        hide.setOnFinished(event -> tooltip.hide());
+        text.setOnMouseEntered(event -> {
+            hide.stop();
+            show.playFromStart();
+        });
+        text.setOnMouseExited(event -> {
+            show.stop();
+            hide.playFromStart();
+        });
+        // Keep long notes open while the pointer is over their scrollable popup.
+        tooltip.getScene().getRoot().setOnMouseEntered(event -> hide.stop());
+        tooltip.getScene().getRoot().setOnMouseExited(event -> hide.playFromStart());
+        annotationTooltips.add(new AnnotationPopup(tooltip, show, hide));
+    }
+
+    private void clearAnnotations() {
+        annotationTooltips.forEach(AnnotationPopup::close);
+        annotationTooltips.clear();
+        annotations.getChildren().clear();
     }
 
     public void showLabels(boolean visible) {
@@ -305,7 +373,7 @@ public final class DiplomacyMap extends Pane {
         for (var order : position.orders()) {
             if (order.owner() == unit.owner() && order.unitType() == unit.unitType()
                     && order.origin() != null && Province.equalsIgnoreCoast(order.origin(), province))
-                annotationAnchors.put(MoveNotes.key(order), new AnnotationAnchor(annotation, scale));
+                annotationAnchors.put(MoveNotes.key(order), new AnnotationAnchor(annotation, scale, province));
         }
         interactive(token, province, (dislodged ? "Dislodged: " : "")
                 + DiplomacyText.countryName(unit.owner()) + " " + unit.unitType() + " " + province);
