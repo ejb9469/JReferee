@@ -50,10 +50,27 @@ public final class StandardAutoDisbandPolicy
             Nation nation,
             int numberRequired
     ) {
+        return select(input, currentLocations, nation, numberRequired, Province.defaultMap());
+    }
+
+    /**
+     * Selects removals using one immutable topology. Distances retain the
+     * standard policy's outward search from owned centers, following the
+     * supplied adjacency rows. Supply-center and coast metadata come from
+     * {@link Province}.
+     */
+    public Collection<UnitId> select(
+            AdjustmentInput input,
+            Map<UnitId, Province> currentLocations,
+            Nation nation,
+            int numberRequired,
+            GameMap map
+    ) {
 
         Objects.requireNonNull(input, "input");
         Objects.requireNonNull(currentLocations, "currentLocations");
         Objects.requireNonNull(nation, "nation");
+        Objects.requireNonNull(map, "map");
 
         if (numberRequired < 0)
             throw new IllegalArgumentException(
@@ -65,7 +82,7 @@ public final class StandardAutoDisbandPolicy
         List<Candidate> candidates = candidatesFor(
                 currentLocations,
                 nation,
-                distancesToOwnedSupplyCenters(input, nation));
+                distancesToOwnedSupplyCenters(input, nation, map));
 
         if (candidates.size() < numberRequired)
             throw new IllegalStateException(
@@ -98,7 +115,8 @@ public final class StandardAutoDisbandPolicy
      */
     private Map<Province, Integer> distancesToOwnedSupplyCenters(
             AdjustmentInput input,
-            Nation nation
+            Nation nation,
+            GameMap map
     ) {
 
         Set<Province> ownedCenters = ownedCenters(
@@ -112,8 +130,6 @@ public final class StandardAutoDisbandPolicy
             distances.put(ownedCenter, 0);
             frontier.addLast(ownedCenter);
         }
-
-        GameMap map = Province.defaultMap();
 
         while (!frontier.isEmpty()) {
 
