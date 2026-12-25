@@ -16,10 +16,11 @@ import java.util.*;
 import static io.training.SelfPlayFiles.json;
 import static io.training.SelfPlayFiles.object;
 
-/** User-authored text and chess annotations stored separately from a recorded game. */
+/** Game, phase, move and chess annotations stored separately from a recorded game. */
 public final class MoveNotes {
 
-    private static final String SCHEMA = "jreferee-move-notes-v2";
+    private static final String SCHEMA = "jreferee-move-notes-v3";
+    private static final String SYMBOL_SCHEMA = "jreferee-move-notes-v2";
     private static final String LEGACY_SCHEMA = "jreferee-move-notes-v1";
     private static final int MAX_BYTES = 4 * 1024 * 1024;
     public static final int MAX_TEXT = 16000;
@@ -63,10 +64,17 @@ public final class MoveNotes {
         }
     }
 
-    public record Content(List<Note> notes, List<Mark> marks) {
+    public record Content(List<Note> notes, List<Mark> marks, String gameNote, Map<Integer, String> phaseNotes) {
+        public Content(List<Note> notes, List<Mark> marks) {
+            this(notes, marks, "", Map.of());
+        }
+
         public Content {
             notes = List.copyOf(notes);
             marks = List.copyOf(marks);
+            gameNote = checkedText(gameNote);
+            phaseNotes = Map.copyOf(phaseNotes);
+            phaseNotes.values().forEach(MoveNotes::checkedText);
         }
     }
 
@@ -88,6 +96,8 @@ public final class MoveNotes {
     private final List<Set<String>> orders;
     private final List<Note> notes = new ArrayList<>();
     private final Map<Target, Symbol> marks = new LinkedHashMap<>();
+    private String gameNote = "";
+    private final Map<Integer, String> phaseNotes = new TreeMap<>();
 
     public MoveNotes(GameHistory history) {
         orders = history.positions().stream().map(position -> {
@@ -117,6 +127,40 @@ public final class MoveNotes {
 
     public String fingerprint() { return fingerprint; }
     public List<Note> entries() { return List.copyOf(notes); }
+    public String gameNote() { return gameNote; }
+    public Map<Integer, String> phaseNotes() { return Map.copyOf(phaseNotes); }
+
+    public String phaseNote(int turn) {
+        validateTurn(turn);
+        return phaseNotes.getOrDefault(turn, "");
+    }
+
+    public boolean setGameNote(String text) {
+        checkedText(text);
+        if (gameNote.equals(text))
+            return false;
+        gameNote = text;
+        return true;
+    }
+
+    public boolean setPhaseNote(int turn, String text) {
+        validateTurn(turn);
+        checkedText(text);
+        if (phaseNote(turn).equals(text))
+            return false;
+        if (text.isEmpty())
+            phaseNotes.remove(turn);
+        else
+            phaseNotes.put(turn, text);
+        return true;
+    }
+
+    private static String checkedText(String text) {
+        Objects.requireNonNull(text);
+        if (text.length() > MAX_TEXT)
+            throw new IllegalArgumentException("Enter at most " + MAX_TEXT + " characters for the note.");
+        return text;
+    }
 
     public List<Mark> marks() {
         return marks.entrySet().stream().map(entry ->
@@ -163,6 +207,7 @@ public final class MoveNotes {
     }
 
     public void replace(Content replacement) {
+        replacement.phaseNotes().keySet().forEach(this::validateTurn);
         Set<UUID> ids = new HashSet<>();
         for (Note note : replacement.notes()) {
             validate(note);
@@ -179,6 +224,12 @@ public final class MoveNotes {
         notes.addAll(replacement.notes());
         marks.clear();
         marks.putAll(loadedMarks);
+        gameNote = replacement.gameNote();
+        phaseNotes.clear();
+        replacement.phaseNotes().forEach((phase, text) -> {
+            if (!text.isEmpty())
+                phaseNotes.put(phase, text);
+        });
     }
 
     private void validate(Note note) {
@@ -186,8 +237,14 @@ public final class MoveNotes {
     }
 
     private void validate(int turn, Collection<String> selected) {
-        if (turn < 0 || turn >= orders.size() || !orders.get(turn).containsAll(selected))
+        validateTurn(turn);
+        if (!orders.get(turn).containsAll(selected))
             throw new IllegalArgumentException("An annotation refers to orders missing from this recorded turn.");
+    }
+
+    private void validateTurn(int turn) {
+        if (turn < 0 || turn >= orders.size())
+            throw new IllegalArgumentException("An annotation refers to a missing recorded phase.");
     }
 
     public Content read(Path path) throws IOException {
@@ -200,7 +257,8 @@ public final class MoveNotes {
         String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var root = JSON.object(JsonReader.read(text), "$");
         boolean legacy = LEGACY_SCHEMA.equals(root.get("schema"));
-        if (!legacy && !SCHEMA.equals(root.get("schema")))
+        boolean current = SCHEMA.equals(root.get("schema"));
+        if (!legacy && !current && !SYMBOL_SCHEMA.equals(root.get("schema")))
             throw new IllegalArgumentException("This is not a JReferee move-annotation file.");
         if (!fingerprint.equals(root.get("historySha256")))
             throw new IllegalArgumentException("These annotations belong to a different or changed game history.");
@@ -232,7 +290,20 @@ public final class MoveNotes {
                 loadedMarks.add(mark);
             }
         }
-        return new Content(loaded, loadedMarks);
+        String loadedGameNote = "";
+        Map<Integer, String> loadedPhaseNotes = new TreeMap<>();
+        if (current) {
+            loadedGameNote = JSON.string(root.get("gameNote"), "$.gameNote");
+            for (Object value : JSON.array(root.get("phaseNotes"), "$.phaseNotes")) {
+                var row = JSON.object(value, "$.phaseNotes[]");
+                int phase = JSON.integer(row.get("turn"), "phaseNote.turn");
+                validateTurn(phase);
+                String note = JSON.string(row.get("text"), "phaseNote.text");
+                if (loadedPhaseNotes.put(phase, note) != null)
+                    throw new IllegalArgumentException("Duplicate note for one recorded phase.");
+            }
+        }
+        return new Content(loaded, loadedMarks, loadedGameNote, loadedPhaseNotes);
     }
 
     public void write(Path path) throws IOException {
@@ -243,6 +314,9 @@ public final class MoveNotes {
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
             read(target);
         byte[] bytes = json(object("schema", SCHEMA, "historySha256", fingerprint,
+                "gameNote", gameNote,
+                "phaseNotes", phaseNotes.entrySet().stream().map(entry ->
+                        object("turn", entry.getKey(), "text", entry.getValue())).toList(),
                 "notes", notes.stream().map(note -> object("id", note.id().toString(),
                         "turn", note.turn(), "orders", note.orders(), "text", note.text())).toList(),
                 "marks", marks().stream().map(mark -> object("turn", mark.turn(),

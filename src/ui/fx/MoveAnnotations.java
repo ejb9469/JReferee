@@ -43,6 +43,12 @@ public final class MoveAnnotations extends VBox {
     private final Map<String, Book> books = new LinkedHashMap<>();
     private final ListView<MoveNotes.Note> list = new ListView<>();
     private final Label summary = new Label();
+    private final TextArea gameNotes = new TextArea();
+    private final TextArea phaseNotes = new TextArea();
+    private final Label gameHeading = new Label("Game notes");
+    private final Label phaseHeading = new Label("Phase notes");
+    private final Label gameError = new Label();
+    private final Label phaseError = new Label();
     private final BooleanProperty unavailable = new SimpleBooleanProperty(true);
     private final BooleanProperty noSelection = new SimpleBooleanProperty(true);
     private final BooleanProperty nothingToClear = new SimpleBooleanProperty(true);
@@ -50,7 +56,10 @@ public final class MoveAnnotations extends VBox {
     private final StringProperty tabTitle = new SimpleStringProperty("My annotations");
     private GameHistory history;
     private Book book;
+    private Book editorBook;
     private int turn;
+    private int editorTurn = -1;
+    private boolean refreshingNotes;
 
     public MoveAnnotations(TableView<GameHistory.Submission> orders, ObservableBooleanValue busy,
                            Runnable pause, BiConsumer<String, Throwable> failure,
@@ -69,8 +78,8 @@ public final class MoveAnnotations extends VBox {
         Label help = new Label("Select orders in Order list with Ctrl/Shift, then choose Annotate selected. "
                 + "Each text note can cover several orders. A symbol button sets one chess annotation "
                 + "on each selected order; click it again or use Clear symbols to remove it. "
-                + "Mixed selections leave all symbol buttons unselected. Save annotations stores both "
-                + "symbols and text in a separate .notes.json file for each game. "
+                + "Mixed selections leave all symbol buttons unselected. Save annotations stores "
+                + "all notes and symbols in a separate .notes.json file for each game. "
                 + "Hover over a map symbol to read the text notes attached to that order.");
         help.setWrapText(true);
         list.setId("move-note-list");
@@ -111,9 +120,71 @@ public final class MoveAnnotations extends VBox {
         save.disableProperty().bind(unavailable.or(busy));
         summary.setId("move-note-summary");
         summary.setWrapText(true);
-        getChildren().addAll(help, symbolButtons(),
-                new FlowPane(6, 6, addButton(), edit, delete, load, save), list, summary);
+        VBox moves = new VBox(6, help, symbolButtons(), new FlowPane(6, 6, addButton(), edit, delete), list);
         VBox.setVgrow(list, Priority.ALWAYS);
+        Label notesHelp = new Label("Game notes apply to the whole game; phase notes follow the selected position. "
+                + "Edits remain in memory until Save annotations. Clear an editor to remove its note.");
+        notesHelp.setWrapText(true);
+        HBox editors = new HBox(10,
+                noteEditor(gameNotes, gameHeading, gameError, "game-notes", false),
+                noteEditor(phaseNotes, phaseHeading, phaseError, "phase-notes", true));
+        editors.getChildren().forEach(editor -> HBox.setHgrow(editor, Priority.ALWAYS));
+        VBox notes = new VBox(6, notesHelp, editors);
+        VBox.setVgrow(editors, Priority.ALWAYS);
+        TabPane sections = new TabPane(new Tab("Move annotations", moves), new Tab("Notes", notes));
+        sections.setId("annotation-sections");
+        sections.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
+        sections.setMinHeight(0);
+        getChildren().addAll(new FlowPane(6, 6, load, save), sections, summary);
+        VBox.setVgrow(sections, Priority.ALWAYS);
+    }
+
+    private VBox noteEditor(TextArea editor, Label heading, Label error, String id, boolean phase) {
+        heading.setWrapText(true);
+        heading.setLabelFor(editor);
+        heading.setId(id + "-heading");
+        editor.setId(id);
+        editor.setAccessibleText(phase ? "Phase notes" : "Game notes");
+        editor.setPromptText(phase ? "Notes for this phase..." : "Notes for the whole game...");
+        editor.setWrapText(true);
+        editor.setPrefRowCount(4);
+        editor.setPrefColumnCount(20);
+        editor.setMinHeight(60);
+        editor.disableProperty().bind(unavailable.or(busy));
+        error.setId(id + "-error");
+        error.setStyle("-fx-text-fill: #a00000;");
+        error.setWrapText(true);
+        error.visibleProperty().bind(error.textProperty().isNotEmpty());
+        error.managedProperty().bind(error.visibleProperty());
+        editor.setTextFormatter(new TextFormatter<String>(change -> {
+            if (change.getControlNewText().length() > MoveNotes.MAX_TEXT) {
+                error.setText("Limit: " + MoveNotes.MAX_TEXT + " characters. The edit was not applied.");
+                return null;
+            }
+            error.setText("");
+            return change;
+        }));
+        editor.focusedProperty().addListener((observable, old, focused) -> {
+            if (focused)
+                pause.run();
+        });
+        editor.textProperty().addListener((observable, old, text) -> {
+            if (refreshingNotes || book == null)
+                return;
+            pause.run();
+            boolean changed = phase ? book.notes.setPhaseNote(turn, text) : book.notes.setGameNote(text);
+            if (changed) {
+                book.dirty = true;
+                refreshSummary();
+            }
+        });
+        Label count = new Label();
+        count.textProperty().bind(Bindings.length(editor.textProperty()).asString("%d / " + MoveNotes.MAX_TEXT));
+        VBox box = new VBox(4, heading, editor, error, count);
+        box.setMinWidth(0);
+        box.setMaxWidth(Double.MAX_VALUE);
+        VBox.setVgrow(editor, Priority.ALWAYS);
+        return box;
     }
 
     public ReadOnlyStringProperty tabTitleProperty() { return tabTitle; }
@@ -267,12 +338,14 @@ public final class MoveAnnotations extends VBox {
         try {
             MoveNotes.Content loaded = book.notes.read(file.toPath());
             if (book.dirty && confirm("Replace unsaved annotations?",
-                    "Loading will replace this game's current annotations.", ButtonType.YES, ButtonType.CANCEL)
+                    "Loading will replace this game's move annotations, game notes and phase notes.",
+                    ButtonType.YES, ButtonType.CANCEL)
                     != ButtonType.YES)
                 return;
             book.notes.replace(loaded);
             book.file = file.toPath().toAbsolutePath();
             book.dirty = false;
+            editorBook = null;
             refresh();
         } catch (IOException | IllegalArgumentException exception) {
             failure.accept("Unable to load annotations", exception);
@@ -313,8 +386,8 @@ public final class MoveAnnotations extends VBox {
         if (unsaved.isEmpty()) return true;
         ButtonType saveAll = new ButtonType("Save all", ButtonBar.ButtonData.YES);
         ButtonType discard = new ButtonType("Discard", ButtonBar.ButtonData.NO);
-        ButtonType result = confirm("Unsaved move annotations",
-                unsaved.size() + " game(s) have unsaved annotations.", saveAll, discard, ButtonType.CANCEL);
+        ButtonType result = confirm("Unsaved annotations and notes",
+                unsaved.size() + " game(s) have unsaved annotations or notes.", saveAll, discard, ButtonType.CANCEL);
         if (result == discard) return true;
         if (result != saveAll) return false;
         for (Book target : unsaved)
@@ -324,21 +397,51 @@ public final class MoveAnnotations extends VBox {
 
     private void refresh() {
         list.getItems().setAll(book.notes.entries().stream().filter(note -> note.turn() == turn).toList());
+        refreshingNotes = true;
+        try {
+            gameHeading.setText("Game notes - " + book.title);
+            var position = history.positions().get(turn);
+            phaseHeading.setText("Phase notes - " + position.moment().year() + " "
+                    + position.moment().gamePhase().name().replace('_', ' ')
+                    + (position.terminal() ? " [final]" : ""));
+            showNote(gameNotes, book.notes.gameNote(), editorBook != book);
+            showNote(phaseNotes, book.notes.phaseNote(turn), editorBook != book || editorTurn != turn);
+            editorBook = book;
+            editorTurn = turn;
+            gameError.setText("");
+            phaseError.setText("");
+        } finally {
+            refreshingNotes = false;
+        }
         refreshStatus();
     }
 
+    private static void showNote(TextArea editor, String text, boolean contextChanged) {
+        // Reset undo even when different games or phases contain identical text.
+        if (contextChanged)
+            editor.clear();
+        if (contextChanged || !editor.getText().equals(text))
+            editor.setText(text);
+    }
+
     private void refreshStatus() {
-        int notes = list.getItems().size();
-        Map<String, MoveNotes.Symbol> symbols = book.notes.symbols(turn);
-        tabTitle.set("My annotations (" + (notes + symbols.size()) + ")" + (book.dirty ? " *" : ""));
-        summary.setText(notes + " text note(s), " + symbols.size() + " symbol(s) this turn; "
-                + book.notes.entries().size() + " text note(s), " + book.notes.marks().size()
-                + " symbol(s) in this game. "
-                + (book.dirty ? "Unsaved changes. " : "")
-                + (book.file == null ? "No annotation file saved or loaded." : book.file.toString()));
+        refreshSummary();
         refreshSymbolButtons();
         list.refresh();
-        symbolsChanged.accept(symbols);
+        symbolsChanged.accept(book.notes.symbols(turn));
+    }
+
+    private void refreshSummary() {
+        int notes = list.getItems().size();
+        Map<String, MoveNotes.Symbol> symbols = book.notes.symbols(turn);
+        int generalNotes = (book.notes.gameNote().isEmpty() ? 0 : 1) + (book.notes.phaseNote(turn).isEmpty() ? 0 : 1);
+        tabTitle.set("My annotations (" + (notes + symbols.size() + generalNotes) + ")" + (book.dirty ? " *" : ""));
+        summary.setText(notes + " text note(s), " + symbols.size() + " symbol(s) this turn; "
+                + book.notes.entries().size() + " text note(s), " + book.notes.marks().size()
+                + " symbol(s) in this game. Game notes: " + (book.notes.gameNote().isEmpty() ? "none" : "present")
+                + "; phase notes: " + book.notes.phaseNotes().size() + " phase(s). "
+                + (book.dirty ? "Unsaved changes. " : "")
+                + (book.file == null ? "No annotation file saved or loaded." : book.file.toString()));
     }
 
     private DiplomacyText.Content describe(List<String> keys) {
@@ -367,7 +470,7 @@ public final class MoveAnnotations extends VBox {
         FileChooser chooser = new FileChooser();
         chooser.setTitle(title);
         chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(
-                "JReferee move annotations", "*.notes.json"));
+                "JReferee annotations and notes", "*.notes.json"));
         return chooser;
     }
 
