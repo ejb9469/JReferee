@@ -18,6 +18,7 @@ import javafx.beans.property.SimpleBooleanProperty;
 import javafx.beans.property.ObjectProperty;
 import javafx.beans.property.SimpleObjectProperty;
 import javafx.concurrent.Task;
+import javafx.collections.ListChangeListener;
 import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
@@ -121,6 +122,8 @@ public final class DipToolViewer extends Application {
     private VBox catalogPane;
     private TreeItem<Entry> databaseHistory;
     private TreeItem<Entry> loadedArchive;
+    private GameHistory.Submission selectionAnchor;
+    private boolean selectingMapOrders;
 
     public static void main(String[] args) {
         launch(args);
@@ -130,7 +133,7 @@ public final class DipToolViewer extends Application {
     public void start(Stage stage) {
         this.stage = stage;
         try {
-            map = new DiplomacyMap(this::inspect);
+            map = new DiplomacyMap(this::inspect, this::selectMapOrders);
         } catch (IOException exception) {
             failure("Unable to open the map", exception);
             Platform.exit();
@@ -197,9 +200,14 @@ public final class DipToolViewer extends Application {
         orders.getColumns().add(order);
         orders.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
         orders.getSelectionModel().selectedItemProperty().addListener((observable, old, item) -> {
+            if (!selectingMapOrders)
+                selectionAnchor = item;
             if (item != null && item.origin() != null)
                 map.select(item.origin());
         });
+        orders.getSelectionModel().getSelectedItems().addListener(
+                (ListChangeListener<GameHistory.Submission>) change ->
+                        map.showOrderSelection(orders.getSelectionModel().getSelectedItems()));
 
         Slider zoom = new Slider(1, 3, 1);
         zoom.setPrefWidth(100);
@@ -268,7 +276,7 @@ public final class DipToolViewer extends Application {
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
                             + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
                             + "Browses JReferee SQLite catalogs without modifying them.\n"
-                            + "Reported results appear beneath their orders in the Orders tab.\n");
+                            + "Reported non-retreat results appear beneath their orders in the Orders tab.\n");
             for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values())
                 help.symbol(symbol).text("  ");
             help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C.");
@@ -656,7 +664,10 @@ public final class DipToolViewer extends Application {
                 .text(current.getParent().getValue().label() + "  /  " + turnLabel(position) + "\n\n");
         Map<GameHistory.Submission, List<GameHistory.Annotation>> results = new LinkedHashMap<>();
         List<GameHistory.Annotation> unmatched = new ArrayList<>();
+        boolean showResults = !position.moment().gamePhase().isRetreat();
         for (var result : position.annotations()) {
+            if (!showResults || result.retreatOrder())
+                continue;
             GameHistory.Submission order = matchingOrder(position, result);
             if (order == null)
                 unmatched.add(result);
@@ -667,7 +678,8 @@ public final class DipToolViewer extends Application {
             var nationOrders = position.orders().stream().filter(order -> order.owner() == nation).toList();
             for (var order : nationOrders) {
                 text.text(readableOrder(order)).symbolSuffix(annotations.symbol(order)).text("\n");
-                for (var result : results.getOrDefault(order, List.of()))
+                var orderResults = results.getOrDefault(order, List.of());
+                for (var result : orderResults)
                     text.text("\t" + resultText(position, result).replace("\n", "\n\t") + "\n");
             }
             if (!nationOrders.isEmpty())
@@ -679,11 +691,11 @@ public final class DipToolViewer extends Application {
             text.text("\nOther results / notes (no unique submitted order):\n");
             for (var result : unmatched)
                 text.text("\t" + DiplomacyText.countryName(result.nation()) + " "
-                        + Objects.toString(result.origin(), "-") + (result.retreatOrder() ? " (retreat)" : "")
+                        + Objects.toString(result.origin(), "-")
                         + ": " + resultText(position, result).replace("\n", "\n\t") + "\n");
         }
-        if (position.annotations().isEmpty())
-            text.text("No outcome annotations supplied.");
+        if (showResults && position.annotations().isEmpty())
+            text.text("No source outcome annotations supplied.");
         orderText.setContent(text);
     }
 
@@ -705,12 +717,54 @@ public final class DipToolViewer extends Application {
     }
 
     private static String resultText(GameHistory.Position position, GameHistory.Annotation result) {
-        String verdict = result.successful() == null
+        Boolean successful = result.successful();
+        String verdict = successful == null
                 ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
                 ? "NOTE" : "UNREPORTED")
-                : result.successful() ? "SUCCESS" : "FAILED";
+                : successful ? "SUCCESS" : "FAILED";
         return verdict + " - " + Objects.toString(result.reason(), "No reason supplied")
                 .replace("\r\n", "\n").replace('\r', '\n');
+    }
+
+    private void selectMapOrders(DiplomacyMap.OrderSelection request) {
+        if (current == null || busy.get())
+            return;
+        pause();
+        var model = orders.getSelectionModel();
+        List<Integer> indices = new ArrayList<>();
+        for (int index = 0; index < orders.getItems().size(); index++)
+            if (request.orders().contains(orders.getItems().get(index)))
+                indices.add(index);
+        if (indices.isEmpty()) {
+            if (!request.toggle() && !request.range()) {
+                model.clearSelection();
+                selectionAnchor = null;
+            }
+            return;
+        }
+        int target = indices.getFirst();
+        int anchor = orders.getItems().indexOf(selectionAnchor);
+        boolean remove = model.getSelectedIndices().containsAll(indices);
+        selectingMapOrders = true;
+        try {
+            if (!request.toggle())
+                model.clearSelection();
+            if (request.range() && anchor >= 0) {
+                model.selectRange(Math.min(anchor, target), Math.max(anchor, target) + 1);
+            } else {
+                for (int index : indices)
+                    if (request.toggle() && !request.range() && remove)
+                        model.clearSelection(index);
+                    else
+                        model.select(index);
+            }
+            if (!request.range() || anchor < 0)
+                selectionAnchor = orders.getItems().get(target);
+            orders.getFocusModel().focus(target);
+            orders.scrollTo(target);
+        } finally {
+            selectingMapOrders = false;
+        }
     }
 
     private void inspect(Province province) {
@@ -771,7 +825,11 @@ public final class DipToolViewer extends Application {
                     DiplomacyText.countryName(nation), units, partial ? ">=" : "", centers));
         }
         text.append("\nA = army; F = fleet. Dashed red tokens are dislodged units.\n")
+                .append("Click units to select their orders for annotations. Ctrl/Cmd-click toggles units; ")
+                .append("Shift-click selects a range in the Order list. Orange outlines show selected units.\n")
                 .append("Arrows show submitted orders; dashed S/C arrows mark support/convoy destinations.\n")
+                .append("Pink arrows mark retreats; other arrows use their nation's color. A circled X marks a disband.\n")
+                .append("Retreat orders are shown without outcome messages.\n")
                 .append("Reported outcomes appear beneath their orders in Orders; an arrow does not imply success.\n");
         if (partial)
             text.append("Center ownership is partially reported; counts are lower bounds.\n");
@@ -783,11 +841,11 @@ public final class DipToolViewer extends Application {
             text.append("Final recorded position.\n");
         if (position.status().equals("ARCHIVED"))
             text.append("Archive submissions and verified boards are shown. "
-                    + "Implicit actions appear under Other results / notes in Orders.\n");
+                    + "Implicit non-retreat actions appear under Other results / notes in Orders.\n");
         if (position.status().contains(TrainingReplayLibrary.STATUS))
             text.append("Bootstrap snapshots: provenance, manifest, request and history receipts checked.\n")
                     .append("Replay was verified during collection. The viewer does not re-adjudicate these games.\n")
-                    .append("Implicit actions appear under Other results / notes in Orders.\n");
+                    .append("Implicit non-retreat actions appear under Other results / notes in Orders.\n");
         return text.toString();
     }
 
