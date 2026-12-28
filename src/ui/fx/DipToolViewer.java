@@ -53,7 +53,9 @@ import java.util.function.Consumer;
 public final class DipToolViewer extends Application {
 
     private record ArchiveGame(ReplayArchive archive, ReplayArchive.Item item) {}
-    private record CatalogGame(Path database, String id) {}
+    private record CatalogGame(Path database, String id) {
+        String annotationId() { return "catalog:" + database.toAbsolutePath().normalize().toUri() + "#" + id; }
+    }
 
     private record TrainingFilter(Integer round, Long seed) {
         static TrainingFilter parse(String roundText, String seedText) {
@@ -156,6 +158,7 @@ public final class DipToolViewer extends Application {
             if (selectedProvince != null)
                 inspect(selectedProvince);
         });
+        annotations.setOnSandboxChanged(this::refreshSandboxLabel);
         stage.setOnCloseRequest(event -> {
             if (busy.get()) {
                 status.setText("Please wait for the current operation to finish before closing.");
@@ -619,7 +622,7 @@ public final class DipToolViewer extends Application {
             return;
         }
         background("Opening " + game.displayTitle(), () -> currentLibrary.load(game.id()), loaded -> {
-            addHistory(loaded.title(), loaded.history());
+            addHistory(loaded.title(), loaded.history(), key.annotationId());
             catalogGames.put(key, current.getParent());
         });
     }
@@ -632,6 +635,10 @@ public final class DipToolViewer extends Application {
 
     /** Adds an imported or locally recorded history; call on the FX application thread. */
     public void addHistory(String title, GameHistory history) {
+        addHistory(title, history, "recorded:" + title);
+    }
+
+    private void addHistory(String title, GameHistory history, String annotationId) {
         if (!Platform.isFxApplicationThread())
             throw new IllegalStateException("addHistory must run on the JavaFX application thread");
         Objects.requireNonNull(title);
@@ -639,6 +646,7 @@ public final class DipToolViewer extends Application {
         pause();
         TreeItem<Entry> game = new TreeItem<>(new Entry(title, history, -1),
                 new Rectangle(11, 9, Color.DARKGREEN));
+        annotationContexts.put(game, annotationId);
         for (int index = 0; index < history.positions().size(); index++)
             game.getChildren().add(new TreeItem<>(new Entry(
                     turnLabel(history.positions().get(index)), history, index),
@@ -710,6 +718,7 @@ public final class DipToolViewer extends Application {
     private void loadArchiveGame(TreeItem<Entry> item) {
         ArchiveGame source = item.getValue().archiveGame();
         background("Loading " + item.getValue().label(), () -> source.archive().load(source.item()), history -> {
+            annotationContexts.put(item, "archive:" + source.item().directory().toAbsolutePath().normalize().toUri());
             List<TreeItem<Entry>> turns = new ArrayList<>();
             for (int index = 0; index < history.positions().size(); index++)
                 turns.add(new TreeItem<>(new Entry(turnLabel(history.positions().get(index)), history, index),
@@ -765,6 +774,15 @@ public final class DipToolViewer extends Application {
 
     private static String sandboxLabel(Sandbox sandbox) {
         return sandbox.title() + (sandbox.dirty() ? " *" : "") + " [sandbox]";
+    }
+
+    private void refreshSandboxLabel(Sandbox sandbox) {
+        sandboxes.forEach((item, document) -> {
+            if (document == sandbox)
+                item.setValue(new Entry(sandboxLabel(sandbox), sandbox.history(), -1));
+        });
+        if (activeSandbox() == sandbox)
+            stage.setTitle("JReferee - " + sandboxLabel(sandbox) + "  /  " + turnLabel(position()));
     }
 
     private void refreshSandboxInput() {
@@ -849,7 +867,6 @@ public final class DipToolViewer extends Application {
     }
 
     private void sandboxChanged(Sandbox sandbox) {
-        annotations.reviseSandbox(sandbox.history());
         TreeItem<Entry> game = current.getParent();
         game.setValue(new Entry(sandboxLabel(sandbox), sandbox.history(), -1));
         for (int index = 0; index < sandbox.history().positions().size(); index++) {
@@ -917,7 +934,7 @@ public final class DipToolViewer extends Application {
 
     private boolean saveSandbox(Sandbox sandbox) {
         pause();
-        FileChooser chooser = sandboxChooser("Save sandbox phase history and orders");
+        FileChooser chooser = sandboxChooser("Save sandbox with annotations and notes");
         chooser.setInitialFileName(sandbox.file() == null ? "sandbox.sandbox.json"
                 : sandbox.file().getFileName().toString());
         if (sandbox.file() != null && Files.isDirectory(sandbox.file().getParent()))
@@ -938,15 +955,11 @@ public final class DipToolViewer extends Application {
         }
         try {
             sandbox.write(path);
-            sandboxes.forEach((item, document) -> {
-                if (document == sandbox)
-                    item.setValue(new Entry(sandboxLabel(sandbox), sandbox.history(), -1));
-            });
-            if (activeSandbox() == sandbox) {
-                stage.setTitle("JReferee - " + sandboxLabel(sandbox));
+            refreshSandboxLabel(sandbox);
+            annotations.sandboxSaved(sandbox);
+            if (activeSandbox() == sandbox)
                 refreshMoveText();
-            }
-            status.setText("Saved sandbox: " + path + " | Save annotations separately for notes and symbols.");
+            status.setText("Saved sandbox with all annotations and notes: " + path);
             return true;
         } catch (IOException | IllegalArgumentException exception) {
             failure("Unable to save sandbox", exception);
@@ -992,9 +1005,10 @@ public final class DipToolViewer extends Application {
         background("Exporting sandbox", () -> {
             String id = sandbox.export(path);
             GameLibrary exported = new GameLibrary(path);
-            return exported.load(id);
+            return Map.entry(new CatalogGame(exported.path(), id), exported.load(id));
         }, loaded -> {
-            addHistory(loaded.title(), loaded.history());
+            addHistory(loaded.getValue().title(), loaded.getValue().history(), loaded.getKey().annotationId());
+            catalogGames.put(loaded.getKey(), current.getParent());
             status.setText("Exported read-only snapshot to " + path + ". The editable sandbox remains in the game tree.");
         });
     }
@@ -1007,7 +1021,8 @@ public final class DipToolViewer extends Application {
         ButtonType saveAll = new ButtonType("Save all", ButtonBar.ButtonData.YES);
         ButtonType discard = new ButtonType("Discard", ButtonBar.ButtonData.NO);
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION,
-                unsaved.size() + " sandbox(es) have unsaved phases or orders.", saveAll, discard, ButtonType.CANCEL);
+                unsaved.size() + " sandbox(es) have unsaved phases, orders or annotations.",
+                saveAll, discard, ButtonType.CANCEL);
         alert.initOwner(stage);
         alert.setHeaderText("Unsaved sandboxes");
         ButtonType answer = alert.showAndWait().orElse(ButtonType.CANCEL);
@@ -1035,9 +1050,11 @@ public final class DipToolViewer extends Application {
         orders.getItems().setAll(position.orders());
         map.show(position);
         Sandbox sandbox = activeSandbox();
-        annotations.show(item.getParent().getValue().label(), item.getValue().history(), item.getValue().index(),
-                sandbox == null ? annotationContexts.computeIfAbsent(item.getParent(), key -> UUID.randomUUID().toString())
-                        : sandbox.id().toString());
+        if (sandbox == null)
+            annotations.show(item.getParent().getValue().label(), item.getValue().history(), item.getValue().index(),
+                    Objects.requireNonNull(annotationContexts.get(item.getParent()), "Game annotation identity"));
+        else
+            annotations.showSandbox(sandbox, item.getValue().index());
         refreshSandboxInput();
         orders.setPlaceholder(new Label(position.ordersKnown()
                 ? "No submitted orders." : "Orders are unavailable for this position."));
@@ -1118,7 +1135,7 @@ public final class DipToolViewer extends Application {
         Boolean successful = result.successful();
         String verdict = successful == null
                 ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
-                ? "NOTE" : "UNREPORTED")
+                        ? "NOTE" : "UNREPORTED")
                 : successful ? "SUCCESS" : "FAILED";
         return verdict + " - " + Objects.toString(result.reason(), "No reason supplied")
                 .replace("\r\n", "\n").replace('\r', '\n');
@@ -1239,8 +1256,8 @@ public final class DipToolViewer extends Application {
         if (position.terminal())
             text.append("Final recorded position.\n");
         if (position.status().equals("ARCHIVED"))
-            text.append("Archive submissions and verified boards are shown. ")
-                    .append("Implicit non-retreat actions appear under Other results / notes in Orders.\n");
+            text.append("Archive submissions and verified boards are shown. "
+                    + "Implicit non-retreat actions appear under Other results / notes in Orders.\n");
         if (position.status().contains(TrainingReplayLibrary.STATUS))
             text.append("Bootstrap snapshots: provenance, manifest, request and history receipts checked.\n")
                     .append("Replay was verified during collection. The viewer does not re-adjudicate these games.\n")

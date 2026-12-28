@@ -31,7 +31,8 @@ import static io.training.SelfPlayFiles.object;
 
 /** An editable current phase with a replayable history of adjudicated orders. */
 public final class Sandbox {
-    private static final String SCHEMA = "jreferee-sandbox-v2";
+    private static final String SCHEMA = "jreferee-sandbox-v3";
+    private static final String HISTORY_SCHEMA = "jreferee-sandbox-v2";
     private static final String LEGACY_SCHEMA = "jreferee-sandbox-v1";
     private static final String RULESET = "jreferee-sandbox:SZYKMAN_JUSTICE:"
             + adjudication.Justice.NUM_TRIALS_DEFAULT + ":" + adjudication.Justice.SHUFFLE_SEED_DEFAULT;
@@ -42,6 +43,8 @@ public final class Sandbox {
     private final UUID id;
     private final String title;
     private GameHistory history;
+    private MoveNotes annotations;
+    private MoveNotes.Content savedAnnotations;
     private GameState state;
     private Path file;
     private boolean dirty;
@@ -61,6 +64,8 @@ public final class Sandbox {
         history = new GameHistory(RULESET, List.of(new GameHistory.Position(null, "SANDBOX",
                 initial.moment(), initial.board(), List.of(), List.of(), Map.of(),
                 true, true, false, initial.reportedCenters(), null)));
+        annotations = new MoveNotes(history, "sandbox:" + id);
+        savedAnnotations = annotations.content();
     }
 
     public static Sandbox create(String title, GameHistory.Position position) {
@@ -73,7 +78,9 @@ public final class Sandbox {
     public String title() { return title; }
     public GameHistory history() { return history; }
     public Path file() { return file; }
-    public boolean dirty() { return dirty; }
+    public MoveNotes annotations() { return annotations; }
+    public boolean annotationsDirty() { return !annotations.content().equals(savedAnnotations); }
+    public boolean dirty() { return dirty || annotationsDirty(); }
     public Province origin() { return origin; }
     public GameHistory.Position position() { return history.positions().getLast(); }
     public boolean isRetreat() { return state instanceof GameState_Retreats; }
@@ -285,8 +292,13 @@ public final class Sandbox {
         positions.set(positions.size() - 1, new GameHistory.Position(null, "SANDBOX",
                 before.moment(), before.board(), orders, List.of(), before.dislodged(), true, true, false,
                 before.reportedCenters(), null));
-        history = new GameHistory(history.rulesetId(), positions);
+        updateHistory(new GameHistory(history.rulesetId(), positions));
         dirty = true;
+    }
+
+    private void updateHistory(GameHistory next) {
+        annotations = annotations.rebase(history, next);
+        history = next;
     }
 
     private boolean legalRetreat(UnitId unit, Province destination) {
@@ -385,7 +397,7 @@ public final class Sandbox {
                 true, true, false));
         positions.add(new GameHistory.Position(null, "SANDBOX", after.moment(), after.board(),
                 List.of(), List.of(), after.dislodged(), true, true, false));
-        history = new GameHistory(history.rulesetId(), positions);
+        updateHistory(new GameHistory(history.rulesetId(), positions));
         state = next;
         dirty = true;
     }
@@ -401,6 +413,7 @@ public final class Sandbox {
         Sandbox sandbox = new Sandbox(UUID.fromString(JSON.string(root.get("id"), "$.id")),
                 JSON.string(root.get("title"), "$.title"), saved.positions().getFirst());
         sandbox.history = new GameHistory(saved.rulesetId(), sandbox.history.positions());
+        sandbox.annotations = new MoveNotes(sandbox.history, "sandbox:" + sandbox.id);
         // Replay restores retreat restrictions and winter state that board snapshots cannot supply.
         for (int index = 0; index < saved.positions().size(); index++) {
             var frame = saved.positions().get(index);
@@ -416,6 +429,9 @@ public final class Sandbox {
                 throw new IllegalArgumentException("Sandbox replay differs at phase " + (index + 1)
                         + "; its saved position or results cannot be reproduced.");
         }
+        if (SCHEMA.equals(root.get("schema")))
+            sandbox.annotations.replace(sandbox.annotations.decode(root.get("annotations")));
+        sandbox.savedAnnotations = sandbox.annotations.content();
         sandbox.file = path.toAbsolutePath().normalize();
         sandbox.dirty = false;
         return sandbox;
@@ -430,7 +446,8 @@ public final class Sandbox {
             throw new IOException("Sandbox files must be at most 4 MiB.");
         String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var root = JSON.object(JsonReader.read(text), "$");
-        if (!SCHEMA.equals(root.get("schema")) && !LEGACY_SCHEMA.equals(root.get("schema")))
+        if (!SCHEMA.equals(root.get("schema")) && !HISTORY_SCHEMA.equals(root.get("schema"))
+                && !LEGACY_SCHEMA.equals(root.get("schema")))
             throw new IllegalArgumentException("Expected an editable .sandbox.json file.");
         return root;
     }
@@ -443,7 +460,8 @@ public final class Sandbox {
                 && !id.toString().equals(readDocument(target).get("id")))
             throw new IOException("That file belongs to another sandbox. Choose a different filename.");
         byte[] bytes = json(object("schema", SCHEMA, "engineRuleset", RULESET, "id", id.toString(), "title", title,
-                "history", JsonReader.read(GameHistoryJson.write(history)))).getBytes(StandardCharsets.UTF_8);
+                "history", JsonReader.read(GameHistoryJson.write(history)),
+                "annotations", annotations.encode())).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES)
             throw new IOException("Sandbox files must be at most 4 MiB.");
         Path temporary = Files.createTempFile(target.getParent(), ".jreferee-sandbox-", ".tmp");
@@ -458,6 +476,7 @@ public final class Sandbox {
             Files.deleteIfExists(temporary);
         }
         file = target;
+        savedAnnotations = annotations.content();
         dirty = false;
     }
 

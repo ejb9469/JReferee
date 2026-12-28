@@ -16,10 +16,11 @@ import java.util.*;
 import static io.training.SelfPlayFiles.json;
 import static io.training.SelfPlayFiles.object;
 
-/** Game, phase, move and chess annotations stored separately from a recorded game. */
+/** Game, phase, move and chess annotations for one game. */
 public final class MoveNotes {
 
-    private static final String SCHEMA = "jreferee-move-notes-v3";
+    private static final String SCHEMA = "jreferee-move-notes-v4";
+    private static final String GENERAL_SCHEMA = "jreferee-move-notes-v3";
     private static final String SYMBOL_SCHEMA = "jreferee-move-notes-v2";
     private static final String LEGACY_SCHEMA = "jreferee-move-notes-v1";
     private static final int MAX_BYTES = 4 * 1024 * 1024;
@@ -93,6 +94,7 @@ public final class MoveNotes {
     }
 
     private final String fingerprint;
+    private final String gameId;
     private final List<Set<String>> orders;
     private final List<Note> notes = new ArrayList<>();
     private final Map<Target, Symbol> marks = new LinkedHashMap<>();
@@ -100,6 +102,10 @@ public final class MoveNotes {
     private final Map<Integer, String> phaseNotes = new TreeMap<>();
 
     public MoveNotes(GameHistory history) {
+        this(history, "");
+    }
+
+    public MoveNotes(GameHistory history, String gameId) {
         orders = history.positions().stream().map(position -> {
             Set<String> keys = new HashSet<>();
             position.orders().forEach(order -> keys.add(key(order)));
@@ -123,9 +129,23 @@ public final class MoveNotes {
         // Parser-generated unit UUIDs and display labels can change on reopening.
         fingerprint = Fingerprints.sha256Hex(json(object("ruleset", history.rulesetId(), "frames", frames))
                 .getBytes(StandardCharsets.UTF_8));
+        this.gameId = Objects.requireNonNull(gameId).isBlank() ? "history:" + fingerprint : gameId;
     }
 
     public String fingerprint() { return fingerprint; }
+    public String gameId() { return gameId; }
+    public Content content() { return new Content(entries(), marks(), gameNote, phaseNotes()); }
+
+    public String fileName(String title) {
+        String name = title.replaceAll("[^A-Za-z0-9_-]+", "-").replaceAll("^-+|-+$", "");
+        if (name.isEmpty())
+            name = "game";
+        if (name.length() > 70)
+            name = name.substring(0, 70);
+        return name + "-" + Fingerprints.sha256Hex(gameId.getBytes(StandardCharsets.UTF_8)).substring(0, 12)
+                + ".notes.json";
+    }
+
     public List<Note> entries() { return List.copyOf(notes); }
     public String gameNote() { return gameNote; }
     public Map<Integer, String> phaseNotes() { return Map.copyOf(phaseNotes); }
@@ -247,7 +267,37 @@ public final class MoveNotes {
             throw new IllegalArgumentException("An annotation refers to a missing recorded phase.");
     }
 
-    public Content read(Path path) throws IOException {
+    /** Keeps annotations attached to their issuing units as sandbox orders change. */
+    MoveNotes rebase(GameHistory before, GameHistory next) {
+        if (next.positions().size() < before.positions().size())
+            throw new IllegalArgumentException("Sandbox history cannot lose recorded phases.");
+        Map<Integer, Map<String, String>> keysByTurn = new HashMap<>();
+        for (int index = 0; index < before.positions().size(); index++) {
+            Map<String, String> keys = new HashMap<>();
+            for (var oldOrder : before.positions().get(index).orders())
+                for (var newOrder : next.positions().get(index).orders())
+                    if (oldOrder.owner() == newOrder.owner() && oldOrder.unitType() == newOrder.unitType()
+                            && Province.equalsIgnoreCoast(oldOrder.origin(), newOrder.origin()))
+                        keys.put(key(oldOrder), key(newOrder));
+            keysByTurn.put(index, keys);
+        }
+        List<Note> revisedNotes = new ArrayList<>();
+        for (Note note : notes) {
+            var targets = note.orders().stream().map(keysByTurn.get(note.turn())::get)
+                    .filter(Objects::nonNull).distinct().toList();
+            if (!targets.isEmpty())
+                revisedNotes.add(new Note(note.id(), note.turn(), targets, note.text()));
+        }
+        var revisedMarks = marks().stream()
+                .filter(mark -> keysByTurn.get(mark.turn()).containsKey(mark.order()))
+                .map(mark -> new Mark(mark.turn(), keysByTurn.get(mark.turn()).get(mark.order()),
+                        mark.symbol())).toList();
+        MoveNotes revised = new MoveNotes(next, gameId);
+        revised.replace(new Content(revisedNotes, revisedMarks, gameNote, phaseNotes));
+        return revised;
+    }
+
+    private static Map<String, Object> readDocument(Path path) throws IOException {
         byte[] bytes;
         try (var input = Files.newInputStream(path)) {
             bytes = input.readNBytes(MAX_BYTES + 1);
@@ -255,11 +305,18 @@ public final class MoveNotes {
         if (bytes.length > MAX_BYTES)
             throw new IOException("Annotation files must be at most 4 MiB.");
         String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
-        var root = JSON.object(JsonReader.read(text), "$");
+        return JSON.object(JsonReader.read(text), "$");
+    }
+
+    public Content read(Path path) throws IOException {
+        return decode(readDocument(path));
+    }
+
+    Content decode(Object document) {
+        var root = JSON.object(document, "$");
+        checkGame(root);
         boolean legacy = LEGACY_SCHEMA.equals(root.get("schema"));
-        boolean current = SCHEMA.equals(root.get("schema"));
-        if (!legacy && !current && !SYMBOL_SCHEMA.equals(root.get("schema")))
-            throw new IllegalArgumentException("This is not a JReferee move-annotation file.");
+        boolean general = SCHEMA.equals(root.get("schema")) || GENERAL_SCHEMA.equals(root.get("schema"));
         if (!fingerprint.equals(root.get("historySha256")))
             throw new IllegalArgumentException("These annotations belong to a different or changed game history.");
         List<Note> loaded = new ArrayList<>();
@@ -292,7 +349,7 @@ public final class MoveNotes {
         }
         String loadedGameNote = "";
         Map<Integer, String> loadedPhaseNotes = new TreeMap<>();
-        if (current) {
+        if (general) {
             loadedGameNote = JSON.string(root.get("gameNote"), "$.gameNote");
             for (Object value : JSON.array(root.get("phaseNotes"), "$.phaseNotes")) {
                 var row = JSON.object(value, "$.phaseNotes[]");
@@ -306,22 +363,37 @@ public final class MoveNotes {
         return new Content(loaded, loadedMarks, loadedGameNote, loadedPhaseNotes);
     }
 
-    public void write(Path path) throws IOException {
-        Path target = path.toAbsolutePath();
-        if (!target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".notes.json"))
-            throw new IOException("Choose a separate .notes.json file.");
-        // Existing destinations must already be annotation files for this history.
-        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
-            read(target);
-        byte[] bytes = json(object("schema", SCHEMA, "historySha256", fingerprint,
+    private void checkGame(Map<String, Object> root) {
+        if (SCHEMA.equals(root.get("schema"))) {
+            if (!gameId.equals(JSON.string(root.get("gameId"), "$.gameId")))
+                throw new IllegalArgumentException("These annotations belong to another game.");
+        } else if (!GENERAL_SCHEMA.equals(root.get("schema")) && !SYMBOL_SCHEMA.equals(root.get("schema"))
+                && !LEGACY_SCHEMA.equals(root.get("schema"))) {
+            throw new IllegalArgumentException("This is not a JReferee move-annotation file.");
+        } else if (!fingerprint.equals(root.get("historySha256"))) {
+            throw new IllegalArgumentException("These annotations belong to a different or changed game history.");
+        }
+    }
+
+    Map<String, Object> encode() {
+        return object("schema", SCHEMA, "gameId", gameId, "historySha256", fingerprint,
                 "gameNote", gameNote,
                 "phaseNotes", phaseNotes.entrySet().stream().map(entry ->
                         object("turn", entry.getKey(), "text", entry.getValue())).toList(),
                 "notes", notes.stream().map(note -> object("id", note.id().toString(),
                         "turn", note.turn(), "orders", note.orders(), "text", note.text())).toList(),
                 "marks", marks().stream().map(mark -> object("turn", mark.turn(),
-                        "order", mark.order(), "symbol", mark.symbol().text())).toList()))
-                .getBytes(StandardCharsets.UTF_8);
+                        "order", mark.order(), "symbol", mark.symbol().text())).toList());
+    }
+
+    public void write(Path path) throws IOException {
+        Path target = path.toAbsolutePath();
+        if (!target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".notes.json"))
+            throw new IOException("Choose a separate .notes.json file.");
+        // A game's sidecar can be updated after its sandbox advances or its orders change.
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS))
+            checkGame(readDocument(target));
+        byte[] bytes = json(encode()).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES)
             throw new IOException("Annotation files must be at most 4 MiB.");
         Path temporary = Files.createTempFile(target.getParent(), ".jreferee-notes-", ".tmp");
