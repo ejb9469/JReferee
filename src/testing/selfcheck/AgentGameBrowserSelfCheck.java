@@ -42,14 +42,18 @@ public final class AgentGameBrowserSelfCheck {
     private AgentGameBrowserSelfCheck() {  }
 
     public static void main(String[] args) throws Exception {
-        recordedGame(false);
-        recordedGame(true);
-        terminalInput();
-        invalidArguments();
-        if (args.length == 1 && args[0].equals("--catalog"))
+        if (args.length == 1 && args[0].equals("--catalog-only")) {
             catalog();
-        else if (args.length != 0)
-            throw new IllegalArgumentException("Usage: AgentGameBrowserSelfCheck [--catalog]");
+        } else {
+            recordedGame(false);
+            recordedGame(true);
+            terminalInput();
+            invalidArguments();
+            if (args.length == 1 && args[0].equals("--catalog"))
+                catalog();
+            else if (args.length != 0)
+                throw new IllegalArgumentException("Usage: AgentGameBrowserSelfCheck [--catalog|--catalog-only]");
+        }
         System.out.println("AgentGameBrowserSelfCheck passed: " + checks + " checks");
     }
 
@@ -204,6 +208,7 @@ public final class AgentGameBrowserSelfCheck {
         try {
             CatalogGame stored;
             CatalogGame web;
+            CatalogGame backstabbr;
             CatalogGame internal;
             GameRunner.Result recorded = fixture(true);
             try (SQLiteCatalogStore store = new SQLiteCatalogStore(database)) {
@@ -216,6 +221,13 @@ public final class AgentGameBrowserSelfCheck {
                 URI webUrl = URI.create("https://webdiplomacy.net/board.php?gameID=17");
                 web = catalog.catalog(new GameSourceReference(GameSource.WEBDIPLOMACY, "browser-selfcheck", webUrl, webUrl),
                         "webDiplomacy fixture", null, webPayload, SourceFingerprints.sha256Hex(webPayload), 5);
+                String backstabbrPayload = BackstabbrParserSelfCheck.bundle();
+                URI backstabbrUrl = URI.create(BackstabbrParserSelfCheck.URL);
+                backstabbr = catalog.catalog(new GameSourceReference(GameSource.BACKSTABBR, "browser-selfcheck",
+                                backstabbrUrl, backstabbrUrl), "Backstabbr fixture", null, backstabbrPayload,
+                        SourceFingerprints.sha256Hex(backstabbrPayload), 3);
+                require(store.findById(backstabbr.id()).orElseThrow().source().source() == GameSource.BACKSTABBR,
+                        "SQLite must retain the new provider identity");
                 internal = catalog.catalog(recorded.record(), recorded.state(), "Recorded fixture", "FINAL - YEAR_LIMIT");
                 require(GameHistoryJson.read(internal.sourcePayload()).equals(
                                 GameHistory.from(recorded.record(), recorded.state(), "FINAL - YEAR_LIMIT")),
@@ -231,7 +243,7 @@ public final class AgentGameBrowserSelfCheck {
                         """).history().positions().getFirst();
                 require(!unknown.ordersKnown() && !unknown.dislodgementsKnown(),
                         "Absent source data must remain unavailable");
-                require(catalog.all().size() == 3, "Provider-local identities must coexist");
+                require(catalog.all().size() == 4, "Provider-local identities must coexist");
             }
             byte[] before = Files.readAllBytes(database);
             try (GameBrowserServer server = new GameBrowserServer(database, 0, ASSETS);
@@ -239,7 +251,7 @@ public final class AgentGameBrowserSelfCheck {
                 server.start();
                 String base = "http://127.0.0.1:" + server.address().getPort();
                 Map<?, ?> listing = object(JsonReader.read(get(client, base, "/api/games")));
-                require(number(listing.get("total")) == 3 && !listing.containsKey("autoSelect"),
+                require(number(listing.get("total")) == 4 && !listing.containsKey("autoSelect"),
                         "Catalog listing behavior changed");
                 Map<?, ?> game = object(JsonReader.read(get(client, base, "/api/game?id=" + stored.id().value())));
                 require(game.get("source").equals("DIPLOBN") && !game.containsKey("scores"),
@@ -273,6 +285,18 @@ public final class AgentGameBrowserSelfCheck {
                 require(unavailable.get("board") == null && unavailable.get("boardError").toString().contains("Multiple units")
                         && object(unavailable.get("investigation")).get("status").equals("INVALID_INPUT"),
                         "A malformed terminal source board must retain its position and an explicit error");
+                Map<?, ?> backstabbrGame = object(JsonReader.read(get(client, base, "/api/game?id=" + backstabbr.id().value())));
+                require(backstabbrGame.get("source").equals("BACKSTABBR")
+                                && array(backstabbrGame.get("phases")).size() == 3,
+                        "Backstabbr catalog decoding failed");
+                Map<?, ?> backstabbrFirst = object(array(backstabbrGame.get("phases")).getFirst());
+                Map<?, ?> backstabbrInvestigation = object(backstabbrFirst.get("investigation"));
+                require(array(backstabbrFirst.get("orders")).size() == 9
+                                && object(array(backstabbrFirst.get("annotations")).get(1)).get("retreatOrder").equals(true),
+                        "Backstabbr browser must retain nested retreat submissions and annotations");
+                require(backstabbrInvestigation.get("contextId").equals("backstabbr-standard-browser-structural-v1")
+                                && object(backstabbrInvestigation.get("resolvedEvents")).get("status").equals("DISABLED"),
+                        "Backstabbr browsing must preserve provenance and avoid local adjudication");
                 Map<?, ?> archived = object(JsonReader.read(get(client, base, "/api/game?id=" + internal.id().value())));
                 require(archived.get("source").equals("JREFEREE_RECORD")
                         && archived.get("rulesetId").equals(recorded.record().rulesetId()),

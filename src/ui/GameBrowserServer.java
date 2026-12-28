@@ -9,6 +9,7 @@ import domain.Nation;
 import domain.Province;
 import game.record.*;
 import io.GameHistoryJson;
+import parsing.backstabbr.BackstabbrParser;
 import parsing.webdiplomacy.WebDiplomacyParser;
 import parsing.diplobn.DiploBNGame;
 import parsing.diplobn.DiploBNParser;
@@ -482,6 +483,7 @@ public final class GameBrowserServer implements AutoCloseable {
                         competition = game.competition();
                 }
                 case "WEBDIPLOMACY" -> history = new WebDiplomacyParser().parse(payload);
+                case "BACKSTABBR" -> history = new BackstabbrParser().parse(payload);
                 case "JREFEREE_RECORD" -> history = GameHistoryJson.read(payload);
                 default -> throw new IllegalArgumentException("Unsupported game source: " + source);
             }
@@ -587,6 +589,7 @@ public final class GameBrowserServer implements AutoCloseable {
         String contextId = rulesetId != null ? rulesetId : switch (source) {
             case "DIPLOBN" -> "diplobn-standard-browser-structural-v1";
             case "WEBDIPLOMACY" -> "webdiplomacy-classic-browser-structural-v1";
+            case "BACKSTABBR" -> "backstabbr-standard-browser-structural-v1";
             default -> "jreferee-browser-structural-v1";
         };
         out.append(",\"investigation\":").append(GameInvestigationJsonWriter.toJson(phase,

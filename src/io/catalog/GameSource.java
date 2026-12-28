@@ -9,6 +9,7 @@ public enum GameSource {
 
     DIPLOBN,
     WEBDIPLOMACY,
+    BACKSTABBR,
     LOCAL_FILE,
     JREFEREE_RECORD
 

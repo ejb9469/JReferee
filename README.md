@@ -80,6 +80,7 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
     - `DBNChecker` — compares a single game's movement outcomes to local adjudication results, in detail; requires a game URL & network access
     - `DBNGameScraper` — populates the games database with games scraped from diplobn; requires a GameID range & network access
     - `WebDiplomacyGameScraper` — acquires public, completed Classic games; an explicit database path can point to a shared catalog
+    - `BackstabbrGameImporter` — imports a public Backstabbr game URL into the shared catalog; see [acquisition and format details](docs/webdip-viewer.md#backstabbr-imports)
     - `DBNTacticsApp` — inspects structural tactical patterns in a single DiploBN game; requires a game URL & network access (does not establish that a tactic succeeded)
     - `BoardViewerApp` — entry point for the graphical board viewer; starts with the standard Spring 1901 position, without a database or trained models
     - `OpeningBrowserApp` — entry point for graphical openings catalog; requires an existing catalog database
@@ -127,7 +128,7 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
     - `execution.GameRunner` — coordinates independent agent decisions, advances the actual game, & records its history
 
 - ### `parsing.*` / `io.*`
-    - `parsing.datc` / `parsing.diplobn` — parsers for DATC fixtures & externally sourced DiploBN games
+    - `parsing.datc` / `parsing.diplobn` / `parsing.backstabbr` — parsers for DATC fixtures & externally sourced games
     - `io.catalog.GameCatalog` — manages imported game identities, metadata, source payloads, & comparison results
     - `io.catalog.CatalogStore` — *interface of* catalog storage; implemented by `persistence.InMemoryCatalogStore` & `persistence.SQLiteCatalogStore`
     - `io.training` — dataset readers/exporters, numeric caches, linear-policy training/evaluation, & persistent self-play archives; Python neural training/export lives separately in `neural/`
@@ -140,7 +141,7 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
 
 - ### `ui.*`
     - `BoardViewerServer` — loopback-only HTTP endpoints at `GET /api/board` & `GET /api/history` for current board state & supplied game history
-    - `GameBrowserServer` — read-only browser for DiploBN, webDiplomacy Classic, and internal snapshot archives in one catalog; recorded-game mode also works without a database
+    - `GameBrowserServer` — read-only browser for DiploBN, webDiplomacy Classic, Backstabbr, and internal snapshot archives in one catalog; recorded-game mode also works without a database
     - `ProposalViewerServer` — local browser interface for candidate orders, policy scores, & optional search diagnostics
     - `BoardSnapshotMapper` / `BoardSnapshotJsonWriter` — dependency-free DTO mapping and JSON serialization for viewer clients
 
