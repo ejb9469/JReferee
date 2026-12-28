@@ -60,6 +60,7 @@ public final class MoveAnnotations extends VBox {
     private int turn;
     private int editorTurn = -1;
     private boolean refreshingNotes;
+    private String context = "";
 
     public MoveAnnotations(TableView<GameHistory.Submission> orders, ObservableBooleanValue busy,
                            Runnable pause, BiConsumer<String, Throwable> failure,
@@ -269,14 +270,55 @@ public final class MoveAnnotations extends VBox {
     }
 
     public void show(String title, GameHistory history, int turn) {
-        if (this.history != history) {
+        show(title, history, turn, "");
+    }
+
+    public void show(String title, GameHistory history, int turn, String context) {
+        if (this.history != history || !this.context.equals(context)) {
             MoveNotes candidate = new MoveNotes(history);
-            book = books.computeIfAbsent(candidate.fingerprint(), key -> new Book(title, candidate));
+            book = books.computeIfAbsent(context + "/" + candidate.fingerprint(), key -> new Book(title, candidate));
             this.history = history;
+            this.context = context;
         }
         this.turn = turn;
         unavailable.set(false);
         refresh();
+    }
+
+    /** Keeps sandbox annotations attached to their issuing units when orders change. */
+    public void reviseSandbox(GameHistory next) {
+        if (context.isEmpty() || next.positions().size() < history.positions().size())
+            throw new IllegalStateException("Select a sandbox before revising its annotations.");
+        Map<Integer, Map<String, String>> keysByTurn = new HashMap<>();
+        for (int index = 0; index < history.positions().size(); index++) {
+            Map<String, String> keys = new HashMap<>();
+            for (var before : history.positions().get(index).orders())
+                for (var after : next.positions().get(index).orders())
+                    if (before.owner() == after.owner() && before.unitType() == after.unitType()
+                            && domain.Province.equalsIgnoreCoast(before.origin(), after.origin()))
+                        keys.put(MoveNotes.key(before), MoveNotes.key(after));
+            keysByTurn.put(index, keys);
+        }
+        List<MoveNotes.Note> notes = new ArrayList<>();
+        for (var note : book.notes.entries()) {
+            Map<String, String> keys = keysByTurn.get(note.turn());
+            var targets = note.orders().stream().map(keys::get).filter(Objects::nonNull).distinct().toList();
+            if (!targets.isEmpty())
+                notes.add(new MoveNotes.Note(note.id(), note.turn(), targets, note.text()));
+        }
+        var marks = book.notes.marks().stream()
+                .filter(mark -> keysByTurn.get(mark.turn()).containsKey(mark.order()))
+                .map(mark -> new MoveNotes.Mark(mark.turn(), keysByTurn.get(mark.turn()).get(mark.order()),
+                        mark.symbol())).toList();
+        MoveNotes revised = new MoveNotes(next);
+        revised.replace(new MoveNotes.Content(notes, marks, book.notes.gameNote(), book.notes.phaseNotes()));
+        Book replacement = new Book(book.title, revised);
+        replacement.dirty = book.dirty || !notes.isEmpty() || !marks.isEmpty()
+                || !revised.gameNote().isEmpty() || !revised.phaseNotes().isEmpty();
+        books.remove(context + "/" + book.notes.fingerprint());
+        books.put(context + "/" + revised.fingerprint(), replacement);
+        book = replacement;
+        history = next;
     }
 
     private void edit(MoveNotes.Note existing) {

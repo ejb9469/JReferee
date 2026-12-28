@@ -1,0 +1,483 @@
+package ui.fx;
+
+import contracts.OrderForms;
+import domain.*;
+import game.*;
+import game.record.GameHistory;
+import game.record.GameRecordBuilder;
+import io.GameHistoryJson;
+import io.catalog.*;
+import io.json.JsonAccess;
+import io.json.JsonReader;
+import io.persistence.SQLiteCatalogStore;
+import phase.UnitId;
+import phase.Order;
+import phase.AdjustmentInput;
+import phase.adjustments.*;
+import phase.retreats.RetreatOrder;
+import phase.retreats.RetreatProcessor;
+
+import java.io.IOException;
+import java.net.URI;
+import java.nio.ByteBuffer;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.sql.SQLException;
+import java.time.Instant;
+import java.util.*;
+
+import static io.training.SelfPlayFiles.json;
+import static io.training.SelfPlayFiles.object;
+
+/** An editable current phase with a replayable history of adjudicated orders. */
+public final class Sandbox {
+    private static final String SCHEMA = "jreferee-sandbox-v2";
+    private static final String LEGACY_SCHEMA = "jreferee-sandbox-v1";
+    private static final String RULESET = "jreferee-sandbox:SZYKMAN_JUSTICE:"
+            + adjudication.Justice.NUM_TRIALS_DEFAULT + ":" + adjudication.Justice.SHUFFLE_SEED_DEFAULT;
+    private static final int MAX_BYTES = 4 * 1024 * 1024;
+    private static final JsonAccess JSON = new JsonAccess(
+            (path, message) -> new IllegalArgumentException(path + ": " + message));
+
+    private final UUID id;
+    private final String title;
+    private GameHistory history;
+    private GameState state;
+    private Path file;
+    private boolean dirty;
+    private Province origin;
+    private Province supported;
+    private OrderType mode = OrderType.MOVE;
+
+    private Sandbox(UUID id, String title, GameHistory.Position initial) {
+        this.id = Objects.requireNonNull(id);
+        this.title = Objects.requireNonNull(title).strip();
+        if (this.title.isEmpty() || this.title.length() > 200)
+            throw new IllegalArgumentException("Sandbox titles must contain 1-200 characters.");
+        if (initial.board() == null || !initial.moment().gamePhase().isMovement()
+                || !initial.dislodged().isEmpty())
+            throw new IllegalArgumentException("Choose a movement position with an available board.");
+        state = new GameState_Movement(initial.moment(), initial.board());
+        history = new GameHistory(RULESET, List.of(new GameHistory.Position(null, "SANDBOX",
+                initial.moment(), initial.board(), List.of(), List.of(), Map.of(),
+                true, true, false, initial.reportedCenters(), null)));
+    }
+
+    public static Sandbox create(String title, GameHistory.Position position) {
+        Sandbox sandbox = new Sandbox(UUID.randomUUID(), title, position);
+        sandbox.dirty = true;
+        return sandbox;
+    }
+
+    public UUID id() { return id; }
+    public String title() { return title; }
+    public GameHistory history() { return history; }
+    public Path file() { return file; }
+    public boolean dirty() { return dirty; }
+    public Province origin() { return origin; }
+    public GameHistory.Position position() { return history.positions().getLast(); }
+    public boolean isRetreat() { return state instanceof GameState_Retreats; }
+    public boolean isAdjustment() { return state instanceof GameState_Adjustments; }
+
+    public String prompt() {
+        if (isRetreat())
+            return origin == null ? "Click a dislodged unit, then its destination; click it again to disband."
+                    : DiplomacyText.unitText(unitAt(origin), origin)
+                    + ": click a legal retreat destination or here to disband. Esc cancels.";
+        if (isAdjustment())
+            return origin == null ? "Click an empty home center to build, or a unit twice to disband. "
+                    + adjustmentSummary()
+                    : DiplomacyText.unitText(unitAt(origin), origin)
+                    + ": click here again to disband. Esc cancels.";
+        if (origin == null)
+            return "Click a unit to enter its order.";
+        String unit = DiplomacyText.unitText(unitAt(origin), origin);
+        if (mode == OrderType.MOVE)
+            return unit + ": click a destination, click here to hold, or press S / C. Esc cancels.";
+        if (supported == null)
+            return unit + ": " + mode + " - click the unit/province to "
+                    + (mode == OrderType.SUPPORT ? "support." : "convoy.");
+        return unit + ": " + mode + " " + supported + " - click "
+                + (mode == OrderType.SUPPORT ? supported + " again to support-hold, or " : "")
+                + "its destination. Esc cancels.";
+    }
+
+    public void cancel() {
+        origin = null;
+        supported = null;
+        mode = OrderType.MOVE;
+    }
+
+    public void mode(OrderType type) {
+        if (!state.moment().gamePhase().isMovement())
+            throw new IllegalArgumentException("Support and convoy orders are only available during movement.");
+        if (origin == null)
+            throw new IllegalArgumentException("Click the issuing unit first.");
+        if (type != OrderType.SUPPORT && type != OrderType.CONVOY)
+            throw new IllegalArgumentException("Choose support or convoy.");
+        if (type == OrderType.CONVOY && (unitAt(origin).unitType() != UnitType.FLEET
+                || origin.geography != Geography.WATER))
+            throw new IllegalArgumentException("Only a fleet at sea can convoy.");
+        mode = type;
+        supported = null;
+    }
+
+    /** Multiple choices require the user to choose the fleet's destination coast. */
+    public List<Province> destinations(Province clicked) {
+        if (isAdjustment() || origin == null || mode != OrderType.MOVE || unitAt(origin).unitType() != UnitType.FLEET
+                || Province.equalsIgnoreCoast(origin, clicked) || clicked.parent != null || clicked.coasts().isEmpty())
+            return List.of(clicked);
+        var choices = clicked.coasts().stream()
+                .filter(coast -> isRetreat() ? legalRetreat(unitAt(origin), coast)
+                        : OrderForms.isPotentialMove(UnitType.FLEET, origin, coast)).toList();
+        if (choices.isEmpty())
+            throw new IllegalArgumentException("This fleet cannot move to " + clicked.fullName + ".");
+        return choices;
+    }
+
+    public boolean click(Province clicked) {
+        Objects.requireNonNull(clicked);
+        if (origin == null) {
+            UnitId unit = unitAt(clicked);
+            if (unit == null)
+                throw new IllegalArgumentException("Click a unit to start an order.");
+            origin = locations().get(unit);
+            return false;
+        }
+        UnitId unit = unitAt(origin);
+        if (isRetreat()) {
+            Province destination = unit.unitType() == UnitType.ARMY ? Province.canonical(clicked) : clicked;
+            return submit(new GameHistory.Submission(unit.owner(), unit.unitType(), origin,
+                    Province.equalsIgnoreCoast(origin, destination) ? OrderType.DESTROY : OrderType.RETREAT,
+                    Province.equalsIgnoreCoast(origin, destination) ? null : destination, null, null));
+        }
+        if (isAdjustment()) {
+            if (!Province.equalsIgnoreCoast(origin, clicked))
+                throw new IllegalArgumentException("Click the selected unit again to disband, or Esc to cancel.");
+            return submit(new GameHistory.Submission(unit.owner(), unit.unitType(), origin,
+                    OrderType.DESTROY, null, null, null));
+        }
+        if (mode != OrderType.MOVE && supported == null) {
+            UnitId target = unitAt(clicked);
+            if (target == null || Province.equalsIgnoreCoast(origin, clicked))
+                throw new IllegalArgumentException("Choose another unit's province.");
+            if (mode == OrderType.CONVOY && (target.unitType() != UnitType.ARMY || !clicked.hasCoast()))
+                throw new IllegalArgumentException("Choose an army in a coastal province.");
+            supported = position().board().locationOf(target);
+            return false;
+        }
+        GameHistory.Submission order;
+        if (mode == OrderType.MOVE) {
+            Province destination = unit.unitType() == UnitType.ARMY ? Province.canonical(clicked) : clicked;
+            boolean hold = Province.equalsIgnoreCoast(origin, destination);
+            order = new GameHistory.Submission(unit.owner(), unit.unitType(), origin,
+                    hold ? OrderType.HOLD : OrderType.MOVE, hold ? null : destination, null,
+                    !hold && unit.unitType() == UnitType.ARMY && !origin.isAdjacentTo(destination) ? true : null);
+        } else {
+            Province destination = Province.canonical(clicked);
+            boolean hold = mode == OrderType.SUPPORT && Province.equalsIgnoreCoast(supported, destination);
+            order = new GameHistory.Submission(unit.owner(), unit.unitType(), origin, mode,
+                    supported, hold ? null : destination, null);
+        }
+        return submit(order);
+    }
+
+    public boolean submit(GameHistory.Submission order) {
+        validate(order);
+        var orders = new ArrayList<>(position().orders());
+        orders.removeIf(existing -> Province.equalsIgnoreCoast(existing.origin(), order.origin()));
+        orders.add(order);
+        orders.sort(Comparator.comparing(GameHistory.Submission::owner).thenComparing(GameHistory.Submission::origin));
+        boolean changed = !orders.equals(position().orders());
+        if (changed)
+            replaceOrders(orders);
+        cancel();
+        return changed;
+    }
+
+    public GameHistory.Submission selectedOrder() {
+        return orderAt(origin);
+    }
+
+    public GameHistory.Submission orderAt(Province province) {
+        if (province == null)
+            return null;
+        return position().orders().stream()
+                .filter(order -> Province.equalsIgnoreCoast(order.origin(), province)).findFirst().orElse(null);
+    }
+
+    public boolean clearOrder() {
+        return clearOrder(origin);
+    }
+
+    public boolean clearOrder(Province province) {
+        var selected = orderAt(province);
+        if (selected == null)
+            throw new IllegalArgumentException("Select a unit that has an order to clear.");
+        var orders = new ArrayList<>(position().orders());
+        orders.remove(selected);
+        replaceOrders(orders);
+        cancel();
+        return true;
+    }
+
+    private Map<UnitId, Province> locations() {
+        return isRetreat() ? position().dislodged() : position().board().locations();
+    }
+
+    public UnitId unitAt(Province province) {
+        return locations().entrySet().stream()
+                .filter(entry -> Province.equalsIgnoreCoast(entry.getValue(), province))
+                .map(Map.Entry::getKey).findFirst().orElse(null);
+    }
+
+    private void validate(GameHistory.Submission order) {
+        if (isAdjustment() && order.orderType() == OrderType.BUILD) {
+            var input = adjustmentInput();
+            var build = new BuildOrder(order.owner(), order.unitType(), order.origin());
+            if (order.target() != null || order.auxiliaryTarget() != null || order.viaConvoy() != null
+                    || AdjustmentProcessor.validateBuildSite(input, build, state.board().locations()) != null)
+                throw new IllegalArgumentException("Build at an empty, owned home center; fleets need a coast.");
+            requireCapacity(order, new BalanceCalculator().calculate(input).get(order.owner()).availableBuilds());
+            return;
+        }
+        UnitId unit = unitAt(order.origin());
+        if (unit == null || unit.owner() != order.owner() || unit.unitType() != order.unitType()
+                || locations().get(unit) != order.origin())
+            throw new IllegalArgumentException("Invalid order for this unit or destination.");
+        if (isRetreat() || isAdjustment()) {
+            if (order.auxiliaryTarget() != null || order.viaConvoy() != null)
+                throw new IllegalArgumentException("Retreat and winter orders cannot support or convoy.");
+            if (isRetreat() && order.orderType() == OrderType.RETREAT && order.target() != null) {
+                if (!legalRetreat(unit, order.target()))
+                    throw new IllegalArgumentException("Illegal retreat: avoid occupied provinces, standoffs, "
+                            + "the attacker's origin and destinations this unit cannot reach.");
+                return;
+            }
+            if (order.orderType() != OrderType.DESTROY || order.target() != null)
+                throw new IllegalArgumentException("Choose a legal retreat, disband or winter build.");
+            if (isAdjustment())
+                requireCapacity(order, new BalanceCalculator().calculate(adjustmentInput())
+                        .get(order.owner()).requiredDisbands());
+            return;
+        }
+        if (!OrderForms.isValidMovementOrder(order, order.origin()))
+            throw new IllegalArgumentException("Invalid order for this unit or destination.");
+        if (order.orderType() == OrderType.SUPPORT || order.orderType() == OrderType.CONVOY) {
+            UnitId target = unitAt(order.target());
+            if (target == null || target.equals(unit))
+                throw new IllegalArgumentException("Choose another unit to support or convoy.");
+            if (order.orderType() == OrderType.CONVOY && target.unitType() != UnitType.ARMY)
+                throw new IllegalArgumentException("Only armies can be convoyed.");
+            if (order.orderType() == OrderType.SUPPORT && order.auxiliaryTarget() != null) {
+                Province from = position().board().locationOf(target);
+                boolean reachable = order.auxiliaryTarget().representations().stream()
+                        .anyMatch(to -> OrderForms.isPotentialMove(target.unitType(), from, to));
+                if (!reachable)
+                    throw new IllegalArgumentException("The supported unit cannot move to that destination.");
+            }
+        }
+    }
+
+    private void replaceOrders(List<GameHistory.Submission> orders) {
+        var before = position();
+        var positions = new ArrayList<>(history.positions());
+        positions.set(positions.size() - 1, new GameHistory.Position(null, "SANDBOX",
+                before.moment(), before.board(), orders, List.of(), before.dislodged(), true, true, false,
+                before.reportedCenters(), null));
+        history = new GameHistory(history.rulesetId(), positions);
+        dirty = true;
+    }
+
+    private boolean legalRetreat(UnitId unit, Province destination) {
+        return RetreatProcessor.isLegalRetreat(new RetreatOrder(unit, destination),
+                ((GameState_Retreats) state).movementResult());
+    }
+
+    private AdjustmentInput adjustmentInput() {
+        if (!(state instanceof GameState_Adjustments adjustments))
+            throw new IllegalArgumentException("Builds and winter disbands require a winter phase.");
+        return new AdjustmentInput(state.moment().year(), adjustments.fallRetreatResult(),
+                state.board().owners(), List.of());
+    }
+
+    private void requireCapacity(GameHistory.Submission order, int allowance) {
+        long others = position().orders().stream().filter(existing -> existing.owner() == order.owner()
+                && existing.orderType() == order.orderType()
+                && !Province.equalsIgnoreCoast(existing.origin(), order.origin())).count();
+        if (others >= allowance)
+            throw new IllegalArgumentException(order.owner() + " has no remaining "
+                    + (order.orderType() == OrderType.BUILD ? "builds." : "required disbands."));
+    }
+
+    public List<GameHistory.Submission> buildOptions(Province province) {
+        var input = adjustmentInput();
+        Province site = Province.canonical(province);
+        Nation owner = state.board().ownerOf(site);
+        if (owner == null)
+            throw new IllegalArgumentException("Choose an empty, owned home center.");
+        var choices = new ArrayList<GameHistory.Submission>();
+        for (UnitType type : UnitType.values())
+            for (Province location : site.representations())
+                if (AdjustmentProcessor.validateBuildSite(input, new BuildOrder(owner, type, location),
+                        state.board().locations()) == null)
+                    choices.add(new GameHistory.Submission(owner, type, location, OrderType.BUILD,
+                            null, null, null));
+        if (choices.isEmpty())
+            throw new IllegalArgumentException("Choose an empty, owned home center.");
+        requireCapacity(choices.getFirst(),
+                new BalanceCalculator().calculate(input).get(owner).availableBuilds());
+        return List.copyOf(choices);
+    }
+
+    private String adjustmentSummary() {
+        var parts = new ArrayList<String>();
+        new BalanceCalculator().calculate(adjustmentInput()).forEach((nation, balance) -> {
+            if (!balance.isBalanced())
+                parts.add(DiplomacyText.countryName(nation) + ": "
+                        + (balance.availableBuilds() > 0 ? balance.availableBuilds() + " build(s)"
+                        : balance.requiredDisbands() + " disband(s)"));
+        });
+        return parts.isEmpty() ? "No adjustments required." : String.join("; ", parts) + ".";
+    }
+
+    public String adjudicationSummary() {
+        if (origin != null)
+            throw new IllegalArgumentException("Finish the pending order or press Esc before adjudicating.");
+        if (isRetreat())
+            return "Unordered dislodged units are disbanded. Colliding retreats disband all involved units.";
+        if (isAdjustment())
+            return adjustmentSummary() + "\nUnused builds are waived; missing required disbands are automatic.";
+        return "Units without orders hold. Retreat phases without dislodgements are skipped.";
+    }
+
+    public void adjudicate() {
+        adjudicationSummary();
+        if (position().reportedCenters() != null && Arrays.stream(Province.values())
+                .anyMatch(p -> p.parent == null && p.supplyCenter && !position().reportedCenters().contains(p)))
+            throw new IllegalArgumentException("Adjudication requires complete supply-center ownership data.");
+        var game = Game.fromState(state);
+        var record = new GameRecordBuilder(id, RULESET, game);
+        var moment = new Moment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH);
+        if (isRetreat()) {
+            var orders = position().orders().stream().filter(o -> o.orderType() == OrderType.RETREAT)
+                    .map(o -> new RetreatOrder(unitAt(o.origin()), o.target())).toList();
+            record.resolveRetreats(orders, moment);
+        } else if (isAdjustment()) {
+            List<AdjustmentOrder> orders = new ArrayList<>();
+            for (var order : position().orders())
+                orders.add(order.orderType() == OrderType.BUILD
+                        ? new BuildOrder(order.owner(), order.unitType(), order.origin())
+                        : new DisbandOrder(order.owner(), unitAt(order.origin())));
+            record.resolveAdjustments(orders, moment);
+        } else {
+            var orders = position().orders().stream()
+                    .map(o -> new Order(unitAt(o.origin()), o.orderType(), o.target(), o.auxiliaryTarget())).toList();
+            record.resolveMovement(orders, moment);
+        }
+        GameState next = game.snapshot();
+        var resolved = GameHistory.from(record.build(), next, "SANDBOX").positions();
+        var before = resolved.getFirst();
+        var after = resolved.getLast();
+        var positions = new ArrayList<>(history.positions());
+        positions.set(positions.size() - 1, new GameHistory.Position(null, "RESOLVED",
+                before.moment(), before.board(), position().orders(), before.annotations(), before.dislodged(),
+                true, true, false));
+        positions.add(new GameHistory.Position(null, "SANDBOX", after.moment(), after.board(),
+                List.of(), List.of(), after.dislodged(), true, true, false));
+        history = new GameHistory(history.rulesetId(), positions);
+        state = next;
+        dirty = true;
+    }
+
+    public static Sandbox read(Path path) throws IOException {
+        var root = readDocument(path);
+        var saved = GameHistoryJson.read(json(JSON.object(root.get("history"), "$.history")));
+        boolean legacy = LEGACY_SCHEMA.equals(root.get("schema"));
+        if (saved.positions().isEmpty() || legacy && saved.positions().size() != 1)
+            throw new IllegalArgumentException("Expected a sandbox with an editable current phase.");
+        if (!legacy && !RULESET.equals(root.get("engineRuleset")))
+            throw new IllegalArgumentException("This sandbox uses a different adjudication configuration.");
+        Sandbox sandbox = new Sandbox(UUID.fromString(JSON.string(root.get("id"), "$.id")),
+                JSON.string(root.get("title"), "$.title"), saved.positions().getFirst());
+        sandbox.history = new GameHistory(saved.rulesetId(), sandbox.history.positions());
+        // Replay restores retreat restrictions and winter state that board snapshots cannot supply.
+        for (int index = 0; index < saved.positions().size(); index++) {
+            var frame = saved.positions().get(index);
+            Set<Province> issued = EnumSet.noneOf(Province.class);
+            for (var order : frame.orders()) {
+                if (order.origin() == null || !issued.add(Province.canonical(order.origin())))
+                    throw new IllegalArgumentException("Duplicate or missing order origin in sandbox.");
+                sandbox.submit(order);
+            }
+            if (index < saved.positions().size() - 1)
+                sandbox.adjudicate();
+            if (!sandbox.history.positions().get(index).equals(frame))
+                throw new IllegalArgumentException("Sandbox replay differs at phase " + (index + 1)
+                        + "; its saved position or results cannot be reproduced.");
+        }
+        sandbox.file = path.toAbsolutePath().normalize();
+        sandbox.dirty = false;
+        return sandbox;
+    }
+
+    private static Map<String, Object> readDocument(Path path) throws IOException {
+        byte[] bytes;
+        try (var input = Files.newInputStream(path)) {
+            bytes = input.readNBytes(MAX_BYTES + 1);
+        }
+        if (bytes.length > MAX_BYTES)
+            throw new IOException("Sandbox files must be at most 4 MiB.");
+        String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        var root = JSON.object(JsonReader.read(text), "$");
+        if (!SCHEMA.equals(root.get("schema")) && !LEGACY_SCHEMA.equals(root.get("schema")))
+            throw new IllegalArgumentException("Expected an editable .sandbox.json file.");
+        return root;
+    }
+
+    public void write(Path path) throws IOException {
+        Path target = path.toAbsolutePath().normalize();
+        if (!target.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".sandbox.json"))
+            throw new IOException("Choose a separate .sandbox.json file.");
+        if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)
+                && !id.toString().equals(readDocument(target).get("id")))
+            throw new IOException("That file belongs to another sandbox. Choose a different filename.");
+        byte[] bytes = json(object("schema", SCHEMA, "engineRuleset", RULESET, "id", id.toString(), "title", title,
+                "history", JsonReader.read(GameHistoryJson.write(history)))).getBytes(StandardCharsets.UTF_8);
+        if (bytes.length > MAX_BYTES)
+            throw new IOException("Sandbox files must be at most 4 MiB.");
+        Path temporary = Files.createTempFile(target.getParent(), ".jreferee-sandbox-", ".tmp");
+        try {
+            Files.write(temporary, bytes);
+            try {
+                Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+            } catch (AtomicMoveNotSupportedException exception) {
+                Files.move(temporary, target, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } finally {
+            Files.deleteIfExists(temporary);
+        }
+        file = target;
+        dirty = false;
+    }
+
+    /** Each export receives its own identity, preserving earlier exported snapshots. */
+    public String export(Path database) throws IOException, SQLException {
+        if (Files.exists(database))
+            new GameLibrary(database);
+        String key = UUID.randomUUID().toString();
+        URI uri = URI.create("urn:uuid:" + key);
+        var positions = new ArrayList<>(history.positions());
+        var current = position();
+        positions.set(positions.size() - 1, new GameHistory.Position(null, "SANDBOX_EXPORT",
+                current.moment(), current.board(), current.orders(), current.annotations(), current.dislodged(),
+                true, true, false, current.reportedCenters(), null));
+        GameHistory snapshot = new GameHistory(history.rulesetId(), positions);
+        String payload = GameHistoryJson.write(snapshot);
+        try (GameCatalog catalog = new GameCatalog(new SQLiteCatalogStore(database))) {
+            return catalog.catalog(new GameSourceReference(GameSource.JREFEREE_RECORD, key, uri, uri),
+                    title, null, payload, SourceFingerprints.sha256Hex(payload),
+                    positions.size()).id().value().toString();
+        }
+    }
+}

@@ -68,12 +68,15 @@ public final class DiplomacyMap extends Pane {
     private final Group disbands = new Group();
     private final Group annotations = new Group();
     private final Map<Rectangle, List<GameHistory.Submission>> selectionOutlines = new LinkedHashMap<>();
+    private final Map<Province, Rectangle> inputOutlines = new EnumMap<>(Province.class);
+    public record OrderInput(Province province, boolean unit, boolean dislodged) {}
+    private Consumer<OrderInput> orderInput;
     public record OrderSelection(List<GameHistory.Submission> orders, boolean toggle, boolean range) {
         public OrderSelection {
             orders = List.copyOf(orders);
         }
     }
-    private record AnnotationAnchor(Point2D point, double scale, Province province) {}
+    private record AnnotationAnchor(Point2D point, double scale, Province province, boolean dislodged) {}
     private final Map<String, AnnotationAnchor> annotationAnchors = new HashMap<>();
     private record AnnotationPopup(Tooltip tooltip, PauseTransition show, PauseTransition hide) {
         void close() {
@@ -184,6 +187,7 @@ public final class DiplomacyMap extends Pane {
         viewport.setManaged(false);
         getChildren().add(viewport);
         setMinSize(0, 0);
+        setFocusTraversable(true);
         setStyle("-fx-background-color: #bad3fa;");
     }
 
@@ -193,6 +197,7 @@ public final class DiplomacyMap extends Pane {
         arrows.getChildren().clear();
         units.getChildren().clear();
         selectionOutlines.clear();
+        inputOutlines.clear();
         disbands.getChildren().clear();
         clearAnnotations();
         annotationAnchors.clear();
@@ -302,7 +307,8 @@ public final class DiplomacyMap extends Pane {
                 }
                 installAnnotationTooltip(text, tooltip);
                 text.setOnMouseClicked(event -> {
-                    select(anchor.province());
+                    if (event.getButton() == MouseButton.PRIMARY && event.isStillSincePress())
+                        activate(new OrderInput(anchor.province(), true, anchor.dislodged()));
                     event.consume();
                 });
             }
@@ -353,6 +359,28 @@ public final class DiplomacyMap extends Pane {
     public void showOrderSelection(Collection<GameHistory.Submission> selectedOrders) {
         selectionOutlines.forEach((outline, orders) ->
                 outline.setVisible(orders.stream().anyMatch(selectedOrders::contains)));
+    }
+
+    public void setOrderInput(Consumer<OrderInput> input) {
+        orderInput = input;
+        showInputSelection(null);
+    }
+
+    public void showInputSelection(Province origin) {
+        inputOutlines.forEach((province, outline) ->
+                outline.setVisible(origin != null && Province.equalsIgnoreCoast(province, origin)));
+    }
+
+    private void activate(Province province) {
+        activate(new OrderInput(province, false, false));
+    }
+
+    private void activate(OrderInput input) {
+        if (orderInput != null) {
+            requestFocus();
+            orderInput.accept(input);
+        }
+        select(input.province());
     }
 
     /** Captures the full board at its native resolution with the current display options. */
@@ -406,7 +434,8 @@ public final class DiplomacyMap extends Pane {
         for (var order : position.orders()) {
             if (matches(order, unit, province)) {
                 unitOrders.add(order);
-                annotationAnchors.put(MoveNotes.key(order), new AnnotationAnchor(annotation, scale, province));
+                annotationAnchors.put(MoveNotes.key(order),
+                        new AnnotationAnchor(annotation, scale, province, dislodged));
                 orderDescriptions.add(DiplomacyText.orderText(order));
             }
         }
@@ -425,15 +454,33 @@ public final class DiplomacyMap extends Pane {
         outline.setVisible(false);
         token.getChildren().add(0, outline);
         selectionOutlines.put(outline, List.copyOf(unitOrders));
+        Rectangle input = new Rectangle(-31, -25, 62, 50);
+        input.setArcWidth(8);
+        input.setArcHeight(8);
+        input.setFill(Color.TRANSPARENT);
+        input.setStroke(Color.DEEPSKYBLUE);
+        input.setStrokeWidth(4);
+        input.setMouseTransparent(true);
+        input.setVisible(false);
+        input.getStyleClass().add("unit-order-input");
+        token.getChildren().add(0, input);
+        inputOutlines.put(province, input);
         token.setCursor(Cursor.HAND);
         token.setOnMouseClicked(event -> {
-            if (event.getButton() == MouseButton.PRIMARY && event.isStillSincePress())
-                selectUnit(token, province, unitOrders, event.isShortcutDown(), event.isShiftDown());
+            if (event.getButton() == MouseButton.PRIMARY && event.isStillSincePress()) {
+                if (orderInput != null)
+                    activate(new OrderInput(province, true, dislodged));
+                else
+                    selectUnit(token, province, unitOrders, event.isShortcutDown(), event.isShiftDown());
+            }
             event.consume();
         });
         token.setOnKeyPressed(event -> {
             if (event.getCode() == KeyCode.ENTER || event.getCode() == KeyCode.SPACE) {
-                selectUnit(token, province, unitOrders, event.isShortcutDown(), event.isShiftDown());
+                if (orderInput != null)
+                    activate(new OrderInput(province, true, dislodged));
+                else
+                    selectUnit(token, province, unitOrders, event.isShortcutDown(), event.isShiftDown());
                 event.consume();
             }
         });
@@ -481,9 +528,9 @@ public final class DiplomacyMap extends Pane {
                         && Province.equalsIgnoreCoast(result.origin(), province)
                         && result.retreatOrder() == retreating
                         && (retreating && (position.ordersKnown()
-                        && submissions.stream().noneMatch(order -> order.orderType() == OrderType.RETREAT)
-                        || Objects.toString(result.reason(), "").startsWith("DESTROYED_")
-                        || Objects.toString(result.reason(), "").startsWith("Implicit disband:"))
+                                && submissions.stream().noneMatch(order -> order.orderType() == OrderType.RETREAT)
+                                || Objects.toString(result.reason(), "").startsWith("DESTROYED_")
+                                || Objects.toString(result.reason(), "").startsWith("Implicit disband:"))
                         || !retreating && "AUTOMATIC_DISBAND".equals(result.reason())));
     }
 
@@ -586,12 +633,13 @@ public final class DiplomacyMap extends Pane {
         node.setFocusTraversable(true);
         Tooltip.install(node, DiplomacyText.tooltip(new DiplomacyText.Content().text(description)));
         node.setOnMouseClicked(event -> {
-            select(province);
+            if (event.getButton() == MouseButton.PRIMARY && event.isStillSincePress())
+                activate(province);
             event.consume();
         });
         node.setOnKeyPressed(event -> {
             if (event.getCode() == KeyCode.ENTER || event.getCode() == KeyCode.SPACE) {
-                select(province);
+                activate(province);
                 event.consume();
             }
         });

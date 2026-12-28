@@ -49,7 +49,7 @@ import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.function.Consumer;
 
-/** Read-only desktop history viewer for standard Diplomacy games. */
+/** Desktop history viewer with editable, adjudicated sandboxes. */
 public final class DipToolViewer extends Application {
 
     private record ArchiveGame(ReplayArchive archive, ReplayArchive.Item item) {}
@@ -124,6 +124,13 @@ public final class DipToolViewer extends Application {
     private TreeItem<Entry> loadedArchive;
     private GameHistory.Submission selectionAnchor;
     private boolean selectingMapOrders;
+    private final Map<TreeItem<Entry>, Sandbox> sandboxes = new LinkedHashMap<>();
+    private final BooleanProperty sandboxAvailable = new SimpleBooleanProperty();
+    private final BooleanProperty sandboxEditable = new SimpleBooleanProperty();
+    private final CheckBox enterOrders = new CheckBox("Enter orders");
+    private final Label sandboxHint = new Label();
+    private HBox sandboxBar;
+    private int sandboxNumber;
 
     public static void main(String[] args) {
         launch(args);
@@ -148,9 +155,37 @@ public final class DipToolViewer extends Application {
                 inspect(selectedProvince);
         });
         stage.setOnCloseRequest(event -> {
-            if (!annotations.confirmClose())
+            if (busy.get()) {
+                status.setText("Please wait for the current operation to finish before closing.");
+                event.consume();
+            } else if (!confirmSandboxClose() || !annotations.confirmClose())
                 event.consume();
         });
+        map.disableProperty().bind(busy);
+        map.setOnKeyPressed(event -> {
+            Sandbox sandbox = editableSandbox();
+            if (sandbox == null || busy.get() || !enterOrders.isSelected()
+                    || event.isControlDown() || event.isMetaDown() || event.isAltDown())
+                return;
+            try {
+                switch (event.getCode()) {
+                    case S -> sandbox.mode(OrderType.SUPPORT);
+                    case C -> sandbox.mode(OrderType.CONVOY);
+                    case ESCAPE -> sandbox.cancel();
+                    case DELETE, BACK_SPACE -> {
+                        clearSandboxOrder();
+                        event.consume();
+                        return;
+                    }
+                    default -> { return; }
+                }
+                refreshSandboxInput();
+            } catch (IllegalArgumentException exception) {
+                sandboxInputError(exception);
+            }
+            event.consume();
+        });
+        busy.addListener((observable, old, value) -> refreshSandboxInput());
         open.disableProperty().bind(busy);
         openMenu.disableProperty().bind(busy);
         openDatabase.disableProperty().bind(busy);
@@ -238,7 +273,10 @@ public final class DipToolViewer extends Application {
         previous.setAccessibleText("Previous position");
         next.setAccessibleText("Next position");
         last.setAccessibleText("Last position");
-        ToolBar tools = new ToolBar(button("New", this::addInitialPosition), openDatabase, open,
+        Button newSandbox = button("New", this::addInitialPosition);
+        newSandbox.setId("new-sandbox");
+        newSandbox.disableProperty().bind(busy);
+        ToolBar tools = new ToolBar(newSandbox, openDatabase, open,
                 new Separator(), first, previous, next, last, play,
                 new Separator(), arrows, labels, new Separator(), new Label("Zoom"), zoom,
                 button("Fit", () -> zoom.setValue(1)));
@@ -250,16 +288,41 @@ public final class DipToolViewer extends Application {
         saveBoardMenu.setOnAction(event -> saveBoardImage());
         saveBoardMenu.setAccelerator(new KeyCodeCombination(
                 KeyCode.S, KeyCombination.SHORTCUT_DOWN, KeyCombination.SHIFT_DOWN));
-        MenuItem initial = new MenuItem("Standard starting position");
+        MenuItem initial = new MenuItem("New blank sandbox (1901)");
         initial.setOnAction(event -> addInitialPosition());
+        initial.disableProperty().bind(busy);
+        MenuItem fromPosition = new MenuItem("Sandbox from current position");
+        fromPosition.setId("sandbox-from-position");
+        fromPosition.disableProperty().bind(busy);
+        fromPosition.setOnAction(event -> newSandbox(position()));
+        MenuItem openSandbox = new MenuItem("Open sandbox...");
+        openSandbox.setId("sandbox-open");
+        openSandbox.disableProperty().bind(busy);
+        openSandbox.setOnAction(event -> chooseSandbox());
+        MenuItem saveSandbox = new MenuItem("Save sandbox...");
+        saveSandbox.setId("sandbox-save");
+        saveSandbox.disableProperty().bind(sandboxAvailable.not().or(busy));
+        saveSandbox.setAccelerator(new KeyCodeCombination(KeyCode.S, KeyCombination.SHORTCUT_DOWN));
+        saveSandbox.setOnAction(event -> saveSandbox(activeSandbox()));
+        MenuItem exportSandbox = new MenuItem("Export sandbox to database...");
+        exportSandbox.setId("sandbox-export");
+        exportSandbox.disableProperty().bind(sandboxAvailable.not().or(busy));
+        exportSandbox.setOnAction(event -> exportSandbox());
         MenuItem exit = new MenuItem("Exit");
+        exit.disableProperty().bind(busy);
         exit.setOnAction(event -> {
-            if (annotations.confirmClose())
+            if (confirmSandboxClose() && annotations.confirmClose())
                 stage.close();
         });
-        Menu file = new Menu("File", null, databaseMenu, openMenu, new SeparatorMenuItem(),
+        Menu file = new Menu("File", null, openSandbox, saveSandbox, exportSandbox,
+                new SeparatorMenuItem(), databaseMenu, openMenu, new SeparatorMenuItem(),
                 saveBoardMenu, new SeparatorMenuItem(), exit);
-        Menu gameMenu = new Menu("Game", null, initial);
+        Menu gameMenu = new Menu("Game", null, initial, fromPosition);
+        MenuItem adjudicate = new MenuItem("Adjudicate & next phase");
+        adjudicate.setId("sandbox-adjudicate-menu");
+        adjudicate.disableProperty().bind(sandboxEditable.not().or(busy));
+        adjudicate.setOnAction(event -> adjudicateSandbox());
+        gameMenu.getItems().addAll(new SeparatorMenuItem(), adjudicate);
         Menu turnMenu = new Menu("Turn");
         for (Button control : List.of(first, previous, next, last, play)) {
             MenuItem item = new MenuItem(control == play ? "Play / pause" : control.getAccessibleText());
@@ -271,12 +334,22 @@ public final class DipToolViewer extends Application {
         about.setOnAction(event -> {
             Alert alert = new Alert(Alert.AlertType.INFORMATION, "", ButtonType.OK);
             DiplomacyText.Content help = new DiplomacyText.Content().text(
-                    "A read-only JReferee / JavaFX viewer.\n\n"
+                    "A JReferee / JavaFX viewer with editable sandboxes.\n\n"
                             + "Layout inspired by DipTool's game tree, map and orders.\n"
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
                             + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
                             + "Browses JReferee SQLite catalogs without modifying them.\n"
-                            + "Reported non-retreat results appear beneath their orders in the Orders tab.\n");
+                            + "Reported non-retreat results appear beneath their orders in the Orders tab.\n"
+                            + "New opens a blank 1901 sandbox. With Enter orders enabled, click a unit, then "
+                            + "a destination or the same unit to hold. S: click supported unit A, then A to "
+                            + "support-hold or B to support A to B. C: click army A, then destination B.\n"
+                            + "Esc cancels; Delete clears the selected unit's order. Turn off Enter orders "
+                            + "to select orders for annotations. Adjudicate & next phase resolves orders using "
+                            + "JReferee and opens the next editable phase. Earlier phases remain viewable.\n"
+                            + "Retreats: click a dislodged unit, then its destination, or itself to disband. "
+                            + "Winter: click an empty owned home center to build; click a unit twice to disband.\n"
+                            + "Save sandbox stores the full phase history in .sandbox.json. Save annotations "
+                            + "stores notes separately. Database exports are separate read-only snapshots.\n");
             for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values())
                 help.symbol(symbol).text("  ");
             help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C.");
@@ -319,8 +392,34 @@ public final class DipToolViewer extends Application {
 
         status.setPadding(new Insets(6, 10, 6, 10));
         BorderPane window = new BorderPane(horizontal);
+        enterOrders.setId("sandbox-enter-orders");
+        enterOrders.setSelected(true);
+        enterOrders.disableProperty().bind(busy.or(sandboxEditable.not()));
+        enterOrders.selectedProperty().addListener((observable, old, value) -> {
+            if (activeSandbox() != null)
+                activeSandbox().cancel();
+            refreshSandboxInput();
+        });
+        Button cancelOrder = button("Cancel order", () -> {
+            activeSandbox().cancel();
+            refreshSandboxInput();
+        });
+        Button clearOrder = button("Clear order", this::clearSandboxOrder);
+        clearOrder.setId("sandbox-clear-order");
+        cancelOrder.disableProperty().bind(busy.or(sandboxEditable.not()).or(enterOrders.selectedProperty().not()));
+        clearOrder.disableProperty().bind(cancelOrder.disableProperty());
+        sandboxHint.setId("sandbox-hint");
+        sandboxHint.setWrapText(true);
+        Button advance = button("Adjudicate & next phase", this::adjudicateSandbox);
+        advance.setId("sandbox-adjudicate");
+        advance.disableProperty().bind(adjudicate.disableProperty());
+        sandboxBar = new HBox(8, enterOrders, cancelOrder, clearOrder, advance, sandboxHint);
+        sandboxBar.setPadding(new Insets(5, 10, 5, 10));
+        sandboxBar.visibleProperty().bind(sandboxAvailable);
+        sandboxBar.managedProperty().bind(sandboxBar.visibleProperty());
+        HBox.setHgrow(sandboxHint, Priority.ALWAYS);
         window.setTop(new VBox(new MenuBar(file, gameMenu, turnMenu,
-                new Menu("Help", null, about)), tools));
+                new Menu("Help", null, about)), tools, sandboxBar));
         window.setBottom(status);
         window.setStyle("-fx-font-family: 'SansSerif'; -fx-font-size: 12px;"
                 + " -fx-base: #d4d0c8; -fx-accent: #000080; -fx-focus-color: #000080;");
@@ -629,10 +728,309 @@ public final class DipToolViewer extends Application {
     }
 
     private void addInitialPosition() {
-        addHistory("Standard game", GameHistory.from(StandardGameFactory.create1901()));
+        newSandbox(GameHistory.from(StandardGameFactory.create1901()).positions().getFirst());
+    }
+
+    private Sandbox activeSandbox() {
+        return current == null ? null : sandboxes.get(current.getParent());
+    }
+
+    private Sandbox editableSandbox() {
+        Sandbox sandbox = activeSandbox();
+        return sandbox != null && currentIndex() == sandbox.history().positions().size() - 1 ? sandbox : null;
+    }
+
+    private void newSandbox(GameHistory.Position position) {
+        try {
+            addSandbox(Sandbox.create("Sandbox " + (++sandboxNumber), position));
+        } catch (IllegalArgumentException exception) {
+            failure("Unable to create sandbox", exception);
+        }
+    }
+
+    public void addSandbox(Sandbox sandbox) {
+        if (!Platform.isFxApplicationThread())
+            throw new IllegalStateException("addSandbox must run on the FX application thread");
+        for (var entry : sandboxes.entrySet())
+            if (entry.getValue().id().equals(sandbox.id())) {
+                tree.getSelectionModel().select(entry.getKey().getChildren().getLast());
+                status.setText("This sandbox is already open; its current edits were retained.");
+                return;
+            }
+        pause();
+        TreeItem<Entry> game = new TreeItem<>(new Entry(sandboxLabel(sandbox), sandbox.history(), -1),
+                new Rectangle(11, 9, Color.DARKORANGE));
+        for (int index = 0; index < sandbox.history().positions().size(); index++)
+            game.getChildren().add(new TreeItem<>(new Entry(turnLabel(sandbox.history().positions().get(index)),
+                    sandbox.history(), index), new Rectangle(11, 9, Color.ROYALBLUE)));
+        sandboxes.put(game, sandbox);
+        rootItem.getChildren().add(game);
+        game.setExpanded(true);
+        enterOrders.setSelected(true);
+        tree.getSelectionModel().select(game.getChildren().getLast());
+    }
+
+    private static String sandboxLabel(Sandbox sandbox) {
+        return sandbox.title() + (sandbox.dirty() ? " *" : "") + " [sandbox]";
+    }
+
+    private void refreshSandboxInput() {
+        Sandbox sandbox = activeSandbox();
+        sandboxAvailable.set(sandbox != null);
+        sandboxEditable.set(editableSandbox() != null);
+        boolean editing = sandboxEditable.get() && enterOrders.isSelected() && !busy.get();
+        map.setOrderInput(editing ? this::inputSandboxOrder : null);
+        map.showInputSelection(editing ? sandbox.origin() : null);
+        sandboxHint.setStyle("");
+        sandboxHint.setText(sandbox == null ? "" : !sandboxEditable.get()
+                ? "Resolved phase. Use Last (>|) to return to the editable current phase."
+                : editing ? sandbox.prompt()
+                : "Order entry is off. Select units or order rows to attach annotations.");
+    }
+
+    private void sandboxInputError(IllegalArgumentException exception) {
+        sandboxHint.setStyle("-fx-text-fill: #a00000;");
+        sandboxHint.setText(exception.getMessage() + " " + activeSandbox().prompt());
+        map.showInputSelection(activeSandbox().origin());
+    }
+
+    private void inputSandboxOrder(DiplomacyMap.OrderInput input) {
+        Province clicked = input.province();
+        Sandbox sandbox = editableSandbox();
+        if (sandbox == null || busy.get() || !enterOrders.isSelected())
+            return;
+        try {
+            if (sandbox.origin() == null && sandbox.isRetreat() && input.unit() && !input.dislodged())
+                throw new IllegalArgumentException("Select the smaller, dislodged unit to enter a retreat.");
+            if (sandbox.origin() == null && sandbox.isAdjustment() && sandbox.unitAt(clicked) == null) {
+                chooseSandboxBuild(sandbox, clicked);
+                return;
+            }
+            var destinations = sandbox.destinations(clicked);
+            Province destination = destinations.getFirst();
+            if (destinations.size() > 1) {
+                ChoiceDialog<Province> dialog = new ChoiceDialog<>(destination, destinations);
+                dialog.initOwner(stage);
+                dialog.setHeaderText("Choose the fleet's destination coast");
+                var chosen = dialog.showAndWait();
+                if (chosen.isEmpty())
+                    return;
+                destination = chosen.get();
+            }
+            if (sandbox.click(destination))
+                sandboxChanged(sandbox);
+            refreshSandboxInput();
+        } catch (IllegalArgumentException exception) {
+            sandboxInputError(exception);
+        }
+    }
+
+    private void clearSandboxOrder() {
+        Sandbox sandbox = editableSandbox();
+        if (sandbox != null)
+            clearSandboxOrder(sandbox.origin());
+    }
+
+    private void clearSandboxOrder(Province province) {
+        Sandbox sandbox = editableSandbox();
+        if (sandbox == null || busy.get() || !enterOrders.isSelected())
+            return;
+        var order = sandbox.orderAt(province);
+        if (order != null && (annotations.symbol(order) != null
+                || annotations.textAnnotations().containsKey(MoveNotes.key(order)))) {
+            Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                    "Clearing this order also removes its chess symbol and detaches its text annotations.",
+                    ButtonType.OK, ButtonType.CANCEL);
+            confirm.initOwner(stage);
+            confirm.setHeaderText("Clear annotated order?");
+            if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK)
+                return;
+        }
+        try {
+            sandbox.clearOrder(province);
+            sandboxChanged(sandbox);
+            refreshSandboxInput();
+        } catch (IllegalArgumentException exception) {
+            sandboxInputError(exception);
+        }
+    }
+
+    private void sandboxChanged(Sandbox sandbox) {
+        annotations.reviseSandbox(sandbox.history());
+        TreeItem<Entry> game = current.getParent();
+        game.setValue(new Entry(sandboxLabel(sandbox), sandbox.history(), -1));
+        for (int index = 0; index < sandbox.history().positions().size(); index++) {
+            var entry = new Entry(turnLabel(sandbox.history().positions().get(index)), sandbox.history(), index);
+            if (index < game.getChildren().size())
+                game.getChildren().get(index).setValue(entry);
+            else
+                game.getChildren().add(new TreeItem<>(entry, new Rectangle(11, 9, Color.ROYALBLUE)));
+        }
+        var latest = game.getChildren().getLast();
+        if (tree.getSelectionModel().getSelectedItem() == latest)
+            display(latest);
+        else
+            tree.getSelectionModel().select(latest);
+        map.requestFocus();
+    }
+
+    private void chooseSandboxBuild(Sandbox sandbox, Province province) {
+        var options = sandbox.buildOptions(province);
+        var labels = new ArrayList<>(options.stream().map(DiplomacyText::orderText).toList());
+        String clear = "Clear existing build";
+        if (sandbox.orderAt(province) != null)
+            labels.add(clear);
+        ChoiceDialog<String> dialog = new ChoiceDialog<>(labels.getFirst(), labels);
+        dialog.initOwner(stage);
+        dialog.setHeaderText("Choose a build at " + Province.canonical(province).fullName);
+        dialog.showAndWait().ifPresent(choice -> {
+            if (choice.equals(clear))
+                clearSandboxOrder(province);
+            else if (sandbox.submit(options.get(labels.indexOf(choice))))
+                sandboxChanged(sandbox);
+        });
+        refreshSandboxInput();
+    }
+
+    private void adjudicateSandbox() {
+        Sandbox sandbox = editableSandbox();
+        if (sandbox == null || busy.get())
+            return;
+        pause();
+        try {
+            Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                    sandbox.adjudicationSummary() + "\n\nThe resolved phase will remain available for review.",
+                    ButtonType.OK, ButtonType.CANCEL);
+            confirm.initOwner(stage);
+            confirm.setHeaderText("Adjudicate " + turnLabel(sandbox.position()) + "?");
+            if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK)
+                return;
+            background("Adjudicating orders", () -> {
+                sandbox.adjudicate();
+                return sandbox;
+            }, this::sandboxChanged);
+        } catch (IllegalArgumentException exception) {
+            failure("Unable to adjudicate sandbox", exception);
+        }
+    }
+
+    private void chooseSandbox() {
+        FileChooser chooser = sandboxChooser("Open editable sandbox");
+        File file = chooser.showOpenDialog(stage);
+        if (file == null)
+            return;
+        background("Opening sandbox", () -> Sandbox.read(file.toPath()), this::addSandbox);
+    }
+
+    private boolean saveSandbox(Sandbox sandbox) {
+        pause();
+        FileChooser chooser = sandboxChooser("Save sandbox phase history and orders");
+        chooser.setInitialFileName(sandbox.file() == null ? "sandbox.sandbox.json"
+                : sandbox.file().getFileName().toString());
+        if (sandbox.file() != null && Files.isDirectory(sandbox.file().getParent()))
+            chooser.setInitialDirectory(sandbox.file().getParent().toFile());
+        File file = chooser.showSaveDialog(stage);
+        if (file == null)
+            return false;
+        Path path = file.toPath().toAbsolutePath();
+        if (!path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".sandbox.json")) {
+            path = path.resolveSibling(path.getFileName() + ".sandbox.json");
+            if (Files.exists(path)) {
+                Alert replace = new Alert(Alert.AlertType.CONFIRMATION,
+                        "Replace " + path + "?", ButtonType.YES, ButtonType.NO);
+                replace.initOwner(stage);
+                if (replace.showAndWait().orElse(ButtonType.NO) != ButtonType.YES)
+                    return false;
+            }
+        }
+        try {
+            sandbox.write(path);
+            sandboxes.forEach((item, document) -> {
+                if (document == sandbox)
+                    item.setValue(new Entry(sandboxLabel(sandbox), sandbox.history(), -1));
+            });
+            if (activeSandbox() == sandbox) {
+                stage.setTitle("JReferee - " + sandboxLabel(sandbox));
+                refreshMoveText();
+            }
+            status.setText("Saved sandbox: " + path + " | Save annotations separately for notes and symbols.");
+            return true;
+        } catch (IOException | IllegalArgumentException exception) {
+            failure("Unable to save sandbox", exception);
+            return false;
+        }
+    }
+
+    private static FileChooser sandboxChooser(String title) {
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(title);
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(
+                "Editable JReferee sandbox", "*.sandbox.json"));
+        return chooser;
+    }
+
+    private void exportSandbox() {
+        Sandbox sandbox = activeSandbox();
+        ButtonType create = new ButtonType("New database");
+        ButtonType append = new ButtonType("Existing database");
+        Alert choice = new Alert(Alert.AlertType.CONFIRMATION,
+                "Export a separate read-only snapshot. Existing games are preserved; annotations are saved separately.",
+                create, append, ButtonType.CANCEL);
+        choice.initOwner(stage);
+        choice.setHeaderText("Export sandbox to a JReferee catalog");
+        ButtonType action = choice.showAndWait().orElse(ButtonType.CANCEL);
+        if (action != create && action != append)
+            return;
+        FileChooser chooser = new FileChooser();
+        chooser.setTitle(action == create ? "Create export database" : "Append to existing catalog");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(
+                "SQLite catalog", "*.sqlite", "*.sqlite3", "*.db", "*.db3"));
+        if (action == create)
+            chooser.setInitialFileName("sandboxes.sqlite");
+        File file = action == create ? chooser.showSaveDialog(stage) : chooser.showOpenDialog(stage);
+        if (file == null)
+            return;
+        Path path = file.toPath().toAbsolutePath();
+        if (action == create && Files.exists(path)) {
+            failure("Choose a new database filename",
+                    new IllegalArgumentException("Use Existing database to append; this file was not changed."));
+            return;
+        }
+        background("Exporting sandbox", () -> {
+            String id = sandbox.export(path);
+            GameLibrary exported = new GameLibrary(path);
+            return exported.load(id);
+        }, loaded -> {
+            addHistory(loaded.title(), loaded.history());
+            status.setText("Exported read-only snapshot to " + path + ". The editable sandbox remains in the game tree.");
+        });
+    }
+
+    private boolean confirmSandboxClose() {
+        pause();
+        var unsaved = sandboxes.values().stream().filter(Sandbox::dirty).toList();
+        if (unsaved.isEmpty())
+            return true;
+        ButtonType saveAll = new ButtonType("Save all", ButtonBar.ButtonData.YES);
+        ButtonType discard = new ButtonType("Discard", ButtonBar.ButtonData.NO);
+        Alert alert = new Alert(Alert.AlertType.CONFIRMATION,
+                unsaved.size() + " sandbox(es) have unsaved phases or orders.", saveAll, discard, ButtonType.CANCEL);
+        alert.initOwner(stage);
+        alert.setHeaderText("Unsaved sandboxes");
+        ButtonType answer = alert.showAndWait().orElse(ButtonType.CANCEL);
+        if (answer == discard)
+            return true;
+        if (answer != saveAll)
+            return false;
+        for (Sandbox sandbox : unsaved)
+            if (!saveSandbox(sandbox))
+                return false;
+        return true;
     }
 
     private void display(TreeItem<Entry> item) {
+        if (activeSandbox() != null)
+            activeSandbox().cancel();
         current = item;
         GameHistory.Position position = position();
         String title = item.getParent().getValue().label() + "  /  " + turnLabel(position);
@@ -640,7 +1038,10 @@ public final class DipToolViewer extends Application {
         orders.getSelectionModel().clearSelection();
         orders.getItems().setAll(position.orders());
         map.show(position);
-        annotations.show(item.getParent().getValue().label(), item.getValue().history(), item.getValue().index());
+        Sandbox sandbox = activeSandbox();
+        annotations.show(item.getParent().getValue().label(), item.getValue().history(), item.getValue().index(),
+                sandbox == null ? "" : sandbox.id().toString());
+        refreshSandboxInput();
         orders.setPlaceholder(new Label(position.ordersKnown()
                 ? "No submitted orders." : "Orders are unavailable for this position."));
         unavailable.setText(position.board() == null ? "Board unavailable\n" + position.boardError() : "");
@@ -720,7 +1121,7 @@ public final class DipToolViewer extends Application {
         Boolean successful = result.successful();
         String verdict = successful == null
                 ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
-                ? "NOTE" : "UNREPORTED")
+                        ? "NOTE" : "UNREPORTED")
                 : successful ? "SUCCESS" : "FAILED";
         return verdict + " - " + Objects.toString(result.reason(), "No reason supplied")
                 .replace("\r\n", "\n").replace('\r', '\n');
@@ -804,7 +1205,8 @@ public final class DipToolViewer extends Application {
 
     private void updateStatus() {
         status.setText("Position " + (currentIndex() + 1) + " of " + turnCount()
-                + "  |  " + position().status() + "  |  Read-only"
+                + "  |  " + position().status() + (activeSandbox() == null ? "  |  Read-only"
+                : editableSandbox() == null ? "  |  Resolved sandbox phase" : "  |  Editable sandbox")
                 + (position().dislodgementsKnown() ? "" : "  |  Dislodgement data unavailable")
                 + (selectedProvince == null ? "" : "  |  " + selectedProvince.fullName));
     }
@@ -874,7 +1276,11 @@ public final class DipToolViewer extends Application {
     }
 
     private void openPath(Path path, TrainingFilter filter) {
-        if (Files.isDirectory(path)) {
+        if (path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".sandbox.json")) {
+            if (filter.round() != null || filter.seed() != null)
+                throw new IllegalArgumentException("Round and seed filters apply only to training directories.");
+            background("Opening sandbox", () -> Sandbox.read(path), this::addSandbox);
+        } else if (Files.isDirectory(path)) {
             openArchive(path, filter);
         } else {
             if (filter.round() != null || filter.seed() != null)
@@ -916,11 +1322,13 @@ public final class DipToolViewer extends Application {
     }
 
     private void go(int index) {
-        if (current != null && index >= 0 && index < turnCount())
+        if (!busy.get() && current != null && index >= 0 && index < turnCount())
             tree.getSelectionModel().select(current.getParent().getChildren().get(index));
     }
 
     private void togglePlayback() {
+        if (busy.get())
+            return;
         if (playback.getStatus() == Timeline.Status.RUNNING) {
             pause();
         } else if (turnCount() > 1) {
