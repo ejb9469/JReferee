@@ -5,6 +5,7 @@ import io.GameHistoryJson;
 import io.catalog.CatalogSearch;
 import io.catalog.GameSource;
 import io.json.JsonReader;
+import parsing.backstabbr.BackstabbrParser;
 import parsing.diplobn.DiploBNParser;
 import parsing.webdiplomacy.WebDiplomacyParser;
 
@@ -172,8 +173,8 @@ public final class GameLibrary {
 
     private static GameSummary summary(ResultSet rows) throws SQLException {
         return ( new GameSummary(rows.getString("catalog_id"), rows.getString("source_type"),
-                  rows.getString("external_key"), rows.getString("title"),
-                  rows.getString("competition"), rows.getInt("source_phase_count")) );
+                rows.getString("external_key"), rows.getString("title"),
+                rows.getString("competition"), rows.getInt("source_phase_count")) );
     }
 
     public LoadedGame load(String id) throws SQLException {
@@ -200,6 +201,7 @@ public final class GameLibrary {
         GameHistory history = switch (source) {
             case "DIPLOBN" -> new DiploBNParser().parse(payload).history();
             case "WEBDIPLOMACY" -> new WebDiplomacyParser().parse(payload);
+            case "BACKSTABBR" -> new BackstabbrParser().parse(payload);
             case "JREFEREE_RECORD" -> GameHistoryJson.read(payload);
             case "LOCAL_FILE" -> decodeJson(payload, title).history();
             default -> throw new IllegalArgumentException("Unsupported catalog source: " + source);
@@ -232,13 +234,16 @@ public final class GameLibrary {
             return ( new LoadedGame(title, GameHistoryJson.read(payload)) );
         if ("jreferee-webdiplomacy-raw-v1".equals(schema))
             return ( new LoadedGame(title, new WebDiplomacyParser().parse(payload)) );
+        if (BackstabbrParser.SCHEMA.equals(schema))
+            return ( new LoadedGame(title, new BackstabbrParser().parse(payload)) );
         if (schema == null && root.containsKey("GamePhases")) {
             var game = new DiploBNParser().parse(payload);
             String label = game.gameLabel();
             return ( new LoadedGame(label == null || label.isBlank() ? title : label, game.history()) );
         }
         throw new IllegalArgumentException("Unsupported JSON format. Expected a DiploBN game "
-                + "(GamePhases), a jreferee-webdiplomacy-raw-v1 bundle, "
+                + "(GamePhases), a jreferee-webdiplomacy-raw-v1 or "
+                + BackstabbrParser.SCHEMA + " bundle, "
                 + "or a jreferee-game-history-v1 archive."
                 + (schema == null ? "" : " Found schema: " + schema));
     }

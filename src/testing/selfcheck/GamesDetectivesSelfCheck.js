@@ -20,7 +20,13 @@ class Element {
         this.listeners = {};
         this.attributes = {};
         this.dataset = {};
-        this.style = {};
+        const properties = new Map();
+        this.style = {
+            getPropertyValue: name => properties.get(name)?.value || "",
+            getPropertyPriority: name => properties.get(name)?.priority || "",
+            setProperty: (name, value, priority = "") => properties.set(name, { value, priority }),
+            removeProperty: name => properties.delete(name)
+        };
         this.value = "";
         this.text = "";
         this.disabled = false;
@@ -41,6 +47,18 @@ class Element {
 
     get textContent() {
         return this.text + this.children.map(child => child.textContent).join("");
+    }
+
+    get parentNode() {
+        return this.parent;
+    }
+
+    insertBefore(child, reference) {
+        const index = this.children.indexOf(reference);
+        assert.notEqual(index, -1, "Reference must be a child");
+        child.parent = this;
+        this.children.splice(index, 0, child);
+        return child;
     }
 
     append(...children) {
@@ -98,6 +116,7 @@ function harness() {
     const get = id => nodes.get(id);
     get("detectives-kinds").append(get("detectives-kind-options"),
         get("detectives-select-all"), get("detectives-clear-selection"));
+    new Element("section").append(get("detectives-findings"));
     const document = new Element("document");
     document.querySelector = selector => get(selector.slice(1));
     document.createElement = tag => new Element(tag);
@@ -388,7 +407,7 @@ test("finding details, missing orders, safe text, and latest map callback surviv
     h.completeness("incomplete");
     h.panel.show(r, "ENGLAND", focus => { inspected = focus; });
     const card = h.displayed()[0];
-    assert.match(card.textContent, /Missing prerequisites: GERMANY A Mun/);
+    assert.match(card.textContent, /Missing structural prerequisites: GERMANY A Mun/);
     assert.match(card.textContent, /<img src=x onerror=alert\(1\)>/);
     assert.equal(card.querySelectorAll("img").length, 0);
     card.querySelectorAll("button")[0].dispatch("click");
@@ -451,6 +470,48 @@ async function browserHarness() {
     };
     return h;
 }
+
+test("database labels and selection distinguish games with matching catalog IDs", async () => {
+    const h = await browserHarness();
+    const entries = ["first", "second"].map((folder, index) => ({
+        ...entry("shared"), databaseId: String(index), database: `/${folder}/games.sqlite`
+    }));
+    let pending = h.run("loadGames(0)");
+    h.requests.at(-1).resolve(response(listing(entries)));
+    await pending;
+    const buttons = h.get("game-list").querySelectorAll("button");
+    assert.match(buttons[0].textContent, /Database: \/first\/games.sqlite/);
+    assert.match(buttons[1].textContent, /Database: \/second\/games.sqlite/);
+    for (const [index, selected] of entries.entries()) {
+        h.context.nextEntry = selected;
+        pending = h.run("selectGame(nextEntry)");
+        const request = h.requests.at(-1);
+        const parameters = new URL(request.url, "http://localhost").searchParams;
+        assert.equal(parameters.get("id"), "shared");
+        assert.equal(parameters.get("database"), selected.databaseId);
+        request.resolve(response({ ...storedGame("shared"), ...selected }));
+        await pending;
+        assert.equal(buttons[index].attributes["aria-pressed"], "true");
+        assert.equal(buttons[1 - index].attributes["aria-pressed"], "false");
+        assert.ok(h.get("game-details").textContent.includes(`Database: ${selected.database}`));
+    }
+    pending = h.run("loadGames(0)");
+    h.requests.at(-1).resolve(response(listing(entries)));
+    await pending;
+    const refreshed = h.get("game-list").querySelectorAll("button");
+    assert.equal(refreshed[0].attributes["aria-pressed"], "false");
+    assert.equal(refreshed[1].attributes["aria-pressed"], "true");
+});
+
+test("in-memory recorded games need no database selector or label", async () => {
+    const h = await browserHarness();
+    const pending = h.select("recorded");
+    const request = h.requests.at(-1);
+    assert.equal(new URL(request.url, "http://localhost").searchParams.has("database"), false);
+    request.resolve(response({ ...storedGame("recorded"), source: "JREFEREE" }));
+    await pending;
+    assert.doesNotMatch(h.get("game-details").textContent, /Database:/);
+});
 
 test("latest game response wins even when an aborted older request resolves later", async () => {
     const h = await browserHarness();

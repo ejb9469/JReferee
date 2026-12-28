@@ -83,6 +83,8 @@ public final class CatalogSearch {
         if (source == GameSource.LOCAL_FILE) {
             if ("jreferee-webdiplomacy-raw-v1".equals(schema))
                 source = GameSource.WEBDIPLOMACY;
+            else if ("jreferee-backstabbr-raw-v1".equals(schema))
+                source = GameSource.BACKSTABBR;
             else if ("jreferee-game-history-v1".equals(schema))
                 source = GameSource.JREFEREE_RECORD;
             else if (schema == null && root.containsKey("GamePhases"))
@@ -130,6 +132,10 @@ public final class CatalogSearch {
                         addName(names, member.get("username"), "$.game.civilDisorders[].username");
                     }
                 }
+            }
+            case BACKSTABBR -> {
+                if (!"jreferee-backstabbr-raw-v1".equals(schema))
+                    throw new ParseException("$.schema", "Expected a Backstabbr raw bundle");
             }
             case JREFEREE_RECORD -> {
                 if (!"jreferee-game-history-v1".equals(schema))

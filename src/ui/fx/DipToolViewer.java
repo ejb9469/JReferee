@@ -53,6 +53,7 @@ import java.util.function.Consumer;
 public final class DipToolViewer extends Application {
 
     private record ArchiveGame(ReplayArchive archive, ReplayArchive.Item item) {}
+    private record CatalogGame(Path database, String id) {}
 
     private record TrainingFilter(Integer round, Long seed) {
         static TrainingFilter parse(String roundText, String seedText) {
@@ -120,8 +121,9 @@ public final class DipToolViewer extends Application {
     private GameLibrary library;
     private GameLibrary.Query appliedQuery = GameLibrary.Query.textOnly("");
     private VBox catalogPane;
-    private TreeItem<Entry> databaseHistory;
-    private TreeItem<Entry> loadedArchive;
+    private final Map<CatalogGame, TreeItem<Entry>> catalogGames = new HashMap<>();
+    private final Map<TreeItem<Entry>, TreeItem<Entry>> selectedTurns = new HashMap<>();
+    private final Map<TreeItem<Entry>, String> annotationContexts = new HashMap<>();
     private GameHistory.Submission selectionAnchor;
     private boolean selectingMapOrders;
     private final Map<TreeItem<Entry>, Sandbox> sandboxes = new LinkedHashMap<>();
@@ -203,7 +205,7 @@ public final class DipToolViewer extends Application {
                 loadArchiveGame(item);
             } else if (item.getValue().index() < 0) {
                 if (!item.getChildren().isEmpty())
-                    tree.getSelectionModel().select(item.getChildren().getFirst());
+                    selectGame(item);
             } else {
                 display(item);
             }
@@ -338,18 +340,7 @@ public final class DipToolViewer extends Application {
                             + "Layout inspired by DipTool's game tree, map and orders.\n"
                             + "Map: JReferee's bundled jDip SVG, credited to Zach DelProposto "
                             + "and J. Fatula III; retain its GPL notice when redistributing.\n\n"
-                            + "Browses JReferee SQLite catalogs without modifying them.\n"
-                            + "Reported non-retreat results appear beneath their orders in the Orders tab.\n"
-                            + "New opens a blank 1901 sandbox. With Enter orders enabled, click a unit, then "
-                            + "a destination or the same unit to hold. S: click supported unit A, then A to "
-                            + "support-hold or B to support A to B. C: click army A, then destination B.\n"
-                            + "Esc cancels; Delete clears the selected unit's order. Turn off Enter orders "
-                            + "to select orders for annotations. Adjudicate & next phase resolves orders using "
-                            + "JReferee and opens the next editable phase. Earlier phases remain viewable.\n"
-                            + "Retreats: click a dislodged unit, then its destination, or itself to disband. "
-                            + "Winter: click an empty owned home center to build; click a unit twice to disband.\n"
-                            + "Save sandbox stores the full phase history in .sandbox.json. Save annotations "
-                            + "stores notes separately. Database exports are separate read-only snapshots.\n");
+                            + "Browses JReferee SQLite catalogs without modifying them.\n");
             for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values())
                 help.symbol(symbol).text("  ");
             help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C.");
@@ -621,13 +612,22 @@ public final class DipToolViewer extends Application {
     private void openSelectedGame() {
         GameLibrary.GameSummary game = Objects.requireNonNull(games.getSelectionModel().getSelectedItem());
         GameLibrary currentLibrary = Objects.requireNonNull(library);
+        CatalogGame key = new CatalogGame(currentLibrary.path(), game.id());
+        TreeItem<Entry> opened = catalogGames.get(key);
+        if (opened != null) {
+            selectGame(opened);
+            return;
+        }
         background("Opening " + game.displayTitle(), () -> currentLibrary.load(game.id()), loaded -> {
-            TreeItem<Entry> previous = databaseHistory;
             addHistory(loaded.title(), loaded.history());
-            databaseHistory = rootItem.getChildren().getLast();
-            if (previous != null)
-                rootItem.getChildren().remove(previous);
+            catalogGames.put(key, current.getParent());
         });
+    }
+
+    private void selectGame(TreeItem<Entry> game) {
+        pause();
+        game.setExpanded(true);
+        tree.getSelectionModel().select(selectedTurns.getOrDefault(game, game.getChildren().getFirst()));
     }
 
     /** Adds an imported or locally recorded history; call on the FX application thread. */
@@ -710,20 +710,13 @@ public final class DipToolViewer extends Application {
     private void loadArchiveGame(TreeItem<Entry> item) {
         ArchiveGame source = item.getValue().archiveGame();
         background("Loading " + item.getValue().label(), () -> source.archive().load(source.item()), history -> {
-            TreeItem<Entry> previous = loadedArchive;
             List<TreeItem<Entry>> turns = new ArrayList<>();
             for (int index = 0; index < history.positions().size(); index++)
                 turns.add(new TreeItem<>(new Entry(turnLabel(history.positions().get(index)), history, index),
                         new Rectangle(11, 9, Color.ROYALBLUE)));
             item.getChildren().setAll(turns);
             item.setExpanded(true);
-            loadedArchive = item;
             tree.getSelectionModel().select(turns.getFirst());
-            // Retain one archive game's positions; other entries remain available for lazy loading.
-            if (previous != null && previous != item) {
-                previous.setExpanded(false);
-                previous.getChildren().clear();
-            }
         });
     }
 
@@ -1029,9 +1022,12 @@ public final class DipToolViewer extends Application {
     }
 
     private void display(TreeItem<Entry> item) {
+        if (current != null && current.getParent() != item.getParent())
+            pause();
         if (activeSandbox() != null)
             activeSandbox().cancel();
         current = item;
+        selectedTurns.put(item.getParent(), item);
         GameHistory.Position position = position();
         String title = item.getParent().getValue().label() + "  /  " + turnLabel(position);
         stage.setTitle("JReferee - " + title);
@@ -1040,7 +1036,8 @@ public final class DipToolViewer extends Application {
         map.show(position);
         Sandbox sandbox = activeSandbox();
         annotations.show(item.getParent().getValue().label(), item.getValue().history(), item.getValue().index(),
-                sandbox == null ? "" : sandbox.id().toString());
+                sandbox == null ? annotationContexts.computeIfAbsent(item.getParent(), key -> UUID.randomUUID().toString())
+                        : sandbox.id().toString());
         refreshSandboxInput();
         orders.setPlaceholder(new Label(position.ordersKnown()
                 ? "No submitted orders." : "Orders are unavailable for this position."));
@@ -1121,7 +1118,7 @@ public final class DipToolViewer extends Application {
         Boolean successful = result.successful();
         String verdict = successful == null
                 ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
-                        ? "NOTE" : "UNREPORTED")
+                ? "NOTE" : "UNREPORTED")
                 : successful ? "SUCCESS" : "FAILED";
         return verdict + " - " + Objects.toString(result.reason(), "No reason supplied")
                 .replace("\r\n", "\n").replace('\r', '\n');
@@ -1242,8 +1239,8 @@ public final class DipToolViewer extends Application {
         if (position.terminal())
             text.append("Final recorded position.\n");
         if (position.status().equals("ARCHIVED"))
-            text.append("Archive submissions and verified boards are shown. "
-                    + "Implicit non-retreat actions appear under Other results / notes in Orders.\n");
+            text.append("Archive submissions and verified boards are shown. ")
+                    .append("Implicit non-retreat actions appear under Other results / notes in Orders.\n");
         if (position.status().contains(TrainingReplayLibrary.STATUS))
             text.append("Bootstrap snapshots: provenance, manifest, request and history receipts checked.\n")
                     .append("Replay was verified during collection. The viewer does not re-adjudicate these games.\n")

@@ -9,6 +9,7 @@ import domain.Nation;
 import domain.Province;
 import game.record.*;
 import io.GameHistoryJson;
+import parsing.backstabbr.BackstabbrParser;
 import parsing.webdiplomacy.WebDiplomacyParser;
 import parsing.diplobn.DiploBNGame;
 import parsing.diplobn.DiploBNParser;
@@ -62,7 +63,7 @@ public final class GameBrowserServer implements AutoCloseable {
 
     // Core state \\
 
-    private final String databaseUrl;
+    private final List<Database> databases;
     private final GameRunner.Result recordedGame;
     private final String recordedPayload;
     private final HttpServer server;
@@ -80,8 +81,16 @@ public final class GameBrowserServer implements AutoCloseable {
             Path assetRoot
     ) throws IOException, SQLException, ClassNotFoundException {
 
-        this(databaseUrl(database), null, port, assetRoot);
+        this(List.of(database), port, assetRoot);
 
+    }
+
+    public GameBrowserServer(
+            List<Path> databases,
+            int port,
+            Path assetRoot
+    ) throws IOException, SQLException, ClassNotFoundException {
+        this(databases(databases), null, port, assetRoot);
     }
 
     public GameBrowserServer(
@@ -89,7 +98,26 @@ public final class GameBrowserServer implements AutoCloseable {
             int port,
             Path assetRoot
     ) throws IOException {
-        this(null, Objects.requireNonNull(result, "result"), port, assetRoot);
+        this(List.of(), Objects.requireNonNull(result, "result"), port, assetRoot);
+    }
+
+    private static List<Database> databases(List<Path> paths)
+            throws SQLException, ClassNotFoundException {
+
+        Objects.requireNonNull(paths, "databases");
+        if (paths.isEmpty())
+            throw new IllegalArgumentException("At least one database is required");
+
+        Set<Path> seen = new HashSet<>();
+        List<Database> databases = new ArrayList<>();
+        for (Path path : paths) {
+            Path normalized = Objects.requireNonNull(path, "database").toAbsolutePath().normalize();
+            if (!seen.add(normalized))
+                throw new IllegalArgumentException("Database specified more than once: " + normalized);
+            databases.add(new Database(Integer.toString(databases.size()),
+                    normalized.toString(), databaseUrl(normalized)));
+        }
+        return List.copyOf(databases);
     }
 
     private static String databaseUrl(Path database)
@@ -120,14 +148,14 @@ public final class GameBrowserServer implements AutoCloseable {
     }
 
     private GameBrowserServer(
-            String databaseUrl, GameRunner.Result recordedGame, int port, Path assetRoot
+            List<Database> databases, GameRunner.Result recordedGame, int port, Path assetRoot
     ) throws IOException {
 
         Objects.requireNonNull(assetRoot, "assetRoot");
         if (port < 0 || port > 65535)
             throw new IllegalArgumentException("Port must be between 0 and 65535");
 
-        this.databaseUrl = databaseUrl;
+        this.databases = databases;
         this.recordedGame = recordedGame;
 
         this.assets = Map.of(
@@ -229,12 +257,13 @@ public final class GameBrowserServer implements AutoCloseable {
 
             if (path.equals("/api/game")) {
 
-                String id = query(exchange, Set.of("id")).get("id");
+                Map<String, String> query = query(exchange, Set.of("id", "database"));
+                String id = query.get("id");
 
                 if (id == null || id.isBlank() || id.length() > 128)
                     throw new RequestFailure(400, "A catalog ID is required");
 
-                sendJson(exchange, gameJson(id));
+                sendJson(exchange, gameJson(id, query.get("database")));
                 return;
 
             }
@@ -332,8 +361,20 @@ public final class GameBrowserServer implements AutoCloseable {
 
     // Database access \\
 
-    private Connection connect() throws SQLException {
-        return DriverManager.getConnection(databaseUrl);
+    private static Connection connect(Database database) throws SQLException {
+        return DriverManager.getConnection(database.url());
+    }
+
+    private Database database(String id) {
+        if (id == null) {
+            if (databases.size() == 1)
+                return databases.getFirst();
+            throw new RequestFailure(400, "A database ID is required");
+        }
+        if (id.isBlank())
+            throw new RequestFailure(400, "A database ID is required");
+        return databases.stream().filter(database -> database.id().equals(id)).findFirst()
+                .orElseThrow(() -> new RequestFailure(404, "Database not found"));
     }
 
     private String gamesJson(String search, int offset) throws SQLException {
@@ -347,76 +388,84 @@ public final class GameBrowserServer implements AutoCloseable {
                 .replace("_", "\\_") + "%";
 
         StringBuilder out = new StringBuilder();
+        long total = 0;
+        long remainingOffset = offset;
+        int listed = 0;
 
-        try (Connection connection = connect()) {
+        for (Database database : databases) {
+            try (Connection connection = connect(database)) {
 
-            connection.setAutoCommit(false);
-            long total;
+                connection.setAutoCommit(false);
+                long count;
 
-            try (PreparedStatement statement = connection.prepareStatement(
-                    "SELECT COUNT(*) FROM catalog_game " + SEARCH)) {
+                try (PreparedStatement statement = connection.prepareStatement(
+                        "SELECT COUNT(*) FROM catalog_game " + SEARCH)) {
 
-                bindSearch(statement, pattern);
+                    bindSearch(statement, pattern);
 
-                try (ResultSet rows = statement.executeQuery()) {
-                    rows.next();
-                    total = rows.getLong(1);
-                }
-
-            }
-
-            out.append("{\"total\":").append(total);
-            out.append(",\"offset\":").append(offset);
-            out.append(",\"limit\":").append(PAGE_SIZE);
-            out.append(",\"games\":[");
-
-            String sql = "SELECT " + GAME_COLUMNS
-                    + " FROM catalog_game " + SEARCH
-                    + " ORDER BY lower(coalesce(title, '')), catalog_id"
-                    + " LIMIT ? OFFSET ?";
-
-            try (PreparedStatement statement = connection.prepareStatement(sql)) {
-
-                bindSearch(statement, pattern);
-                statement.setInt(5, PAGE_SIZE);
-                statement.setInt(6, offset);
-
-                try (ResultSet rows = statement.executeQuery()) {
-
-                    boolean first = true;
-
-                    while (rows.next()) {
-
-                        if (!first)
-                            out.append(',');
-
-                        out.append('{');
-                        field(out, "id", rows.getString("catalog_id"));
-                        out.append(',');
-                        field(out, "title", rows.getString("title"));
-                        out.append(',');
-                        field(out, "competition", rows.getString("competition"));
-                        out.append(',');
-                        field(out, "source", rows.getString("source_type"));
-                        out.append(',');
-                        field(out, "externalKey", rows.getString("external_key"));
-                        out.append(",\"phaseCount\":")
-                                .append(rows.getInt("source_phase_count"));
-                        out.append('}');
-
-                        first = false;
-
+                    try (ResultSet rows = statement.executeQuery()) {
+                        rows.next();
+                        count = rows.getLong(1);
                     }
 
                 }
 
-            }
+                total += count;
+                if (remainingOffset >= count) {
+                    remainingOffset -= count;
+                } else if (listed < PAGE_SIZE) {
 
-            connection.commit();
+                    String sql = "SELECT " + GAME_COLUMNS
+                            + " FROM catalog_game " + SEARCH
+                            + " ORDER BY lower(coalesce(title, '')), catalog_id"
+                            + " LIMIT ? OFFSET ?";
+
+                    try (PreparedStatement statement = connection.prepareStatement(sql)) {
+
+                        bindSearch(statement, pattern);
+                        statement.setInt(5, PAGE_SIZE - listed);
+                        statement.setLong(6, remainingOffset);
+
+                        try (ResultSet rows = statement.executeQuery()) {
+
+                            while (rows.next()) {
+
+                                if (listed > 0)
+                                    out.append(',');
+
+                                out.append('{');
+                                field(out, "id", rows.getString("catalog_id"));
+                                appendDatabase(out, database);
+                                out.append(',');
+                                field(out, "title", rows.getString("title"));
+                                out.append(',');
+                                field(out, "competition", rows.getString("competition"));
+                                out.append(',');
+                                field(out, "source", rows.getString("source_type"));
+                                out.append(',');
+                                field(out, "externalKey", rows.getString("external_key"));
+                                out.append(",\"phaseCount\":")
+                                        .append(rows.getInt("source_phase_count"));
+                                out.append('}');
+
+                                listed++;
+
+                            }
+
+                        }
+
+                    }
+                    remainingOffset = 0;
+                }
+
+                connection.commit();
+
+            }
 
         }
 
-        return out.append("]}").toString();
+        return "{\"total\":" + total + ",\"offset\":" + offset
+                + ",\"limit\":" + PAGE_SIZE + ",\"games\":[" + out + "]}";
 
     }
 
@@ -430,21 +479,24 @@ public final class GameBrowserServer implements AutoCloseable {
 
     }
 
-    private String gameJson(String id) throws SQLException {
+    private String gameJson(String id, String databaseId) throws SQLException {
 
         if (recordedGame != null) {
+            if (databaseId != null)
+                throw new RequestFailure(404, "Database not found");
             if (!recordedGame.record().id().toString().equals(id))
                 throw new RequestFailure(404, "Recorded game not found");
             return recordedPayload;
         }
 
+        Database database = database(databaseId);
         String payload;
         String title;
         String competition;
         String source;
         String externalKey;
 
-        try (Connection connection = connect();
+        try (Connection connection = connect(database);
              PreparedStatement statement = connection.prepareStatement("""
                      SELECT source_type, external_key, title, competition,
                             source_payload
@@ -482,6 +534,7 @@ public final class GameBrowserServer implements AutoCloseable {
                         competition = game.competition();
                 }
                 case "WEBDIPLOMACY" -> history = new WebDiplomacyParser().parse(payload);
+                case "BACKSTABBR" -> history = new BackstabbrParser().parse(payload);
                 case "JREFEREE_RECORD" -> history = GameHistoryJson.read(payload);
                 default -> throw new IllegalArgumentException("Unsupported game source: " + source);
             }
@@ -494,6 +547,7 @@ public final class GameBrowserServer implements AutoCloseable {
         StringBuilder out = new StringBuilder("{");
 
         field(out, "id", id);
+        appendDatabase(out, database);
         out.append(',');
         field(out, "title", title);
         out.append(',');
@@ -587,6 +641,7 @@ public final class GameBrowserServer implements AutoCloseable {
         String contextId = rulesetId != null ? rulesetId : switch (source) {
             case "DIPLOBN" -> "diplobn-standard-browser-structural-v1";
             case "WEBDIPLOMACY" -> "webdiplomacy-classic-browser-structural-v1";
+            case "BACKSTABBR" -> "backstabbr-standard-browser-structural-v1";
             default -> "jreferee-browser-structural-v1";
         };
         out.append(",\"investigation\":").append(GameInvestigationJsonWriter.toJson(phase,
@@ -727,6 +782,13 @@ public final class GameBrowserServer implements AutoCloseable {
 
     // Serialization and HTTP helpers \\
 
+    private static void appendDatabase(StringBuilder out, Database database) {
+        out.append(',');
+        field(out, "databaseId", database.id());
+        out.append(',');
+        field(out, "database", database.path());
+    }
+
     private static void field(StringBuilder out, String key, String value) {
 
         appendString(out, key);
@@ -785,6 +847,8 @@ public final class GameBrowserServer implements AutoCloseable {
 
 
     // Internal types \\
+
+    private record Database(String id, String path, String url) { }
 
     private record Asset(byte[] content, String contentType) { }
 

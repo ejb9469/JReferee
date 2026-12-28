@@ -75,6 +75,7 @@ const originalNonCenterStyles = new Map();
 let game = null;
 let phaseIndex = -1;
 let selectedId = null;
+let selectedDatabaseId = null;
 let selectedProvince = null;
 
 let offset = 0;
@@ -312,7 +313,9 @@ async function loadGames(requestedOffset) {
             button.type = "button";
             button.className = "opening";
             button.dataset.id = entry.id;
-            button.setAttribute("aria-pressed", String(entry.id === selectedId));
+            button.dataset.databaseId = entry.databaseId ?? "";
+            button.setAttribute("aria-pressed", String(entry.id === selectedId
+                && (entry.databaseId ?? null) === selectedDatabaseId));
 
             const title = document.createElement("strong");
             title.textContent = entry.title || `Game ${entry.externalKey}`;
@@ -326,6 +329,12 @@ async function loadGames(requestedOffset) {
                 + `${entry.phaseCount} snapshot(s)`;
 
             button.append(title, description);
+            if (entry.database) {
+                const database = document.createElement("span");
+                database.className = "game-description";
+                database.textContent = `Database: ${entry.database}`;
+                button.append(database);
+            }
             button.addEventListener("click", () => selectGame(entry));
             $("#game-list").append(button);
 
@@ -366,6 +375,7 @@ async function selectGame(entry) {
     gameRequest = new AbortController();
 
     selectedId = entry.id;
+    selectedDatabaseId = entry.databaseId ?? null;
     resetGame();
 
     $("#game-title").textContent = entry.title || `Game ${entry.externalKey}`;
@@ -376,9 +386,10 @@ async function selectGame(entry) {
 
     try {
 
-        const result = await json(
-            "/api/game?" + new URLSearchParams({ id: entry.id }),
-            gameRequest.signal);
+        const parameters = new URLSearchParams({ id: entry.id });
+        if (entry.databaseId != null)
+            parameters.set("database", entry.databaseId);
+        const result = await json("/api/game?" + parameters, gameRequest.signal);
 
         if (version !== gameVersion)
             return;
@@ -447,6 +458,8 @@ function describeGame() {
     $("#game-details").textContent = recorded
         ? game.summary || `Recorded game · ${game.rulesetId || "Ruleset unavailable"}`
         : `${game.competition || "No competition"} · ${game.source} ${game.externalKey}`;
+    if (game.database)
+        $("#game-details").textContent += ` · Database: ${game.database}`;
     $("#game-scores").textContent = recorded && game.scores
         ? `${game.scoring}: ` + Object.entries(game.scores)
             .map(([nation, score]) => `${nation} ${score.toFixed(6)}`).join(" · ")
@@ -477,7 +490,8 @@ function markSelectedGame() {
 
     for (const button of $("#game-list").querySelectorAll("button"))
         button.setAttribute(
-            "aria-pressed", String(button.dataset.id === selectedId));
+            "aria-pressed", String(button.dataset.id === selectedId
+                && (button.dataset.databaseId || null) === selectedDatabaseId));
 
 }
 

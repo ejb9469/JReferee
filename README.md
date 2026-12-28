@@ -13,73 +13,74 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
 
 
 2. The `adjudication` package & grandfather test-runner entry point `_app.`/`TestCaseManager`) reads the [DATC test cases](https://petermc.net/diplomacy/datc_v3_3.html) from disk (or, alternatively, games from external platforms), and compares them to  the adjudicator's results.
-   1. `Judge` (the principal `Adjudicator`) - performs a duplex recursive adjudication of a `List<Order>`:
-      1. "adjudicate by force" `adjudicate(...)`
-      2. ... which calls "adjudicate by deduction" `resolve(...)`,
-      3. ... which in turn calls `adjudicate(...)`.
-      4. State is highly-mutable.
-   2. `Justice` (ext. `Judge`) - tests shuffled iterations of `Judge::orders` for potential order-sensitivity.
-      1. Selects a final result where outcomes differ.
-   3. `SzykmanJustice` (ext. `Justice`) handles complex convoy paradoxes using the Szykman principle.
-      1. Consults `Jury` where appropriate before applying paradox-specific fallback rules and re-adjudicating affected positions.
-   4. `Jury` (the principal `Resolver`) - determines which outcomes can be established *without speculation or Szkyman overrides*.
-      1. Uses known facts to establish outcomes without guessing or applying paradox overrides.
-      2. Returns an immutable `OrdinaryResolution`
-      3. `Jury` preserves unresolved dependencies rather than forcing a verdict. Its purpose is as an *advisor* class vis a vis `SzykmanJustice` (and any future implementations), *NOT* as a standalone adjudicator.
+    1. `Judge` (the principal `Adjudicator`) - performs a duplex recursive adjudication of a `List<Order>`:
+        1. "adjudicate by force" `adjudicate(...)`
+        2. ... which calls "adjudicate by deduction" `resolve(...)`,
+        3. ... which in turn calls `adjudicate(...)`.
+        4. State is highly-mutable.
+    2. `Justice` (ext. `Judge`) - tests shuffled iterations of `Judge::orders` for potential order-sensitivity.
+        1. Selects a final result where outcomes differ.
+    3. `SzykmanJustice` (ext. `Justice`) handles complex convoy paradoxes using the Szykman principle.
+        1. Consults `Jury` where appropriate before applying paradox-specific fallback rules and re-adjudicating affected positions.
+    4. `Jury` (the principal `Resolver`) - determines which outcomes can be established *without speculation or Szkyman overrides*.
+        1. Uses known facts to establish outcomes without guessing or applying paradox overrides.
+        2. Returns an immutable `OrdinaryResolution`
+        3. `Jury` preserves unresolved dependencies rather than forcing a verdict. Its purpose is as an *advisor* class vis a vis `SzykmanJustice` (and any future implementations), *NOT* as a standalone adjudicator.
 
 
-3. The `phase` package is responsible for processing movement, retreats, and adjustments. 
-   1. The `Processor<PhaseInput, PhaseResult>` implementations accept a starting position and submitted orders, apply the relevant rules, and return a phase result.
-   2. `MovementProcessor<>` delegates movement-order resolution to the configured adjudicator.
+3. The `phase` package is responsible for processing movement, retreats, and adjustments.
+    1. The `Processor<PhaseInput, PhaseResult>` implementations accept a starting position and submitted orders, apply the relevant rules, and return a phase result.
+    2. `MovementProcessor<>` delegates movement-order resolution to the configured adjudicator.
 
 
 4. The `game` package maintains the board, calendar, and current phase.
-   1. `Game` coordinates the phase processors and advances play
-   2. `BoardState` represents unit locations and supply-center ownership.
-   3. The `game.record` package preserves resolved phases and game histories; 'snapshots' (see `contracts.Snapshot<>`) allow speculative moves to be explored and rolled back.
+    1. `Game` coordinates the phase processors and advances play
+    2. `BoardState` represents unit locations and supply-center ownership.
+    3. The `game.record` package preserves resolved phases and game histories; 'snapshots' (see `contracts.Snapshot<>`) allow speculative moves to be explored and rolled back.
 
 
 5. `domain` defines the shared vocabulary and geography of standard Diplomacy: nations, provinces, coasts, unit types, order types, seasons, and constants.
-   1. `Constants` owns the starting year (1901), solo threshold (18 supply centers), map total (34 supply centers), and maximum standing-unit count.
-   2. Shared utilities include `io.Fingerprints` for SHA-256, `game.GameFactory` for fresh game processors, `_app.util.DBNCliFormatting` for console formatting, and `ui.HttpResponses` for browser response writing. Movement proposal generators share their validation and phase dispatch through `MovementGenerationSupport`.
+    1. `Constants` owns the starting year (1901), solo threshold (18 supply centers), map total (34 supply centers), and maximum standing-unit count.
+    2. Shared utilities include `io.Fingerprints` for SHA-256, `game.GameFactory` for fresh game processors, `_app.util.DBNCliFormatting` for console formatting, and `ui.HttpResponses` for browser response writing. Movement proposal generators share their validation and phase dispatch through `MovementGenerationSupport`.
 
 
 6. `contracts` defines interfaces shared program-wide:
-   1. Including:  `OrderForm` (top-level 'Order' API),
-   2. `OrderTranslator` for converting btwn. representations
-   3. `Snapshot` for saving and restoring state.
-   4. These contracts let different implementations expose consistent APIs.
+    1. Including:  `OrderForm` (top-level 'Order' API),
+    2. `OrderTranslator` for converting btwn. representations
+    3. `Snapshot` for saving and restoring state.
+    4. These contracts let different implementations expose consistent APIs.
 
 
 7. The `parsing` and `io` packages connect external data to the internal game model.
-   1. Infrastructure within these packages read DATC fixtures and DiploBN games, translate orders between internal forms (see `contracts.OrderForm` & `contracts.OrderTranslator<OrderForm, OrderForm>`) , manage game catalogs, and support in-memory or *SQLite storage*.
-   2. Imported games can be inspected and compared against local adjudication results.
-   3. `src.io.training` + Python code in `neural/` support the ML workflow found within the `agents` package.
-      1. *Note: `io.training` likely does not belong in `io`, and will likely be relocated in the future.*
+    1. Infrastructure within these packages read DATC fixtures and DiploBN games, translate orders between internal forms (see `contracts.OrderForm` & `contracts.OrderTranslator<OrderForm, OrderForm>`) , manage game catalogs, and support in-memory or *SQLite storage*.
+    2. Imported games can be inspected and compared against local adjudication results.
+    3. `src.io.training` + Python code in `neural/` support the ML workflow found within the `agents` package.
+        1. *Note: `io.training` likely does not belong in `io`, and will likely be relocated in the future.*
 
 
 8. The `ui` package provides local browser interfaces for board positions:
-   1. e.g. opening catalogs, game histories, tactical findings, & AI proposals
-   2. Java servers supply structured data to the HTML, CSS, and JavaScript assets in `src/resources/ui`, with `_app` classes serving as launchers for the individual tools.
+    1. e.g. opening catalogs, game histories, tactical findings, & AI proposals
+    2. Java servers supply structured data to the HTML, CSS, and JavaScript assets in `src/resources/ui`, with `_app` classes serving as launchers for the individual tools.
 
 
 9. The `agents` package provides the machinery for CPU players
-   1. Including: legal-order generation, candidate-plan construction, learned movement policies, search, simulation, and position evaluation.
-   2. These components can be combined to run and record complete no-press games, or used independently in controlled experiments.
-   3. See '7. Parsing & IO' for note re: coupled package `io.training`
-   4. Python machinery resides in `neural/` and `training/` (above `src`)
+    1. Including: legal-order generation, candidate-plan construction, learned movement policies, search, simulation, and position evaluation.
+    2. These components can be combined to run and record complete no-press games, or used independently in controlled experiments.
+    3. See '7. Parsing & IO' for note re: coupled package `io.training`
+    4. Python machinery resides in `neural/` and `training/` (above `src`)
 
 ---
 
 ## Notable Classes & Infrastructure
 
 - ### `_app.*`
-    ***Run entry points from the repository root.***
+  ***Run entry points from the repository root.***
     - `TestCaseManager` — loads and runs DATC test cases & parser/catalog checks, using bundled fixtures
     - `DBNGameCatalogApp` — imports & compares game(s) hosted on <u>[diplobn.com](https://diplobn.com/)</u> to local adjudication results; requires a catalog database or import manifest (network access for imports)
     - `DBNChecker` — compares a single game's movement outcomes to local adjudication results, in detail; requires a game URL & network access
     - `DBNGameScraper` — populates the games database with games scraped from diplobn; requires a GameID range & network access
     - `WebDiplomacyGameScraper` — acquires public, completed Classic games; an explicit database path can point to a shared catalog
+    - `BackstabbrGameImporter` — imports a public Backstabbr game URL into the shared catalog
     - `DBNTacticsApp` — inspects structural tactical patterns in a single DiploBN game; requires a game URL & network access (does not establish that a tactic succeeded)
     - `BoardViewerApp` — entry point for the graphical board viewer; starts with the standard Spring 1901 position, without a database or trained models
     - `OpeningBrowserApp` — entry point for graphical openings catalog; requires an existing catalog database
@@ -127,7 +128,7 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
     - `execution.GameRunner` — coordinates independent agent decisions, advances the actual game, & records its history
 
 - ### `parsing.*` / `io.*`
-    - `parsing.datc` / `parsing.diplobn` — parsers for DATC fixtures & externally sourced DiploBN games
+    - `parsing.datc` / `parsing.diplobn` / `parsing.backstabbr` — parsers for DATC fixtures & externally sourced games
     - `io.catalog.GameCatalog` — manages imported game identities, metadata, source payloads, & comparison results
     - `io.catalog.CatalogStore` — *interface of* catalog storage; implemented by `persistence.InMemoryCatalogStore` & `persistence.SQLiteCatalogStore`
     - `io.training` — dataset readers/exporters, numeric caches, linear-policy training/evaluation, & persistent self-play archives; Python neural training/export lives separately in `neural/`
@@ -140,7 +141,7 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
 
 - ### `ui.*`
     - `BoardViewerServer` — loopback-only HTTP endpoints at `GET /api/board` & `GET /api/history` for current board state & supplied game history
-    - `GameBrowserServer` — read-only browser for DiploBN, webDiplomacy Classic, and internal snapshot archives in one catalog; recorded-game mode also works without a database
+    - `GameBrowserServer` — read-only browser for DiploBN, webDiplomacy Classic, Backstabbr, and internal snapshot archives in one catalog; recorded-game mode also works without a database
     - `ProposalViewerServer` — local browser interface for candidate orders, policy scores, & optional search diagnostics
     - `BoardSnapshotMapper` / `BoardSnapshotJsonWriter` — dependency-free DTO mapping and JSON serialization for viewer clients
 
@@ -201,6 +202,8 @@ These test cases include:
 - The Diplomacy Broadcast Network (DiploBN) - https://diplobn.com/
 
 - webDiplomacy - https://webdiplomacy.net
+
+- Backstabbr - https://backstabbr.com
 
 - Inspiration: [DipTool](https://www.hagenah.de/diptool/) and [ChessBase](https://chessbase.com)
 

@@ -12,6 +12,19 @@ Run `_app.GameBrowserApp --database data/games.sqlite` to browse the catalog.
 historical snapshots before opening its existing in-memory viewer. SQLite JDBC
 is required when using a database. Run applications from the repository root.
 
+The desktop `ui.fx.DipToolViewer` uses `GameLibrary` to load catalog games.
+Choose **Open DB...**, select the imported SQLite catalog, then open the game.
+Backstabbr catalog entries and `jreferee-backstabbr-raw-v1` JSON files use the
+shared `BackstabbrParser`; source snapshots and annotations are preserved.
+The parser and client use this branch's `domain.GamePhase`.
+Backstabbr bundles currently expose no participant-name index. Participant
+filters count these entries as having unavailable names and exclude them;
+opening the game without a participant filter remains supported.
+
+`testing.selfcheck.GameLibrarySelfCheck` checks the desktop loader without
+starting JavaFX, including catalog and JSON opening, participant filters,
+fingerprint rejection, and read-only access. It requires SQLite JDBC.
+
 The common `GameHistory` model uses existing board, calendar, and order contracts.
 `DiploBNGame.history()` and `WebDiplomacyParser.parse(rawBundle)` produce source
 snapshots; `GameHistory.from(game)` captures a live `Game` with unavailable

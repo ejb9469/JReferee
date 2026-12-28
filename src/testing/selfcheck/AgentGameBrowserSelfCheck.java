@@ -42,14 +42,18 @@ public final class AgentGameBrowserSelfCheck {
     private AgentGameBrowserSelfCheck() {  }
 
     public static void main(String[] args) throws Exception {
-        recordedGame(false);
-        recordedGame(true);
-        terminalInput();
-        invalidArguments();
-        if (args.length == 1 && args[0].equals("--catalog"))
+        if (args.length == 1 && args[0].equals("--catalog-only")) {
             catalog();
-        else if (args.length != 0)
-            throw new IllegalArgumentException("Usage: AgentGameBrowserSelfCheck [--catalog]");
+        } else {
+            recordedGame(false);
+            recordedGame(true);
+            terminalInput();
+            invalidArguments();
+            if (args.length == 1 && args[0].equals("--catalog"))
+                catalog();
+            else if (args.length != 0)
+                throw new IllegalArgumentException("Usage: AgentGameBrowserSelfCheck [--catalog|--catalog-only]");
+        }
         System.out.println("AgentGameBrowserSelfCheck passed: " + checks + " checks");
     }
 
@@ -204,6 +208,7 @@ public final class AgentGameBrowserSelfCheck {
         try {
             CatalogGame stored;
             CatalogGame web;
+            CatalogGame backstabbr;
             CatalogGame internal;
             GameRunner.Result recorded = fixture(true);
             try (SQLiteCatalogStore store = new SQLiteCatalogStore(database)) {
@@ -216,6 +221,13 @@ public final class AgentGameBrowserSelfCheck {
                 URI webUrl = URI.create("https://webdiplomacy.net/board.php?gameID=17");
                 web = catalog.catalog(new GameSourceReference(GameSource.WEBDIPLOMACY, "browser-selfcheck", webUrl, webUrl),
                         "webDiplomacy fixture", null, webPayload, SourceFingerprints.sha256Hex(webPayload), 5);
+                String backstabbrPayload = BackstabbrParserSelfCheck.bundle();
+                URI backstabbrUrl = URI.create(BackstabbrParserSelfCheck.URL);
+                backstabbr = catalog.catalog(new GameSourceReference(GameSource.BACKSTABBR, "browser-selfcheck",
+                                backstabbrUrl, backstabbrUrl), "Backstabbr fixture", null, backstabbrPayload,
+                        SourceFingerprints.sha256Hex(backstabbrPayload), 3);
+                require(store.findById(backstabbr.id()).orElseThrow().source().source() == GameSource.BACKSTABBR,
+                        "SQLite must retain the new provider identity");
                 internal = catalog.catalog(recorded.record(), recorded.state(), "Recorded fixture", "FINAL - YEAR_LIMIT");
                 require(GameHistoryJson.read(internal.sourcePayload()).equals(
                                 GameHistory.from(recorded.record(), recorded.state(), "FINAL - YEAR_LIMIT")),
@@ -231,7 +243,7 @@ public final class AgentGameBrowserSelfCheck {
                         """).history().positions().getFirst();
                 require(!unknown.ordersKnown() && !unknown.dislodgementsKnown(),
                         "Absent source data must remain unavailable");
-                require(catalog.all().size() == 3, "Provider-local identities must coexist");
+                require(catalog.all().size() == 4, "Provider-local identities must coexist");
             }
             byte[] before = Files.readAllBytes(database);
             try (GameBrowserServer server = new GameBrowserServer(database, 0, ASSETS);
@@ -239,8 +251,12 @@ public final class AgentGameBrowserSelfCheck {
                 server.start();
                 String base = "http://127.0.0.1:" + server.address().getPort();
                 Map<?, ?> listing = object(JsonReader.read(get(client, base, "/api/games")));
-                require(number(listing.get("total")) == 3 && !listing.containsKey("autoSelect"),
+                require(number(listing.get("total")) == 4 && !listing.containsKey("autoSelect"),
                         "Catalog listing behavior changed");
+                require(array(listing.get("games")).stream().map(AgentGameBrowserSelfCheck::object)
+                                .allMatch(entry -> "0".equals(entry.get("databaseId"))
+                                        && database.toAbsolutePath().normalize().toString().equals(entry.get("database"))),
+                        "Single-database listings must identify their database");
                 Map<?, ?> game = object(JsonReader.read(get(client, base, "/api/game?id=" + stored.id().value())));
                 require(game.get("source").equals("DIPLOBN") && !game.containsKey("scores"),
                         "Catalog snapshots mislabeled as agent play");
@@ -273,6 +289,18 @@ public final class AgentGameBrowserSelfCheck {
                 require(unavailable.get("board") == null && unavailable.get("boardError").toString().contains("Multiple units")
                         && object(unavailable.get("investigation")).get("status").equals("INVALID_INPUT"),
                         "A malformed terminal source board must retain its position and an explicit error");
+                Map<?, ?> backstabbrGame = object(JsonReader.read(get(client, base, "/api/game?id=" + backstabbr.id().value())));
+                require(backstabbrGame.get("source").equals("BACKSTABBR")
+                                && array(backstabbrGame.get("phases")).size() == 3,
+                        "Backstabbr catalog decoding failed");
+                Map<?, ?> backstabbrFirst = object(array(backstabbrGame.get("phases")).getFirst());
+                Map<?, ?> backstabbrInvestigation = object(backstabbrFirst.get("investigation"));
+                require(array(backstabbrFirst.get("orders")).size() == 9
+                                && object(array(backstabbrFirst.get("annotations")).get(1)).get("retreatOrder").equals(true),
+                        "Backstabbr browser must retain nested retreat submissions and annotations");
+                require(backstabbrInvestigation.get("contextId").equals("backstabbr-standard-browser-structural-v1")
+                                && object(backstabbrInvestigation.get("resolvedEvents")).get("status").equals("DISABLED"),
+                        "Backstabbr browsing must preserve provenance and avoid local adjudication");
                 Map<?, ?> archived = object(JsonReader.read(get(client, base, "/api/game?id=" + internal.id().value())));
                 require(archived.get("source").equals("JREFEREE_RECORD")
                         && archived.get("rulesetId").equals(recorded.record().rulesetId()),
@@ -291,6 +319,125 @@ public final class AgentGameBrowserSelfCheck {
             Files.deleteIfExists(database.resolveSibling(database.getFileName() + "-wal"));
             Files.deleteIfExists(database.resolveSibling(database.getFileName() + "-shm"));
             Files.deleteIfExists(database);
+        }
+        multipleDatabases();
+    }
+
+    private static void multipleDatabases() throws Exception {
+        Path root = Files.createTempDirectory(Path.of("."), "multi-browser-");
+        Path first = Files.createDirectories(root.resolve("first")).resolve("games.sqlite");
+        Path second = Files.createDirectories(root.resolve("second")).resolve("games.sqlite");
+        Path empty = root.resolve("empty.sqlite");
+        List<Path> databases = List.of(first, empty, second);
+        try {
+            CatalogGame shared = null;
+            CatalogGame firstOnly = null;
+            String payload = BackstabbrParserSelfCheck.bundle();
+            URI url = URI.create(BackstabbrParserSelfCheck.URL);
+            try (SQLiteCatalogStore firstStore = new SQLiteCatalogStore(first);
+                 SQLiteCatalogStore emptyStore = new SQLiteCatalogStore(empty);
+                 SQLiteCatalogStore secondStore = new SQLiteCatalogStore(second)) {
+                GameCatalog catalog = new GameCatalog(firstStore);
+                for (int index = 0; index < 51; index++) {
+                    CatalogGame stored = catalog.catalog(
+                            new GameSourceReference(GameSource.BACKSTABBR, "game-" + index, url, url),
+                            index == 0 ? "Shared %_\\ first" : "Game %02d".formatted(index), null,
+                            payload, SourceFingerprints.sha256Hex(payload), 3);
+                    if (index == 0)
+                        shared = stored;
+                    else
+                        firstOnly = stored;
+                }
+                Objects.requireNonNull(shared);
+                secondStore.upsert(new CatalogGame(shared.id(), shared.source(),
+                        CatalogMetadata.importedNow("Shared %_\\ second", null, Instant.EPOCH),
+                        shared.sourcePayload(), shared.sourcePayloadSha256(), shared.sourcePhaseCount(),
+                        shared.latestAnalysis(), shared.createdAt(), shared.updatedAt()));
+                new GameCatalog(secondStore).catalog(
+                        new GameSourceReference(GameSource.BACKSTABBR, "second-only", url, url),
+                        "Only second", null, payload, SourceFingerprints.sha256Hex(payload), 3);
+            }
+            Map<Path, byte[]> before = new LinkedHashMap<>();
+            for (Path database : databases)
+                before.put(database, Files.readAllBytes(database));
+
+            try (GameBrowserServer server = new GameBrowserServer(databases, 0, ASSETS);
+                 HttpClient client = HttpClient.newHttpClient()) {
+                server.start();
+                String base = "http://127.0.0.1:" + server.address().getPort();
+                Map<?, ?> firstPage = object(JsonReader.read(get(client, base, "/api/games")));
+                Map<?, ?> nextPage = object(JsonReader.read(get(client, base, "/api/games?offset=50")));
+                require(number(firstPage.get("total")) == 53 && number(nextPage.get("total")) == 53
+                                && array(firstPage.get("games")).size() == 50 && array(nextPage.get("games")).size() == 3,
+                        "Pagination must count every database and fill pages across boundaries");
+                require(array(firstPage.get("games")).stream().map(AgentGameBrowserSelfCheck::object)
+                                .allMatch(entry -> "0".equals(entry.get("databaseId")))
+                                && array(nextPage.get("games")).stream().map(AgentGameBrowserSelfCheck::object)
+                                .map(entry -> entry.get("databaseId")).toList().equals(List.of("0", "2", "2")),
+                        "Results must follow database order while skipping empty databases");
+                Set<String> identities = new HashSet<>();
+                for (Map<?, ?> page : List.of(firstPage, nextPage)) {
+                    for (Object value : array(page.get("games"))) {
+                        Map<?, ?> entry = object(value);
+                        identities.add(entry.get("databaseId") + ":" + entry.get("id"));
+                    }
+                }
+                require(identities.size() == 53, "Pagination lost or repeated database-qualified games");
+                Map<?, ?> matches = object(JsonReader.read(get(client, base, "/api/games?q=%25%5F%5C")));
+                require(number(matches.get("total")) == 2 && array(matches.get("games")).size() == 2,
+                        "Search must match literal wildcard characters across databases");
+                Map<?, ?> filteredPage = object(JsonReader.read(get(client, base,
+                        "/api/games?q=%25%5F%5C&offset=1")));
+                require(number(filteredPage.get("total")) == 2
+                                && array(filteredPage.get("games")).size() == 1
+                                && object(array(filteredPage.get("games")).getFirst()).get("databaseId").equals("2"),
+                        "Filtered offsets must cross database boundaries");
+                Map<?, ?> secondMatch = object(JsonReader.read(get(client, base, "/api/games?q=ONLY+SECOND")));
+                require(number(secondMatch.get("total")) == 1
+                                && object(array(secondMatch.get("games")).getFirst()).get("databaseId").equals("2"),
+                        "Search must continue past databases with no matches");
+                require(array(object(JsonReader.read(get(client, base, "/api/games?offset=2147483647")))
+                                .get("games")).isEmpty(), "An offset past all databases must return no games");
+
+                String path = "/api/game?id=" + shared.id().value();
+                Map<?, ?> firstGame = object(JsonReader.read(get(client, base, path + "&database=0")));
+                Map<?, ?> secondGame = object(JsonReader.read(get(client, base, path + "&database=2")));
+                require(firstGame.get("title").equals("Shared %_\\ first")
+                                && secondGame.get("title").equals("Shared %_\\ second"),
+                        "Matching catalog IDs must resolve within the selected database");
+                require(firstGame.get("database").equals(first.toAbsolutePath().normalize().toString())
+                                && secondGame.get("database").equals(second.toAbsolutePath().normalize().toString())
+                                && firstGame.get("databaseId").equals("0") && secondGame.get("databaseId").equals("2"),
+                        "Same-named database files must have distinct display paths");
+                for (String invalid : List.of(path, path + "&database=", path + "&database=0&database=2"))
+                    require(request(client, base, invalid, "GET", null).statusCode() == 400,
+                            "Missing or repeated database selection must be rejected");
+                for (String missing : List.of(path + "&database=unknown", path + "&database=1",
+                        "/api/game?id=" + Objects.requireNonNull(firstOnly).id().value() + "&database=2"))
+                    require(request(client, base, missing, "GET", null).statusCode() == 404,
+                            "Missing database or game must not fall back to another database");
+            }
+            for (Path database : databases)
+                require(Arrays.equals(before.get(database), Files.readAllBytes(database)),
+                        "Browsing modified a database: " + database);
+            for (List<Path> invalid : List.of(List.<Path>of(),
+                    List.of(first, first.getParent().resolve(".").resolve("games.sqlite")),
+                    List.of(first, root.resolve("missing.sqlite")))) {
+                try (GameBrowserServer ignored = new GameBrowserServer(invalid, 0, ASSETS)) {
+                    throw new AssertionError("Invalid database configuration accepted");
+                } catch (IllegalArgumentException expected) {
+                    checks++;
+                }
+            }
+            require(!Files.exists(root.resolve("missing.sqlite")), "Browsing created a missing database");
+        } finally {
+            for (Path database : databases) {
+                for (String suffix : List.of("-journal", "-wal", "-shm", ""))
+                    Files.deleteIfExists(database.resolveSibling(database.getFileName() + suffix));
+            }
+            Files.deleteIfExists(first.getParent());
+            Files.deleteIfExists(second.getParent());
+            Files.deleteIfExists(root);
         }
     }
 

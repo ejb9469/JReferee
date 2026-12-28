@@ -3,11 +3,13 @@ package _app;
 import ui.GameBrowserServer;
 
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.CountDownLatch;
 
 
 /**
- * Opens a read-only browser for games in the local catalog database.
+ * Opens a read-only browser for games in one or more local catalog databases.
  */
 public final class GameBrowserApp {
 
@@ -21,7 +23,7 @@ public final class GameBrowserApp {
 
     public static void main(String[] args) throws Exception {
 
-        Path database = Path.of("data", "diplobn-catalog.sqlite");
+        List<Path> databases = new ArrayList<>();
         Path assets = Path.of("src", "resources", "ui");
         int port = 0;
 
@@ -31,7 +33,7 @@ public final class GameBrowserApp {
                 throw usage();
 
             switch (args[index]) {
-                case "--database" -> database = Path.of(args[++index]);
+                case "--database" -> databases.add(Path.of(args[++index]));
                 case "--port" -> port = Integer.parseInt(args[++index]);
                 case "--assets" -> assets = Path.of(args[++index]);
                 default -> throw usage();
@@ -39,8 +41,11 @@ public final class GameBrowserApp {
 
         }
 
+        if (databases.isEmpty())
+            databases.add(Path.of("data", "diplobn-catalog.sqlite"));
+
         try (GameBrowserServer server =
-                     new GameBrowserServer(database, port, assets)) {
+                     new GameBrowserServer(databases, port, assets)) {
 
             Thread shutdown = new Thread(
                     server::close,
@@ -53,7 +58,8 @@ public final class GameBrowserApp {
                 server.start();
 
                 System.out.println();
-                System.out.println("Database: " + database.toAbsolutePath());
+                for (Path database : databases)
+                    System.out.println("Database: " + database.toAbsolutePath().normalize());
                 System.out.println("Database access: read-only");
 
                 System.out.println(
@@ -91,7 +97,7 @@ public final class GameBrowserApp {
     private static IllegalArgumentException usage() {
         return new IllegalArgumentException(
                 "Usage: GameBrowserApp "
-                        + "[--database <path>] "
+                        + "[--database <path>]... "
                         + "[--port <0-65535>] "
                         + "[--assets <ui-directory>]");
     }
