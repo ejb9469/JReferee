@@ -38,6 +38,8 @@ public final class MoveAnnotations extends VBox {
     private final BooleanProperty nothingToClear = new SimpleBooleanProperty(true);
     private final List<ToggleGroup> symbolGroups = new ArrayList<>();
     private final ContextMenu orderMenu = new ContextMenu();
+    private final ContextMenu textMenu = new ContextMenu();
+    private final MenuItem editText = new MenuItem("Add/edit annotation");
     private final StringProperty tabTitle = new SimpleStringProperty("My annotations");
     private GameDocument document;
     private GameDocument editorDocument;
@@ -62,6 +64,7 @@ public final class MoveAnnotations extends VBox {
                 (ListChangeListener<GameHistory.Submission>) change -> refreshSymbolButtons());
         Label help = new Label("Select orders in Order list with Ctrl/Shift, then choose Annotate selected. "
                 + "Right-click a map unit to toggle symbols or add a text annotation to the selected orders. "
+                + "Right-click a map chess symbol to add or edit its text annotation. "
                 + "Each text note can cover several orders. A symbol button sets one chess annotation "
                 + "on each selected order; click it again or use Clear symbols to remove it. "
                 + "Mixed selections leave all symbol buttons unselected. Save annotations stores "
@@ -129,6 +132,10 @@ public final class MoveAnnotations extends VBox {
         getChildren().addAll(new FlowPane(6, 6, load, save), sections, summary);
         VBox.setVgrow(sections, Priority.ALWAYS);
         configureOrderMenu();
+        textMenu.setId("map-text-annotation-menu");
+        editText.setId("map-text-annotation-edit");
+        editText.disableProperty().bind(unavailable.or(busy));
+        textMenu.getItems().add(editText);
     }
 
     private VBox noteEditor(TextArea editor, Label heading, Label error, String id, boolean phase) {
@@ -189,8 +196,10 @@ public final class MoveAnnotations extends VBox {
     }
 
     public void documentSaved(GameDocument saved) {
-        if (document == saved)
+        if (document == saved) {
+            gameHeading.setText("Game notes - " + document.title());
             refreshSummary();
+        }
     }
 
     private void changed() {
@@ -271,9 +280,43 @@ public final class MoveAnnotations extends VBox {
 
     public void showOrderMenu(Node owner, double screenX, double screenY) {
         pause.run();
+        textMenu.hide();
         orderMenu.hide();
         refreshSymbolButtons();
         orderMenu.show(owner, screenX, screenY);
+    }
+
+    public void showTextMenu(Node owner, String order, double screenX, double screenY) {
+        pause.run();
+        orderMenu.hide();
+        textMenu.hide();
+        editText.setOnAction(event -> {
+            textMenu.hide();
+            editOrderText(order);
+        });
+        textMenu.show(owner, screenX, screenY);
+    }
+
+    private void editOrderText(String order) {
+        var matches = document.annotations().entries().stream()
+                .filter(note -> note.turn() == turn && note.orders().contains(order)).toList();
+        if (matches.isEmpty()) {
+            edit(null, List.of(order));
+        } else if (matches.size() == 1) {
+            edit(matches.getFirst());
+        } else {
+            List<String> choices = new ArrayList<>();
+            for (int index = 0; index < matches.size(); index++) {
+                String text = matches.get(index).text().replaceAll("\\s+", " ");
+                choices.add((index + 1) + ". " + (text.length() > 100 ? text.substring(0, 100) + "..." : text));
+            }
+            ChoiceDialog<String> dialog = new ChoiceDialog<>(choices.getFirst(), choices);
+            dialog.initOwner(owner());
+            dialog.setTitle("Edit move annotation");
+            dialog.setHeaderText("Choose the text annotation to edit for this order.");
+            dialog.getDialogPane().setId("map-text-annotation-choice");
+            dialog.showAndWait().ifPresent(choice -> edit(matches.get(choices.indexOf(choice))));
+        }
     }
 
     private MoveNotes.Symbol commonSymbol() {
@@ -318,6 +361,7 @@ public final class MoveAnnotations extends VBox {
 
     public void show(GameDocument document, int turn) {
         orderMenu.hide();
+        textMenu.hide();
         Objects.checkIndex(turn, document.history().positions().size());
         this.document = Objects.requireNonNull(document);
         this.turn = turn;
@@ -326,10 +370,14 @@ public final class MoveAnnotations extends VBox {
     }
 
     private void edit(MoveNotes.Note existing) {
-        pause.run();
         List<String> selected = existing == null
                 ? orders.getSelectionModel().getSelectedItems().stream().map(MoveNotes::key).distinct().sorted().toList()
                 : existing.orders();
+        edit(existing, selected);
+    }
+
+    private void edit(MoveNotes.Note existing, List<String> selected) {
+        pause.run();
         if (selected.isEmpty())
             throw new IllegalStateException("Select at least one submitted order.");
         Dialog<String> dialog = new Dialog<>();
@@ -385,6 +433,7 @@ public final class MoveAnnotations extends VBox {
 
     public void clear() {
         orderMenu.hide();
+        textMenu.hide();
         document = null;
         editorDocument = null;
         editorTurn = -1;

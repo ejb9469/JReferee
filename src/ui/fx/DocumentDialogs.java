@@ -107,7 +107,7 @@ public final class DocumentDialogs {
         ButtonType discard = new ButtonType("Discard", ButtonBar.ButtonData.NO);
         List<String> changes = new ArrayList<>();
         if (sandboxes > 0)
-            changes.add(sandboxes + " sandbox(es) have unsaved phases, orders, annotations or press.");
+            changes.add(sandboxes + " sandbox(es) have unsaved names, phases, orders, annotations or press.");
         if (annotations > 0)
             changes.add(annotations + " game(s) have unsaved annotations, notes or press.");
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION,

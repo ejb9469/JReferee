@@ -23,6 +23,7 @@ public final class ViewerProjectSelfCheck {
         try {
             roundTrip(root);
             branchRanges(root);
+            renamedSandboxes(root);
             System.out.println("ViewerProjectSelfCheck passed: " + assertions + " assertions.");
         } finally {
             try (var files = Files.walk(root)) {
@@ -299,6 +300,44 @@ public final class ViewerProjectSelfCheck {
         legacy.write(file);
         check(ViewerProject.read(file).project().view().equals(legacyView),
                 "Legacy project trees with copied branch prefixes are no longer readable");
+    }
+
+    private static void renamedSandboxes(Path root) throws Exception {
+        var sandbox = new SandboxDocument(Sandbox.createBlank("Saved title"));
+        Path standalone = root.resolve("project-rename.sandbox.json");
+        sandbox.save(standalone);
+        String original = Files.readString(standalone);
+        sandbox.rename("Project title");
+        var view = new ViewerProject.View(List.of(0, 0, 0), List.of(0, 0, 0), 0,
+                List.of(), null, 1, true, true, true, 0, 0.29, 0.7, 0.44, 1180, 820, false, 0, 0);
+        var project = new ViewerProject(List.of(new ViewerProject.Document(sandbox, 0)),
+                List.of(new ViewerProject.Folder("Games", true, List.of(game(sandbox)))), view, null);
+        Path file = root.resolve("renamed.project.json");
+        project.write(file);
+        var restored = (EditableGameDocument) ViewerProject.read(file).documents().get(sandbox.id());
+        check(restored.title().equals("Project title") && restored.dirty() && !restored.annotationsDirty()
+                        && restored.file().equals(standalone) && Files.readString(standalone).equals(original),
+                "Project save lost a title-only edit or incorrectly saved its standalone sandbox");
+        restored.rename("Saved title");
+        check(!restored.dirty(), "Project restore lost the independently saved title baseline");
+        restored.rename("Project title");
+        restored.save(standalone);
+        check(!restored.dirty() && Sandbox.read(standalone).title().equals("Project title"),
+                "A renamed sandbox restored from a project could not save its new name");
+
+        var legacy = JSON.object(JsonReader.read(Files.readString(file)), "project");
+        var state = JSON.object(JSON.object(JSON.array(legacy.get("documents"), "documents")
+                .getFirst(), "document").get("state"), "state");
+        JSON.object(state.get("sandbox"), "sandbox").remove("savedTitle");
+        Files.writeString(file, json(legacy));
+        var old = (EditableGameDocument) ViewerProject.read(file).documents().get(sandbox.id());
+        check(old.title().equals("Project title") && !old.dirty(),
+                "Older projects without a saved title baseline became unsaved on opening");
+        old.rename("Another title");
+        check(old.dirty(), "A sandbox loaded from an older project could not track a rename");
+
+        JSON.object(state.get("sandbox"), "sandbox").put("savedTitle", "");
+        rejectsRead(root, legacy);
     }
 
     private static ViewerProject.Game game(GameDocument document) {

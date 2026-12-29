@@ -25,6 +25,7 @@ public final class SandboxDocument implements EditableGameDocument {
 
     @Override public String id() { return "sandbox:" + sandbox.id(); }
     @Override public String title() { return sandbox.title(); }
+    @Override public void rename(String title) { sandbox.rename(title); }
     @Override public GameHistory history() { return sandbox.history(); }
     @Override public AnnotationFile annotationFile() { return annotations; }
     @Override public boolean annotationsDirty() { return sandbox.annotationsDirty(); }

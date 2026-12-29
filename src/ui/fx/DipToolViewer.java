@@ -218,6 +218,11 @@ public final class DipToolViewer extends Application {
                 selectMapOrders(new DiplomacyMap.OrderSelection(submitted, false, false));
             annotations.showOrderMenu(map, event.getScreenX(), event.getScreenY());
         });
+        map.setOnAnnotationContextMenu((order, event) -> {
+            if (current == null || busy.get())
+                return;
+            annotations.showTextMenu(map, order, event.getScreenX(), event.getScreenY());
+        });
         stage.setOnCloseRequest(event -> {
             if (busy.get()) {
                 status.setText("Please wait for the current operation to finish before closing.");
@@ -262,18 +267,21 @@ public final class DipToolViewer extends Application {
         tree.setId("games");
         tree.setCellFactory(view -> new TreeCell<>() {
             private final MenuItem close = new MenuItem("Close game");
+            private final MenuItem rename = new MenuItem("Rename sandbox...");
             private final Menu move = new Menu("Move to package");
             private final MenuItem branch = new MenuItem("New branch from this phase...");
             private final MenuItem source = new MenuItem("Go to source phase");
             private final Menu alternatives = new Menu("Branches from this phase");
             private final SeparatorMenuItem separator = new SeparatorMenuItem();
-            private final ContextMenu menu = new ContextMenu(close, move, separator,
+            private final ContextMenu menu = new ContextMenu(close, rename, move, separator,
                     branch, source, alternatives);
             private final ContextMenu packages = new ContextMenu(new MenuItem("New package..."));
             private TreeItem<Entry> closing;
             {
                 close.setId("game-close");
                 close.disableProperty().bind(busy);
+                rename.setId("game-rename-sandbox");
+                rename.disableProperty().bind(busy);
                 move.setId("game-move-package");
                 branch.setId("game-new-branch");
                 source.setId("game-branch-source");
@@ -283,6 +291,8 @@ public final class DipToolViewer extends Application {
                     closing = gameItem(getTreeItem());
                     close.setVisible(closing != null);
                     boolean loaded = closing != null && closing.getValue() instanceof GameEntry;
+                    rename.setVisible(loaded && ((GameEntry) closing.getValue()).document() instanceof EditableGameDocument);
+                    rename.setOnAction(null);
                     separator.setVisible(loaded);
                     branch.setVisible(loaded);
                     source.setVisible(loaded);
@@ -293,6 +303,8 @@ public final class DipToolViewer extends Application {
                     alternatives.getItems().clear();
                     if (closing != null && closing.getValue() instanceof GameEntry game) {
                         GameDocument document = game.document();
+                        if (document instanceof EditableGameDocument sandbox)
+                            rename.setOnAction(action -> renameSandbox(sandbox));
                         int turn = getItem() instanceof PhaseEntry phase ? phase.index() : session.turn(document);
                         branch.setDisable(busy.get() || !document.canBranch(turn));
                         branch.setOnAction(action -> newBranch(document, turn));
@@ -425,6 +437,10 @@ public final class DipToolViewer extends Application {
         duplicate.setId("sandbox-duplicate");
         duplicate.disableProperty().bind(canDuplicate.not().or(busy));
         duplicate.setOnAction(event -> duplicateAsSandbox());
+        MenuItem rename = new MenuItem("Rename sandbox...");
+        rename.setId("sandbox-rename");
+        rename.disableProperty().bind(sandboxAvailable.not().or(busy));
+        rename.setOnAction(event -> renameSandbox(activeSandbox()));
         MenuItem editFrom = new MenuItem("New branch from this phase...");
         editFrom.setId("sandbox-branch");
         editFrom.disableProperty().bind(canBranch.not().or(busy));
@@ -472,7 +488,7 @@ public final class DipToolViewer extends Application {
                 openSandbox, saveSandbox, exportSandbox,
                 new SeparatorMenuItem(), databaseMenu, openMenu, new SeparatorMenuItem(),
                 saveBoardMenu, new SeparatorMenuItem(), exit);
-        Menu gameMenu = new Menu("Game", null, initial, duplicate, editFrom, sourcePhase, alternatives);
+        Menu gameMenu = new Menu("Game", null, initial, duplicate, rename, editFrom, sourcePhase, alternatives);
         Menu packagesMenu = new Menu("Packages");
         packagesMenu.setId("packages");
         packagesMenu.disableProperty().bind(busy);
@@ -1287,6 +1303,36 @@ public final class DipToolViewer extends Application {
         }
     }
 
+    private void renameSandbox(EditableGameDocument sandbox) {
+        if (sandbox == null || busy.get())
+            return;
+        pause();
+        TextInputDialog dialog = new TextInputDialog(sandbox.title());
+        dialog.initOwner(stage);
+        dialog.setTitle("Rename sandbox");
+        dialog.setHeaderText(sandbox.title());
+        dialog.setContentText("Sandbox name (1-200 characters):");
+        dialog.getDialogPane().lookupButton(ButtonType.OK).disableProperty().bind(
+                Bindings.createBooleanBinding(() -> dialog.getEditor().getText().isBlank()
+                        || dialog.getEditor().getText().strip().length() > 200,
+                        dialog.getEditor().textProperty()));
+        dialog.showAndWait().ifPresent(name -> {
+            String title = sandbox.title();
+            try {
+                sandbox.rename(name);
+                if (!sandbox.title().equals(title)) {
+                    documentChanged(sandbox);
+                    if (activeDocument() != null)
+                        positionText.setText(activeDocument().branchOrigin()
+                                .map(origin -> branchDescription(origin) + "\n\n").orElse("") + describe(position()));
+                    status.setText("Sandbox renamed to " + sandbox.title() + ". Save the sandbox or project to keep it.");
+                }
+            } catch (IllegalArgumentException exception) {
+                failure("Unable to rename sandbox", exception);
+            }
+        });
+    }
+
     private void newBranch(GameDocument source, int turn) {
         if (source == null || !source.canBranch(turn) || busy.get())
             return;
@@ -1343,8 +1389,9 @@ public final class DipToolViewer extends Application {
             tree.getSelectionModel().select(phase);
     }
 
-    private static String branchDescription(BranchOrigin origin) {
-        return "Branch from " + origin.title() + " / " + turnLabel(origin.moment())
+    private String branchDescription(BranchOrigin origin) {
+        String title = session.find(origin.documentId()).map(GameDocument::title).orElse(origin.title());
+        return "Branch from " + title + " / " + turnLabel(origin.moment())
                 + " (phase " + (origin.turn() + 1) + ")";
     }
 
@@ -1624,11 +1671,14 @@ public final class DipToolViewer extends Application {
         long sandboxes = unsaved.stream()
                 .filter(document -> document.saveKind() == GameDocument.SaveKind.SANDBOX).count();
         long notes = unsaved.size() - sandboxes;
-        String changes = (sandboxes == 0 ? "" : sandboxes + " sandbox(es) have unsaved phases, orders, annotations or press.\n")
+        String changes = (sandboxes == 0 ? "" : sandboxes + " sandbox(es) have unsaved names, phases, orders, annotations or press.\n")
                 + (notes == 0 ? "" : notes + " game(s) have unsaved annotations, notes or press.\n");
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION,
                 "Save this workspace before " + (exiting ? "exiting" : "opening another project") + "?\n\n"
-                        + changes + "Save game files only writes unsaved sandboxes and annotation files; workspace changes "
+                        + changes
+                        + "A project includes packages, open games and archives, sandbox orders, all annotations, "
+                        + "and viewer settings. Original game files are unchanged.\n\n"
+                        + "Save game files only writes unsaved sandboxes and annotation files; workspace changes "
                         + "will be discarded.", save, individual, discard, ButtonType.CANCEL);
         alert.initOwner(stage);
         alert.setTitle(exiting ? "Exit viewer" : "Open project");

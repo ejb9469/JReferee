@@ -18,7 +18,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-/** Per-phase press recording with an optional game-wide viewing perspective. */
+/** Per-phase conversation threads with an optional game-wide viewing perspective. */
 public final class PressLedger extends VBox {
 
     private static final String PAPER = "#f5f0d9";
@@ -29,7 +29,21 @@ public final class PressLedger extends VBox {
         @Override public String toString() { return label; }
     }
 
+    private record Conversation(List<Nation> participants) {
+        static Conversation of(MoveNotes.Press message) {
+            Set<Nation> participants = EnumSet.of(message.sender());
+            participants.addAll(message.recipients());
+            return new Conversation(List.copyOf(participants));
+        }
+
+        String label() {
+            return participants.stream().map(DiplomacyText::countryName).collect(Collectors.joining(" / "));
+        }
+    }
+
     private final ComboBox<Nation> protagonist = nations("press-protagonist", true);
+    private final ListView<Conversation> conversations = new ListView<>();
+    private final Map<Conversation, List<MoveNotes.Press>> threads = new LinkedHashMap<>();
     private final ListView<MoveNotes.Press> messages = new ListView<>();
     private final Label heading = new Label("No game open.");
     private final Label summary = new Label();
@@ -39,6 +53,7 @@ public final class PressLedger extends VBox {
     private final Consumer<GameDocument> changed;
     private GameDocument document;
     private int turn;
+    private String phaseLabel;
     private boolean refreshing;
 
     public PressLedger(ObservableBooleanValue busy, Runnable pause, DocumentDialogs files,
@@ -63,11 +78,15 @@ public final class PressLedger extends VBox {
                 }
             }
         });
-        Button add = button("Add press...", "press-add", () -> edit(null));
-        Button edit = button("Edit...", "press-edit", () -> edit(messages.getSelectionModel().getSelectedItem()));
+        Button add = button("Add press...", "press-add",
+                () -> edit(null, conversations.getSelectionModel().getSelectedItem()));
+        Button start = button("New thread...", "press-new-thread", () -> edit(null, null));
+        Button edit = button("Edit...", "press-edit",
+                () -> edit(messages.getSelectionModel().getSelectedItem(), null));
         Button delete = button("Delete", "press-delete", this::delete);
         Button save = button("Save annotations...", "press-save", () -> files.saveAnnotations(document));
         add.disableProperty().bind(unavailable.or(busy));
+        start.disableProperty().bind(add.disableProperty());
         save.disableProperty().bind(add.disableProperty());
         edit.disableProperty().bind(add.disableProperty().or(messages.getSelectionModel().selectedItemProperty().isNull()));
         delete.disableProperty().bind(edit.disableProperty());
@@ -79,29 +98,71 @@ public final class PressLedger extends VBox {
         messages.setId("press-messages");
         messages.setStyle("-fx-control-inner-background: " + PAPER + ";"
                 + " -fx-control-inner-background-alt: " + PAPER + "; -fx-background-color: " + PAPER + ";");
-        messages.setPlaceholder(new Label("No press recorded for this phase."));
+        messages.setPlaceholder(new Label("Choose a thread, or record press to start a conversation."));
         messages.setCellFactory(list -> new PressCell());
         messages.disableProperty().bind(unavailable.or(busy));
         messages.focusedProperty().addListener((observable, old, focused) -> {
             if (focused)
                 pause.run();
         });
+        conversations.setId("press-threads");
+        conversations.setAccessibleText("Conversation threads for this phase");
+        conversations.setStyle(messages.getStyle());
+        conversations.setPlaceholder(new Label("No threads this phase."));
+        conversations.setPrefWidth(210);
+        conversations.setCellFactory(list -> new ListCell<>() {
+            {
+                setPrefWidth(0);
+                setWrapText(true);
+            }
+
+            @Override protected void updateItem(Conversation conversation, boolean empty) {
+                super.updateItem(conversation, empty);
+                String label = empty || conversation == null ? null : conversation.label() + "\n"
+                        + threads.getOrDefault(conversation, List.of()).size() + " message(s)";
+                setText(label);
+                setAccessibleText(label);
+            }
+        });
+        conversations.disableProperty().bind(unavailable.or(busy));
+        conversations.getSelectionModel().selectedItemProperty().addListener((observable, old, conversation) -> {
+            if (!refreshing && document != null) {
+                pause.run();
+                showConversation(null);
+            }
+        });
+        start.setMaxWidth(Double.MAX_VALUE);
+        VBox threadPane = new VBox(6, new Label("Conversations"), conversations, start);
+        threadPane.setMinWidth(120);
+        VBox.setVgrow(conversations, Priority.ALWAYS);
+        messages.setMinWidth(160);
+        SplitPane ledger = new SplitPane(threadPane, messages);
+        ledger.setId("press-thread-split");
+        ledger.setDividerPositions(0.27);
+        SplitPane.setResizableWithParent(threadPane, false);
         summary.setId("press-summary");
         summary.setWrapText(true);
         summary.setStyle("-fx-text-fill: #595441;");
-        getChildren().addAll(controls, heading, messages, summary);
-        VBox.setVgrow(messages, Priority.ALWAYS);
+        getChildren().addAll(controls, heading, ledger, summary);
+        VBox.setVgrow(ledger, Priority.ALWAYS);
     }
 
     public ReadOnlyStringProperty tabTitleProperty() { return tabTitle; }
 
     public void show(GameDocument document, int turn, String phase) {
         Objects.checkIndex(turn, document.history().positions().size());
-        if (this.document != document || this.turn != turn)
-            messages.getSelectionModel().clearSelection();
+        if (this.document != document || this.turn != turn) {
+            refreshing = true;
+            try {
+                conversations.getSelectionModel().clearSelection();
+                messages.getSelectionModel().clearSelection();
+            } finally {
+                refreshing = false;
+            }
+        }
         this.document = Objects.requireNonNull(document);
         this.turn = turn;
-        heading.setText(document.title() + " / " + phase);
+        phaseLabel = phase;
         unavailable.set(false);
         refresh();
     }
@@ -113,9 +174,12 @@ public final class PressLedger extends VBox {
 
     public void clear() {
         document = null;
+        phaseLabel = null;
         turn = 0;
         unavailable.set(true);
         protagonist.setValue(null);
+        threads.clear();
+        conversations.getItems().clear();
         messages.getItems().clear();
         heading.setText("No game open.");
         summary.setText("");
@@ -125,33 +189,62 @@ public final class PressLedger extends VBox {
     private void refresh() {
         refreshing = true;
         try {
+            heading.setText(document.title() + " / " + phaseLabel);
             protagonist.setValue(document.annotations().protagonist());
             var selected = messages.getSelectionModel().getSelectedItem();
+            var conversation = conversations.getSelectionModel().getSelectedItem();
             var phasePress = document.annotations().press(turn);
-            if (!messages.getItems().equals(phasePress)) {
-                messages.getItems().setAll(phasePress);
-                if (selected != null)
-                    phasePress.stream().filter(message -> message.id().equals(selected.id()))
-                            .findFirst().ifPresent(message -> messages.getSelectionModel().select(message));
-            }
-            messages.refresh();
+            threads.clear();
+            for (var message : phasePress)
+                threads.computeIfAbsent(Conversation.of(message), key -> new ArrayList<>()).add(message);
+            if (selected != null)
+                conversation = phasePress.stream().filter(message -> message.id().equals(selected.id()))
+                        .map(Conversation::of).findFirst().orElse(conversation);
+            var available = List.copyOf(threads.keySet());
+            if (!conversations.getItems().equals(available))
+                conversations.getItems().setAll(available);
+            if (conversation != null && threads.containsKey(conversation))
+                conversations.getSelectionModel().select(conversation);
+            else
+                conversations.getSelectionModel().selectFirst();
+            conversations.refresh();
+            showConversation(selected);
             tabTitle.set("Press (" + phasePress.size() + ")" + (document.annotationsDirty() ? " *" : ""));
-            summary.setText(phasePress.size() + " message(s) this phase. "
-                    + (document.annotations().protagonist() == null
-                        ? "Full addresses; each exchange uses consistent sides. "
-                        : "Protagonist's received press on the left; sent press on the right. ")
-                    + "Included in annotation, sandbox and project saves."
-                    + (document.annotationsDirty() ? " Unsaved annotations." : ""));
         } finally {
             refreshing = false;
         }
     }
 
-    private void edit(MoveNotes.Press existing) {
+    private void showConversation(MoveNotes.Press selected) {
+        var conversation = conversations.getSelectionModel().getSelectedItem();
+        var visible = threads.getOrDefault(conversation, List.of());
+        if (!messages.getItems().equals(visible))
+            messages.getItems().setAll(visible);
+        messages.getSelectionModel().clearSelection();
+        if (selected != null)
+            visible.stream().filter(message -> message.id().equals(selected.id()))
+                    .findFirst().ifPresent(message -> messages.getSelectionModel().select(message));
+        messages.refresh();
+        summary.setText(threads.size() + " thread(s) this phase; " + visible.size() + " message(s)"
+                + (conversation == null ? "." : " in " + conversation.label() + ".")
+                + (document.annotations().protagonist() == null
+                ? " Full addresses; each exchange uses consistent sides. "
+                : " Protagonist's received press on the left; sent press on the right. ")
+                + "Included in annotation, sandbox and project saves."
+                + (document.annotationsDirty() ? " Unsaved annotations." : ""));
+    }
+
+    private void edit(MoveNotes.Press existing, Conversation conversation) {
         pause.run();
         GameDocument target = document;
         int phase = turn;
         Nation perspective = target.annotations().protagonist();
+        List<Nation> participants = conversation == null ? List.of() : conversation.participants();
+        Nation initialSender = existing != null ? existing.sender()
+                : participants.isEmpty() ? perspective
+                : perspective != null && participants.contains(perspective) ? perspective : participants.getFirst();
+        List<Nation> initialRecipients = existing != null ? existing.recipients()
+                : participants.stream().filter(nation -> nation != initialSender).toList();
         Dialog<MoveNotes.Press> dialog = new Dialog<>();
         dialog.initOwner(getScene().getWindow());
         dialog.setTitle(existing == null ? "Record press" : "Edit press");
@@ -160,25 +253,25 @@ public final class PressLedger extends VBox {
         mode.setId("press-addressing");
         mode.getItems().setAll(perspective == null ? List.of(Addressing.FULL) : List.of(Addressing.values()));
         Addressing initial = perspective == null ? Addressing.FULL : Addressing.FROM;
-        if (existing != null)
-            initial = perspective != null && existing.sender() == perspective && existing.recipients().size() == 1
-                    ? Addressing.TO : perspective != null && existing.recipients().equals(List.of(perspective))
+        if (existing != null || conversation != null)
+            initial = perspective != null && initialSender == perspective && initialRecipients.size() == 1
+                    ? Addressing.TO : perspective != null && initialRecipients.equals(List.of(perspective))
                     ? Addressing.FROM : Addressing.FULL;
         mode.setValue(initial);
         ComboBox<Nation> other = nations("press-other", false);
         other.getItems().remove(perspective);
         other.setPromptText("Choose nation");
-        if (existing != null && initial != Addressing.FULL)
-            other.setValue(initial == Addressing.FROM ? existing.sender() : existing.recipients().getFirst());
+        if ((existing != null || conversation != null) && initial != Addressing.FULL)
+            other.setValue(initial == Addressing.FROM ? initialSender : initialRecipients.getFirst());
         ComboBox<Nation> sender = nations("press-sender", false);
         sender.setPromptText("Choose sender");
-        sender.setValue(existing == null ? perspective : existing.sender());
+        sender.setValue(initialSender);
         Map<Nation, CheckBox> recipients = new EnumMap<>(Nation.class);
         FlowPane recipientChoices = new FlowPane(8, 6);
         for (Nation nation : Nation.values()) {
             CheckBox check = new CheckBox(DiplomacyText.countryName(nation));
             check.setId("press-to-" + nation.name().toLowerCase(Locale.ROOT));
-            check.setSelected(existing != null && existing.recipients().contains(nation));
+            check.setSelected(initialRecipients.contains(nation));
             recipients.put(nation, check);
             recipientChoices.getChildren().add(check);
         }
@@ -193,7 +286,7 @@ public final class PressLedger extends VBox {
         full.managedProperty().bind(full.visibleProperty());
         Label perspectiveHelp = new Label(perspective == null ? "Choose the sender and recipients."
                 : "Protagonist: " + DiplomacyText.countryName(perspective)
-                    + ". FROM and TO fill in this nation's side of the exchange.");
+                + ". FROM and TO fill in this nation's side of the exchange.");
         perspectiveHelp.setWrapText(true);
         TextArea text = new TextArea(existing == null ? "" : existing.text());
         text.setId("press-text");
@@ -244,6 +337,7 @@ public final class PressLedger extends VBox {
                 target.annotations().putPress(message);
                 changed.accept(target);
                 refresh();
+                conversations.getSelectionModel().select(Conversation.of(message));
                 messages.getSelectionModel().select(message);
                 messages.scrollTo(message);
             }

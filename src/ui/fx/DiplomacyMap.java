@@ -49,7 +49,11 @@ import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
-/** Native JavaFX rendering of JReferee's existing, GPL-noticed jDip map asset. */
+/**
+ * Native JavaFX rendering of JReferee's existing, GPL-noticed jDip map asset.
+ * Winter build orders appear as white-circled unit previews with light-yellow
+ * top-left asterisks; previews represent submissions and do not imply successful adjudication.
+ */
 public final class DiplomacyMap extends Pane {
 
     private static final double WIDTH = 1835, HEIGHT = 1360;
@@ -75,6 +79,7 @@ public final class DiplomacyMap extends Pane {
     public record OrderInput(Province province, boolean unit, boolean dislodged) {}
     private Consumer<OrderInput> orderInput;
     private BiConsumer<List<GameHistory.Submission>, ContextMenuEvent> orderContextMenu;
+    private BiConsumer<String, ContextMenuEvent> annotationContextMenu;
     public record OrderSelection(List<GameHistory.Submission> orders, boolean toggle, boolean range) {
         public OrderSelection {
             orders = List.copyOf(orders);
@@ -310,18 +315,30 @@ public final class DiplomacyMap extends Pane {
                 return;
             Text text = new Text(anchor.point().getX(), anchor.point().getY(), symbol.text());
             text.setUserData(order);
+            text.getStyleClass().add("chess-annotation");
+            text.setPickOnBounds(true);
+            text.setAccessibleText(symbol.text());
             text.setTextOrigin(VPos.BOTTOM);
             text.setFont(Font.font("SansSerif", FontWeight.BOLD, 28 * anchor.scale()));
-            text.setUnderline(true);
+            //text.setUnderline(true);
             text.setFill(Color.web(symbol.color()));
             text.setStroke(Color.web("#202020"));
             text.setStrokeWidth(0.5);
             text.setStrokeType(StrokeType.OUTSIDE);
+            text.setOnContextMenuRequested(event -> {
+                if (annotationContextMenu != null) {
+                    annotationTooltips.forEach(AnnotationPopup::close);
+                    annotationContextMenu.accept(order, event);
+                    event.consume();
+                }
+            });
+            text.setOnMouseClicked(event -> {
+                if (event.getButton() == MouseButton.PRIMARY && event.isStillSincePress())
+                    activate(new OrderInput(anchor.province(), true, anchor.dislodged()));
+                event.consume();
+            });
             String note = notes.get(order);
-            if (note == null || note.isBlank()) {
-                text.setMouseTransparent(true);
-            } else {
-                text.setPickOnBounds(true);
+            if (note != null && !note.isBlank()) {
                 text.setAccessibleText(symbol.text() + "\n" + note);
                 Tooltip tooltip = DiplomacyText.tooltip(new DiplomacyText.Content().text(note));
                 if (tooltip.getGraphic() instanceof DiplomacyText content) {
@@ -339,11 +356,6 @@ public final class DiplomacyMap extends Pane {
                     }
                 }
                 installAnnotationTooltip(text, tooltip);
-                text.setOnMouseClicked(event -> {
-                    if (event.getButton() == MouseButton.PRIMARY && event.isStillSincePress())
-                        activate(new OrderInput(anchor.province(), true, anchor.dislodged()));
-                    event.consume();
-                });
             }
             annotations.getChildren().add(text);
         });
@@ -401,6 +413,10 @@ public final class DiplomacyMap extends Pane {
 
     public void setOnOrderContextMenu(BiConsumer<List<GameHistory.Submission>, ContextMenuEvent> handler) {
         orderContextMenu = Objects.requireNonNull(handler);
+    }
+
+    public void setOnAnnotationContextMenu(BiConsumer<String, ContextMenuEvent> handler) {
+        annotationContextMenu = Objects.requireNonNull(handler);
     }
 
     public void showInputSelection(Province origin) {
@@ -560,7 +576,7 @@ public final class DiplomacyMap extends Pane {
 
     private void build(UnitId unit, Province province, Point2D point) {
         Circle ring = new Circle(point.getX(), point.getY(), 30, Color.TRANSPARENT);
-        ring.setStroke(Color.LIGHTYELLOW);
+        ring.setStroke(Color.WHITE);
         ring.setStrokeWidth(3.5);
         Text asterisk = new Text("*");
         asterisk.setFont(Font.font("SansSerif", FontWeight.BOLD, 36));

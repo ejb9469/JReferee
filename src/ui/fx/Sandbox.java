@@ -31,7 +31,6 @@ import static io.training.SelfPlayFiles.object;
 
 /** An editable current phase with a replayable history of adjudicated orders. */
 public final class Sandbox {
-
     private static final String SCHEMA = "jreferee-sandbox-v5";
     private static final String SOURCE_SCHEMA = "jreferee-sandbox-v4";
     private static final String ANNOTATION_SCHEMA = "jreferee-sandbox-v3";
@@ -44,7 +43,8 @@ public final class Sandbox {
             (path, message) -> new IllegalArgumentException(path + ": " + message));
 
     private final UUID id;
-    private final String title;
+    private String title;
+    private String savedTitle;
     private GameHistory history;
     private GameHistory sourceHistory;
     private int branchTurn = -1;
@@ -75,9 +75,15 @@ public final class Sandbox {
 
     private Sandbox(UUID id, String title) {
         this.id = Objects.requireNonNull(id);
-        this.title = Objects.requireNonNull(title).strip();
-        if (this.title.isEmpty() || this.title.length() > 200)
+        this.title = checkedTitle(title);
+        savedTitle = this.title;
+    }
+
+    private static String checkedTitle(String title) {
+        String name = Objects.requireNonNull(title).strip();
+        if (name.isEmpty() || name.length() > 200)
             throw new IllegalArgumentException("Sandbox titles must contain 1-200 characters.");
+        return name;
     }
 
     private Sandbox(UUID id, String title, GameHistory source) {
@@ -115,6 +121,7 @@ public final class Sandbox {
     }
 
     private void rememberSavedContent() {
+        savedTitle = title;
         savedHistory = history;
         savedSourceHistory = sourceHistory;
         savedBranchTurn = branchTurn;
@@ -123,13 +130,14 @@ public final class Sandbox {
 
     public UUID id() { return id; }
     public String title() { return title; }
+    public void rename(String title) { this.title = checkedTitle(title); }
     public GameHistory history() { return history; }
     public Path file() { return file; }
     public Optional<BranchOrigin> branchOrigin() { return Optional.ofNullable(branchOrigin); }
     public MoveNotes annotations() { return annotations; }
     public boolean annotationsDirty() { return !annotations.contentKey().equals(savedAnnotations); }
     public boolean dirty() {
-        return !history.equals(savedHistory) || !Objects.equals(sourceHistory, savedSourceHistory)
+        return !title.equals(savedTitle) || !history.equals(savedHistory) || !Objects.equals(sourceHistory, savedSourceHistory)
                 || branchTurn != savedBranchTurn || annotationsDirty();
     }
     public Province origin() { return origin; }
@@ -703,12 +711,14 @@ public final class Sandbox {
                 "savedHistory", savedHistory == null ? null : JsonReader.read(GameHistoryJson.write(savedHistory)),
                 "savedSourceHistory", savedSourceHistory == null ? null
                         : JsonReader.read(GameHistoryJson.write(savedSourceHistory)),
-                "savedBranchTurn", savedBranchTurn, "savedAnnotations", savedAnnotations);
+                "savedBranchTurn", savedBranchTurn, "savedAnnotations", savedAnnotations, "savedTitle", savedTitle);
     }
 
     static Sandbox restoreProject(Object value) {
         var state = JSON.object(value, "sandbox");
         Sandbox sandbox = decode(JSON.object(state.get("content"), "sandbox.content"));
+        sandbox.savedTitle = state.containsKey("savedTitle")
+                ? checkedTitle(JSON.string(state.get("savedTitle"), "sandbox.savedTitle")) : sandbox.title;
         sandbox.file = ViewerProject.path(state.get("file"));
         sandbox.savedHistory = state.get("savedHistory") == null ? null
                 : GameHistoryJson.read(json(state.get("savedHistory")));
@@ -765,5 +775,4 @@ public final class Sandbox {
                     positions.size()).id().value().toString();
         }
     }
-
 }

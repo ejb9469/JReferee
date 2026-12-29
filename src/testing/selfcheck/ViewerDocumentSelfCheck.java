@@ -19,6 +19,7 @@ public final class ViewerDocumentSelfCheck {
         try {
             checkDocuments(root);
             checkPress(root);
+            checkRenaming(root);
             System.out.println("ViewerDocumentSelfCheck passed: " + assertions + " assertions.");
         } finally {
             try (var files = Files.walk(root)) {
@@ -268,6 +269,80 @@ public final class ViewerDocumentSelfCheck {
         Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
         rejects(() -> loaded.annotations().read(invalid));
         rejects(() -> loaded.save(invalid));
+    }
+
+    private static void checkRenaming(Path root) throws Exception {
+        EditableGameDocument sandbox = new SandboxDocument(Sandbox.createBlank("Original name"));
+        Path file = root.resolve("rename.sandbox.json");
+        Path notes = root.resolve("rename.notes.json");
+        sandbox.annotations().setProtagonist(Nation.FRANCE);
+        sandbox.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 0, Nation.RUSSIA,
+                List.of(Nation.FRANCE), "Keep this exchange."));
+        sandbox.annotationFile().save(notes);
+        sandbox.save(file);
+        String saved = Files.readString(file);
+        String id = sandbox.id();
+        var history = sandbox.history();
+        var content = sandbox.annotations().content();
+        var session = new ViewerSession();
+        session.open(sandbox);
+        session.select(sandbox, 0);
+        EditableGameDocument branch = sandbox.branch("Alternative", 0);
+        session.open(branch);
+        Path branchFile = root.resolve("rename-branch.sandbox.json");
+        branch.save(branchFile);
+        var origin = branch.branchOrigin();
+        sandbox.rename("  New name  ");
+        check(sandbox.title().equals("New name") && sandbox.id().equals(id)
+                        && sandbox.history().equals(history) && sandbox.annotations().content().equals(content)
+                        && sandbox.file().equals(file) && sandbox.annotationFile().path().equals(notes),
+                "Renaming changed sandbox identity, content or file associations");
+        check(sandbox.dirty() && !sandbox.annotationsDirty() && !sandbox.annotationFile().dirty()
+                        && session.dirtyDocuments().equals(List.of(sandbox)),
+                "A title-only edit did not use the sandbox's own save boundary");
+        check(session.selected().orElseThrow() == sandbox && session.turn(sandbox) == 0
+                        && session.branchSource(branch).orElseThrow() == sandbox
+                        && session.branchesFrom(sandbox, 0).equals(List.of(branch)) && !branch.dirty()
+                        && branch.branchOrigin().equals(origin) && Files.readString(file).equals(saved),
+                "Renaming changed navigation, source links, another document or a source file");
+        sandbox.annotationFile().save(notes);
+        check(sandbox.dirty(), "Saving annotations incorrectly cleared an unsaved sandbox name");
+        rejects(() -> sandbox.rename(" \t "));
+        rejects(() -> sandbox.rename("x".repeat(201)));
+        check(sandbox.title().equals("New name"), "An invalid rename changed the title");
+        rejects(() -> sandbox.save(root.resolve("missing/name.sandbox.json")));
+        check(sandbox.dirty() && sandbox.file().equals(file) && Files.readString(file).equals(saved),
+                "A failed rename save changed the baseline or original file");
+        sandbox.rename("Original name");
+        check(!sandbox.dirty(), "Reverting a sandbox name did not restore the save baseline");
+        sandbox.rename(" Original name ");
+        check(!sandbox.dirty(), "An unchanged normalized title made the sandbox dirty");
+        sandbox.rename("x".repeat(200));
+        check(sandbox.title().length() == 200 && sandbox.dirty(), "A 200-character sandbox name was rejected");
+        sandbox.rename("Saved new name");
+        sandbox.save(file);
+        var reopened = new SandboxDocument(Sandbox.read(file));
+        check(reopened.title().equals("Saved new name") && reopened.id().equals(id) && !reopened.dirty()
+                        && reopened.annotations().content().equals(content),
+                "Sandbox rename did not survive saving and reopening");
+        check(session.open(reopened) == sandbox && session.documents().size() == 2,
+                "Reopening a renamed sandbox duplicated its identity");
+        session.close(sandbox);
+        check(session.branchSource(branch).isEmpty(), "Closed source remained linked after rename");
+        session.open(reopened);
+        check(session.branchSource(branch).orElseThrow() == reopened,
+                "Renamed source failed to restore an existing branch link");
+        branch.rename("Renamed alternative");
+        check(branch.branchOrigin().equals(origin) && branch.dirty() && !reopened.dirty(),
+                "Renaming a branch changed its source or origin metadata");
+        branch.save(branchFile);
+        check(Sandbox.read(branchFile).title().equals("Renamed alternative"),
+                "Branch's renamed title did not persist");
+        var copy = new SandboxDocument(Sandbox.duplicate("Copy", history, content));
+        copy.save(root.resolve("rename-copy.sandbox.json"));
+        copy.rename("Renamed copy");
+        check(!copy.editable() && copy.title().equals("Renamed copy") && copy.dirty(),
+                "A duplicated sandbox required an editable phase to be renamed");
     }
 
     private static void check(boolean value, String message) {
