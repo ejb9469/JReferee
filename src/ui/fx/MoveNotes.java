@@ -134,7 +134,11 @@ public final class MoveNotes {
 
     public String fingerprint() { return fingerprint; }
     public String gameId() { return gameId; }
-    public Content content() { return new Content(entries(), marks(), gameNote, phaseNotes()); }
+    public Content content() {
+        return new Content(entries(), marks().stream()
+                .sorted(Comparator.comparingInt(Mark::turn).thenComparing(Mark::order)).toList(),
+                gameNote, phaseNotes());
+    }
 
     public String fileName(String title) {
         String name = title.replaceAll("[^A-Za-z0-9_-]+", "-").replaceAll("^-+|-+$", "");
@@ -269,10 +273,8 @@ public final class MoveNotes {
 
     /** Keeps annotations attached to their issuing units as sandbox orders change. */
     MoveNotes rebase(GameHistory before, GameHistory next) {
-        if (next.positions().size() < before.positions().size())
-            throw new IllegalArgumentException("Sandbox history cannot lose recorded phases.");
         Map<Integer, Map<String, String>> keysByTurn = new HashMap<>();
-        for (int index = 0; index < before.positions().size(); index++) {
+        for (int index = 0; index < Math.min(before.positions().size(), next.positions().size()); index++) {
             Map<String, String> keys = new HashMap<>();
             for (var oldOrder : before.positions().get(index).orders())
                 for (var newOrder : next.positions().get(index).orders())
@@ -283,17 +285,25 @@ public final class MoveNotes {
         }
         List<Note> revisedNotes = new ArrayList<>();
         for (Note note : notes) {
+            if (!keysByTurn.containsKey(note.turn()))
+                continue;
             var targets = note.orders().stream().map(keysByTurn.get(note.turn())::get)
                     .filter(Objects::nonNull).distinct().toList();
             if (!targets.isEmpty())
                 revisedNotes.add(new Note(note.id(), note.turn(), targets, note.text()));
         }
         var revisedMarks = marks().stream()
-                .filter(mark -> keysByTurn.get(mark.turn()).containsKey(mark.order()))
+                .filter(mark -> keysByTurn.containsKey(mark.turn())
+                        && keysByTurn.get(mark.turn()).containsKey(mark.order()))
                 .map(mark -> new Mark(mark.turn(), keysByTurn.get(mark.turn()).get(mark.order()),
                         mark.symbol())).toList();
         MoveNotes revised = new MoveNotes(next, gameId);
-        revised.replace(new Content(revisedNotes, revisedMarks, gameNote, phaseNotes));
+        Map<Integer, String> retainedPhases = new TreeMap<>();
+        phaseNotes.forEach((turn, text) -> {
+            if (turn < next.positions().size())
+                retainedPhases.put(turn, text);
+        });
+        revised.replace(new Content(revisedNotes, revisedMarks, gameNote, retainedPhases));
         return revised;
     }
 

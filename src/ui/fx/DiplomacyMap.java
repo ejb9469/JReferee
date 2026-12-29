@@ -20,6 +20,7 @@ import javafx.scene.SnapshotParameters;
 import javafx.scene.control.Tooltip;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.image.WritableImage;
+import javafx.scene.input.ContextMenuEvent;
 import javafx.scene.input.KeyCode;
 import javafx.scene.input.MouseButton;
 import javafx.scene.layout.Pane;
@@ -44,6 +45,7 @@ import java.io.InputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
+import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 import java.util.regex.Pattern;
 
@@ -71,6 +73,7 @@ public final class DiplomacyMap extends Pane {
     private final Map<Province, Rectangle> inputOutlines = new EnumMap<>(Province.class);
     public record OrderInput(Province province, boolean unit, boolean dislodged) {}
     private Consumer<OrderInput> orderInput;
+    private BiConsumer<List<GameHistory.Submission>, ContextMenuEvent> orderContextMenu;
     public record OrderSelection(List<GameHistory.Submission> orders, boolean toggle, boolean range) {
         public OrderSelection {
             orders = List.copyOf(orders);
@@ -193,14 +196,7 @@ public final class DiplomacyMap extends Pane {
 
     public void show(GameHistory.Position position) {
         this.position = Objects.requireNonNull(position);
-        centers.getChildren().clear();
-        arrows.getChildren().clear();
-        units.getChildren().clear();
-        selectionOutlines.clear();
-        inputOutlines.clear();
-        disbands.getChildren().clear();
-        clearAnnotations();
-        annotationAnchors.clear();
+        clearPosition();
         setVisible(position.board() != null);
         if (position.board() == null)
             return;
@@ -262,6 +258,29 @@ public final class DiplomacyMap extends Pane {
         }
         position.board().locations().forEach((unit, province) -> token(unit, province, false));
         position.dislodged().forEach((unit, province) -> token(unit, province, true));
+    }
+
+    public void clear() {
+        position = null;
+        orderInput = null;
+        selected = null;
+        clearPosition();
+        territories.values().forEach(shape -> {
+            shape.setStroke(Color.web("#677177"));
+            shape.setStrokeWidth(1.5);
+        });
+        setVisible(false);
+    }
+
+    private void clearPosition() {
+        centers.getChildren().clear();
+        arrows.getChildren().clear();
+        units.getChildren().clear();
+        selectionOutlines.clear();
+        inputOutlines.clear();
+        disbands.getChildren().clear();
+        clearAnnotations();
+        annotationAnchors.clear();
     }
 
     /** Displays chess annotations beside their visible units in the current position. */
@@ -366,6 +385,10 @@ public final class DiplomacyMap extends Pane {
         showInputSelection(null);
     }
 
+    public void setOnOrderContextMenu(BiConsumer<List<GameHistory.Submission>, ContextMenuEvent> handler) {
+        orderContextMenu = Objects.requireNonNull(handler);
+    }
+
     public void showInputSelection(Province origin) {
         inputOutlines.forEach((province, outline) ->
                 outline.setVisible(origin != null && Province.equalsIgnoreCoast(province, origin)));
@@ -466,6 +489,13 @@ public final class DiplomacyMap extends Pane {
         token.getChildren().add(0, input);
         inputOutlines.put(province, input);
         token.setCursor(Cursor.HAND);
+        token.setOnContextMenuRequested(event -> {
+            if (orderContextMenu != null) {
+                token.requestFocus();
+                orderContextMenu.accept(List.copyOf(unitOrders), event);
+                event.consume();
+            }
+        });
         token.setOnMouseClicked(event -> {
             if (event.getButton() == MouseButton.PRIMARY && event.isStillSincePress()) {
                 if (orderInput != null)

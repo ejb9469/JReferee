@@ -31,7 +31,8 @@ import static io.training.SelfPlayFiles.object;
 
 /** An editable current phase with a replayable history of adjudicated orders. */
 public final class Sandbox {
-    private static final String SCHEMA = "jreferee-sandbox-v3";
+    private static final String SCHEMA = "jreferee-sandbox-v4";
+    private static final String ANNOTATION_SCHEMA = "jreferee-sandbox-v3";
     private static final String HISTORY_SCHEMA = "jreferee-sandbox-v2";
     private static final String LEGACY_SCHEMA = "jreferee-sandbox-v1";
     private static final String RULESET = "jreferee-sandbox:SZYKMAN_JUSTICE:"
@@ -43,20 +44,21 @@ public final class Sandbox {
     private final UUID id;
     private final String title;
     private GameHistory history;
+    private GameHistory sourceHistory;
+    private int branchTurn = -1;
     private MoveNotes annotations;
     private MoveNotes.Content savedAnnotations;
+    private GameHistory savedHistory;
+    private GameHistory savedSourceHistory;
+    private int savedBranchTurn;
     private GameState state;
     private Path file;
-    private boolean dirty;
     private Province origin;
     private Province supported;
     private OrderType mode = OrderType.MOVE;
 
     private Sandbox(UUID id, String title, GameHistory.Position initial) {
-        this.id = Objects.requireNonNull(id);
-        this.title = Objects.requireNonNull(title).strip();
-        if (this.title.isEmpty() || this.title.length() > 200)
-            throw new IllegalArgumentException("Sandbox titles must contain 1-200 characters.");
+        this(id, title);
         if (initial.board() == null || !initial.moment().gamePhase().isMovement()
                 || !initial.dislodged().isEmpty())
             throw new IllegalArgumentException("Choose a movement position with an available board.");
@@ -68,10 +70,42 @@ public final class Sandbox {
         savedAnnotations = annotations.content();
     }
 
-    public static Sandbox create(String title, GameHistory.Position position) {
-        Sandbox sandbox = new Sandbox(UUID.randomUUID(), title, position);
-        sandbox.dirty = true;
+    private Sandbox(UUID id, String title) {
+        this.id = Objects.requireNonNull(id);
+        this.title = Objects.requireNonNull(title).strip();
+        if (this.title.isEmpty() || this.title.length() > 200)
+            throw new IllegalArgumentException("Sandbox titles must contain 1-200 characters.");
+    }
+
+    private Sandbox(UUID id, String title, GameHistory source) {
+        this(id, title);
+        sourceHistory = Objects.requireNonNull(source);
+        history = source;
+        annotations = new MoveNotes(history, "sandbox:" + id);
+        savedAnnotations = annotations.content();
+    }
+
+    public static Sandbox duplicate(String title, GameHistory source, MoveNotes.Content notes) {
+        Sandbox sandbox = new Sandbox(UUID.randomUUID(), title, source);
+        sandbox.annotations.replace(notes);
         return sandbox;
+    }
+
+    public static Sandbox create(String title, GameHistory.Position position) {
+        return new Sandbox(UUID.randomUUID(), title, position);
+    }
+
+    public static Sandbox createBlank(String title) {
+        Sandbox sandbox = create(title, GameHistory.from(StandardGameFactory.create1901()).positions().getFirst());
+        sandbox.rememberSavedContent();
+        return sandbox;
+    }
+
+    private void rememberSavedContent() {
+        savedHistory = history;
+        savedSourceHistory = sourceHistory;
+        savedBranchTurn = branchTurn;
+        savedAnnotations = annotations.content();
     }
 
     public UUID id() { return id; }
@@ -80,13 +114,135 @@ public final class Sandbox {
     public Path file() { return file; }
     public MoveNotes annotations() { return annotations; }
     public boolean annotationsDirty() { return !annotations.content().equals(savedAnnotations); }
-    public boolean dirty() { return dirty || annotationsDirty(); }
+    public boolean dirty() {
+        return !history.equals(savedHistory) || !Objects.equals(sourceHistory, savedSourceHistory)
+                || branchTurn != savedBranchTurn || annotationsDirty();
+    }
     public Province origin() { return origin; }
     public GameHistory.Position position() { return history.positions().getLast(); }
+    public boolean editable() { return state != null; }
     public boolean isRetreat() { return state instanceof GameState_Retreats; }
     public boolean isAdjustment() { return state instanceof GameState_Adjustments; }
 
+    /** Starts a new continuation, retaining the prefix and its annotations. */
+    public void editFrom(int turn) {
+        if (turn < 0 || turn >= history.positions().size())
+            throw new IllegalArgumentException("Choose a recorded phase.");
+        GameHistory.Position selected = history.positions().get(turn);
+        GameState restored = restoreState(history, turn);
+        var prefix = new ArrayList<>(history.positions().subList(0, turn + 1));
+        GameHistory source = new GameHistory(history.rulesetId(), prefix);
+        prefix.set(turn, new GameHistory.Position(null, "SANDBOX", selected.moment(), restored.board(),
+                selected.orders(), List.of(), dislodged(restored),
+                true, true, false, selected.reportedCenters(), null));
+        MoveNotes rebased = annotations.rebase(history, new GameHistory(RULESET, prefix));
+        sourceHistory = source;
+        branchTurn = turn;
+        state = restored;
+        history = new GameHistory(RULESET, prefix);
+        annotations = rebased;
+        cancel();
+    }
+
+    private static GameState restoreState(GameHistory history, int turn) {
+        var selected = history.positions().get(turn);
+        requireBoard(selected);
+        if (selected.moment().gamePhase().isMovement())
+            return new GameState_Movement(selected.moment(), selected.board());
+        int start = turn - 1;
+        while (start >= 0 && !history.positions().get(start).moment().gamePhase().isMovement())
+            start--;
+        if (start < 0)
+            throw new IllegalArgumentException("This phase needs its preceding movement phase to restore "
+                    + "retreat or winter rules. Choose a movement phase.");
+        var first = history.positions().get(start);
+        requireBoard(first);
+        Game game = Game.fromState(new GameState_Movement(first.moment(), first.board()));
+        for (int index = start; index < turn; index++) {
+            var frame = history.positions().get(index);
+            requireBoard(frame);
+            if (!frame.ordersKnown())
+                throw new IllegalArgumentException("Orders are unavailable for a preceding phase. "
+                        + "Choose a movement phase to start editing.");
+            verifyPosition(game.snapshot(), frame);
+            if (game.phase().isMovement())
+                game.resolveMovement(movementOrders(game.snapshot(), frame.orders()));
+            else if (game.phase().isRetreat())
+                game.resolveRetreats(retreatOrders(game.snapshot(), frame.orders()));
+            else
+                throw new IllegalArgumentException("Cannot restore this phase from the recorded timeline.");
+        }
+        verifyPosition(game.snapshot(), selected);
+        return game.snapshot();
+    }
+
+    private static void requireBoard(GameHistory.Position position) {
+        if (position.board() == null
+                || position.moment().gamePhase().isRetreat() && !position.dislodgementsKnown())
+            throw new IllegalArgumentException("Editing requires an available board and known dislodgements.");
+        if (position.moment().gamePhase().isMovement() && !position.dislodged().isEmpty())
+            throw new IllegalArgumentException("A movement phase cannot contain dislodged units.");
+    }
+
+    private static Map<Province, String> unitPositions(Map<UnitId, Province> units) {
+        Map<Province, String> result = new EnumMap<>(Province.class);
+        units.forEach((unit, province) -> result.put(province, unit.owner() + "/" + unit.unitType()));
+        return result;
+    }
+
+    private static Map<UnitId, Province> dislodged(GameState state) {
+        Map<UnitId, Province> result = new LinkedHashMap<>();
+        if (state instanceof GameState_Retreats retreats)
+            retreats.movementResult().dislodgements().forEach(
+                    (unit, detail) -> result.put(unit, detail.displacedFrom()));
+        return result;
+    }
+
+    private static void verifyPosition(GameState state, GameHistory.Position frame) {
+        if (!state.moment().equals(frame.moment())
+                || !unitPositions(state.board().locations()).equals(unitPositions(frame.board().locations()))
+                || !state.board().owners().equals(frame.board().owners())
+                || !unitPositions(dislodged(state)).equals(unitPositions(frame.dislodged())))
+            throw new IllegalArgumentException("The recorded phase cannot be reproduced by the sandbox engine. "
+                    + "Choose its preceding movement phase to start a new continuation.");
+    }
+
+    private static UnitId issuingUnit(Map<UnitId, Province> units, GameHistory.Submission order) {
+        return units.entrySet().stream().filter(entry -> entry.getKey().owner() == order.owner()
+                        && entry.getKey().unitType() == order.unitType()
+                        && Province.equalsIgnoreCoast(entry.getValue(), order.origin()))
+                .map(Map.Entry::getKey).findFirst().orElseThrow(() ->
+                        new IllegalArgumentException("No issuing unit for " + DiplomacyText.orderText(order)
+                                + ". Clear or replace this order before adjudicating."));
+    }
+
+    private static List<Order> movementOrders(GameState state, List<GameHistory.Submission> submitted) {
+        List<Order> result = new ArrayList<>();
+        for (var order : submitted) {
+            if (!Set.of(OrderType.HOLD, OrderType.MOVE, OrderType.SUPPORT, OrderType.CONVOY)
+                    .contains(order.orderType()))
+                throw new IllegalArgumentException("Unexpected movement order: " + DiplomacyText.orderText(order));
+            result.add(new Order(issuingUnit(state.board().locations(), order), order.orderType(),
+                    order.target(), order.auxiliaryTarget()));
+        }
+        return result;
+    }
+
+    private static List<RetreatOrder> retreatOrders(GameState state, List<GameHistory.Submission> submitted) {
+        List<RetreatOrder> result = new ArrayList<>();
+        for (var order : submitted) {
+            if (order.orderType() != OrderType.RETREAT && order.orderType() != OrderType.DESTROY)
+                throw new IllegalArgumentException("Unexpected retreat order: " + DiplomacyText.orderText(order));
+            UnitId unit = issuingUnit(dislodged(state), order);
+            if (order.orderType() == OrderType.RETREAT && order.target() != null)
+                result.add(new RetreatOrder(unit, order.target()));
+        }
+        return result;
+    }
+
     public String prompt() {
+        if (!editable())
+            return "Select a phase, then choose Edit from this phase to start a continuation.";
         if (isRetreat())
             return origin == null ? "Click a dislodged unit, then its destination; click it again to disband."
                     : DiplomacyText.unitText(unitAt(origin), origin)
@@ -116,6 +272,7 @@ public final class Sandbox {
     }
 
     public void mode(OrderType type) {
+        requireEditable();
         if (!state.moment().gamePhase().isMovement())
             throw new IllegalArgumentException("Support and convoy orders are only available during movement.");
         if (origin == null)
@@ -143,6 +300,7 @@ public final class Sandbox {
     }
 
     public boolean click(Province clicked) {
+        requireEditable();
         Objects.requireNonNull(clicked);
         if (origin == null) {
             UnitId unit = unitAt(clicked);
@@ -190,11 +348,13 @@ public final class Sandbox {
     }
 
     public boolean submit(GameHistory.Submission order) {
+        requireEditable();
         validate(order);
         var orders = new ArrayList<>(position().orders());
         orders.removeIf(existing -> Province.equalsIgnoreCoast(existing.origin(), order.origin()));
         orders.add(order);
-        orders.sort(Comparator.comparing(GameHistory.Submission::owner).thenComparing(GameHistory.Submission::origin));
+        orders.sort(Comparator.comparing(GameHistory.Submission::owner)
+                .thenComparing(GameHistory.Submission::origin, Comparator.nullsLast(Comparator.naturalOrder())));
         boolean changed = !orders.equals(position().orders());
         if (changed)
             replaceOrders(orders);
@@ -218,11 +378,15 @@ public final class Sandbox {
     }
 
     public boolean clearOrder(Province province) {
-        var selected = orderAt(province);
-        if (selected == null)
-            throw new IllegalArgumentException("Select a unit that has an order to clear.");
+        return removeOrder(orderAt(province));
+    }
+
+    public boolean removeOrder(GameHistory.Submission order) {
+        requireEditable();
+        if (order == null || !position().orders().contains(order))
+            throw new IllegalArgumentException("Select a unit that has an order to clear, or select its Order list row.");
         var orders = new ArrayList<>(position().orders());
-        orders.remove(selected);
+        orders.remove(order);
         replaceOrders(orders);
         cancel();
         return true;
@@ -293,7 +457,6 @@ public final class Sandbox {
                 before.moment(), before.board(), orders, List.of(), before.dislodged(), true, true, false,
                 before.reportedCenters(), null));
         updateHistory(new GameHistory(history.rulesetId(), positions));
-        dirty = true;
     }
 
     private void updateHistory(GameHistory next) {
@@ -354,6 +517,7 @@ public final class Sandbox {
     }
 
     public String adjudicationSummary() {
+        requireEditable();
         if (origin != null)
             throw new IllegalArgumentException("Finish the pending order or press Esc before adjudicating.");
         if (isRetreat())
@@ -361,6 +525,11 @@ public final class Sandbox {
         if (isAdjustment())
             return adjustmentSummary() + "\nUnused builds are waived; missing required disbands are automatic.";
         return "Units without orders hold. Retreat phases without dislodgements are skipped.";
+    }
+
+    private void requireEditable() {
+        if (!editable())
+            throw new IllegalArgumentException("Choose Edit from this phase before entering or adjudicating orders.");
     }
 
     public void adjudicate() {
@@ -372,20 +541,20 @@ public final class Sandbox {
         var record = new GameRecordBuilder(id, RULESET, game);
         var moment = new Moment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH);
         if (isRetreat()) {
-            var orders = position().orders().stream().filter(o -> o.orderType() == OrderType.RETREAT)
-                    .map(o -> new RetreatOrder(unitAt(o.origin()), o.target())).toList();
-            record.resolveRetreats(orders, moment);
+            record.resolveRetreats(retreatOrders(state, position().orders()), moment);
         } else if (isAdjustment()) {
             List<AdjustmentOrder> orders = new ArrayList<>();
             for (var order : position().orders())
-                orders.add(order.orderType() == OrderType.BUILD
-                        ? new BuildOrder(order.owner(), order.unitType(), order.origin())
-                        : new DisbandOrder(order.owner(), unitAt(order.origin())));
+                orders.add(switch (order.orderType()) {
+                    case BUILD -> new BuildOrder(order.owner(), order.unitType(), order.origin());
+                    case DESTROY -> new DisbandOrder(order.owner(), issuingUnit(state.board().locations(), order));
+                    case WAIVE -> new WaiveOrder(order.owner());
+                    default -> throw new IllegalArgumentException("Unexpected winter order: "
+                            + DiplomacyText.orderText(order));
+                });
             record.resolveAdjustments(orders, moment);
         } else {
-            var orders = position().orders().stream()
-                    .map(o -> new Order(unitAt(o.origin()), o.orderType(), o.target(), o.auxiliaryTarget())).toList();
-            record.resolveMovement(orders, moment);
+            record.resolveMovement(movementOrders(state, position().orders()), moment);
         }
         GameState next = game.snapshot();
         var resolved = GameHistory.from(record.build(), next, "SANDBOX").positions();
@@ -399,7 +568,6 @@ public final class Sandbox {
                 List.of(), List.of(), after.dislodged(), true, true, false));
         updateHistory(new GameHistory(history.rulesetId(), positions));
         state = next;
-        dirty = true;
     }
 
     public static Sandbox read(Path path) throws IOException {
@@ -410,18 +578,43 @@ public final class Sandbox {
             throw new IllegalArgumentException("Expected a sandbox with an editable current phase.");
         if (!legacy && !RULESET.equals(root.get("engineRuleset")))
             throw new IllegalArgumentException("This sandbox uses a different adjudication configuration.");
-        Sandbox sandbox = new Sandbox(UUID.fromString(JSON.string(root.get("id"), "$.id")),
-                JSON.string(root.get("title"), "$.title"), saved.positions().getFirst());
-        sandbox.history = new GameHistory(saved.rulesetId(), sandbox.history.positions());
-        sandbox.annotations = new MoveNotes(sandbox.history, "sandbox:" + sandbox.id);
+        UUID id = UUID.fromString(JSON.string(root.get("id"), "$.id"));
+        String title = JSON.string(root.get("title"), "$.title");
+        Sandbox sandbox;
+        int firstReplay = 0;
+        if (SCHEMA.equals(root.get("schema")) && root.get("sourceHistory") != null) {
+            GameHistory source = GameHistoryJson.read(json(JSON.object(root.get("sourceHistory"), "$.sourceHistory")));
+            sandbox = new Sandbox(id, title, source);
+            firstReplay = JSON.integer(root.get("branchTurn"), "$.branchTurn");
+            if (firstReplay < -1 || firstReplay >= source.positions().size()
+                    || firstReplay >= saved.positions().size())
+                throw new IllegalArgumentException("Invalid sandbox branch phase.");
+            if (firstReplay == -1) {
+                if (!saved.equals(source))
+                    throw new IllegalArgumentException("The copied game differs from its saved source history.");
+            } else {
+                sandbox.editFrom(firstReplay);
+                if (!sandbox.history.positions().subList(0, firstReplay)
+                        .equals(saved.positions().subList(0, firstReplay)))
+                    throw new IllegalArgumentException("The sandbox's recorded prefix has changed.");
+            }
+        } else {
+            sandbox = new Sandbox(id, title, saved.positions().getFirst());
+            sandbox.history = new GameHistory(saved.rulesetId(), sandbox.history.positions());
+            sandbox.annotations = new MoveNotes(sandbox.history, "sandbox:" + sandbox.id);
+        }
         // Replay restores retreat restrictions and winter state that board snapshots cannot supply.
-        for (int index = 0; index < saved.positions().size(); index++) {
+        for (int index = firstReplay; index >= 0 && index < saved.positions().size(); index++) {
             var frame = saved.positions().get(index);
-            Set<Province> issued = EnumSet.noneOf(Province.class);
-            for (var order : frame.orders()) {
-                if (order.origin() == null || !issued.add(Province.canonical(order.origin())))
-                    throw new IllegalArgumentException("Duplicate or missing order origin in sandbox.");
-                sandbox.submit(order);
+            if (sandbox.sourceHistory != null) {
+                sandbox.replaceOrders(frame.orders());
+            } else {
+                Set<Province> issued = EnumSet.noneOf(Province.class);
+                for (var order : frame.orders()) {
+                    if (order.origin() == null || !issued.add(Province.canonical(order.origin())))
+                        throw new IllegalArgumentException("Duplicate or missing order origin in sandbox.");
+                    sandbox.submit(order);
+                }
             }
             if (index < saved.positions().size() - 1)
                 sandbox.adjudicate();
@@ -429,11 +622,10 @@ public final class Sandbox {
                 throw new IllegalArgumentException("Sandbox replay differs at phase " + (index + 1)
                         + "; its saved position or results cannot be reproduced.");
         }
-        if (SCHEMA.equals(root.get("schema")))
+        if (SCHEMA.equals(root.get("schema")) || ANNOTATION_SCHEMA.equals(root.get("schema")))
             sandbox.annotations.replace(sandbox.annotations.decode(root.get("annotations")));
-        sandbox.savedAnnotations = sandbox.annotations.content();
         sandbox.file = path.toAbsolutePath().normalize();
-        sandbox.dirty = false;
+        sandbox.rememberSavedContent();
         return sandbox;
     }
 
@@ -446,7 +638,8 @@ public final class Sandbox {
             throw new IOException("Sandbox files must be at most 4 MiB.");
         String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var root = JSON.object(JsonReader.read(text), "$");
-        if (!SCHEMA.equals(root.get("schema")) && !HISTORY_SCHEMA.equals(root.get("schema"))
+        if (!SCHEMA.equals(root.get("schema")) && !ANNOTATION_SCHEMA.equals(root.get("schema"))
+                && !HISTORY_SCHEMA.equals(root.get("schema"))
                 && !LEGACY_SCHEMA.equals(root.get("schema")))
             throw new IllegalArgumentException("Expected an editable .sandbox.json file.");
         return root;
@@ -461,6 +654,8 @@ public final class Sandbox {
             throw new IOException("That file belongs to another sandbox. Choose a different filename.");
         byte[] bytes = json(object("schema", SCHEMA, "engineRuleset", RULESET, "id", id.toString(), "title", title,
                 "history", JsonReader.read(GameHistoryJson.write(history)),
+                "sourceHistory", sourceHistory == null ? null : JsonReader.read(GameHistoryJson.write(sourceHistory)),
+                "branchTurn", branchTurn,
                 "annotations", annotations.encode())).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES)
             throw new IOException("Sandbox files must be at most 4 MiB.");
@@ -476,8 +671,7 @@ public final class Sandbox {
             Files.deleteIfExists(temporary);
         }
         file = target;
-        savedAnnotations = annotations.content();
-        dirty = false;
+        rememberSavedContent();
     }
 
     /** Each export receives its own identity, preserving earlier exported snapshots. */
@@ -488,9 +682,10 @@ public final class Sandbox {
         URI uri = URI.create("urn:uuid:" + key);
         var positions = new ArrayList<>(history.positions());
         var current = position();
-        positions.set(positions.size() - 1, new GameHistory.Position(null, "SANDBOX_EXPORT",
-                current.moment(), current.board(), current.orders(), current.annotations(), current.dislodged(),
-                true, true, false, current.reportedCenters(), null));
+        if (editable())
+            positions.set(positions.size() - 1, new GameHistory.Position(null, "SANDBOX_EXPORT",
+                    current.moment(), current.board(), current.orders(), current.annotations(), current.dislodged(),
+                    true, true, false, current.reportedCenters(), null));
         GameHistory snapshot = new GameHistory(history.rulesetId(), positions);
         String payload = GameHistoryJson.write(snapshot);
         try (GameCatalog catalog = new GameCatalog(new SQLiteCatalogStore(database))) {
