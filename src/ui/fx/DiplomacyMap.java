@@ -320,7 +320,7 @@ public final class DiplomacyMap extends Pane {
             text.setAccessibleText(symbol.text());
             text.setTextOrigin(VPos.BOTTOM);
             text.setFont(Font.font("SansSerif", FontWeight.BOLD, 28 * anchor.scale()));
-            text.setUnderline(true);
+            //text.setUnderline(true);
             text.setFill(Color.web(symbol.color()));
             text.setStroke(Color.web("#202020"));
             text.setStrokeWidth(0.5);
