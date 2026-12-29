@@ -20,8 +20,9 @@ import java.util.stream.Collectors;
 
 /** Per-phase conversation threads with an optional game-wide viewing perspective. */
 public final class PressLedger extends VBox {
+
     private enum Addressing {
-        FROM("FROM another nation"), TO("TO another nation"), FULL("Full addresses");
+        FROM("From ANOTHER NATION"), TO("To ANOTHER NATION"), FULL("Full addresses");
         private final String label;
         Addressing(String label) { this.label = label; }
         @Override public String toString() { return label; }
@@ -490,10 +491,10 @@ public final class PressLedger extends VBox {
         String recipients = message.recipients().stream().map(DiplomacyText::countryName)
                 .collect(Collectors.joining(", "));
         if (message.sender() == perspective)
-            return "TO " + recipients;
-        String from = "FROM " + DiplomacyText.countryName(message.sender());
-        return perspective != null && message.recipients().equals(List.of(perspective))
-                ? from : from + "  TO " + recipients;
+            return ( message.sender().name().toUpperCase() );
+        String from = DiplomacyText.countryName(message.sender()).toUpperCase();
+        return ( perspective != null && message.recipients().equals(List.of(perspective))
+                  ? from : from + "  to " + recipients.toUpperCase() );
     }
 
     private boolean onRight(MoveNotes.Press message) {
@@ -606,4 +607,5 @@ public final class PressLedger extends VBox {
         button.setOnAction(event -> action.run());
         return button;
     }
+
 }

@@ -432,7 +432,7 @@ public final class DiplomacyText extends TextFlow {
 
     public static String countryName(Nation nation) {
         String name = nation.name().toLowerCase(Locale.ROOT);
-        return prefix(nation) + " " + Character.toUpperCase(name.charAt(0)) + name.substring(1);
+        return ( Character.toUpperCase(name.charAt(0)) + name.substring(1) );
     }
 
     public static String orderText(GameHistory.Submission order) {
