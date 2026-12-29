@@ -31,7 +31,8 @@ import static io.training.SelfPlayFiles.object;
 
 /** An editable current phase with a replayable history of adjudicated orders. */
 public final class Sandbox {
-    private static final String SCHEMA = "jreferee-sandbox-v4";
+    private static final String SCHEMA = "jreferee-sandbox-v5";
+    private static final String SOURCE_SCHEMA = "jreferee-sandbox-v4";
     private static final String ANNOTATION_SCHEMA = "jreferee-sandbox-v3";
     private static final String HISTORY_SCHEMA = "jreferee-sandbox-v2";
     private static final String LEGACY_SCHEMA = "jreferee-sandbox-v1";
@@ -46,6 +47,7 @@ public final class Sandbox {
     private GameHistory history;
     private GameHistory sourceHistory;
     private int branchTurn = -1;
+    private BranchOrigin branchOrigin;
     private MoveNotes annotations;
     private MoveNotes.Content savedAnnotations;
     private GameHistory savedHistory;
@@ -91,6 +93,16 @@ public final class Sandbox {
         return sandbox;
     }
 
+    public static Sandbox branch(String title, GameHistory source, MoveNotes.Content notes, BranchOrigin origin) {
+        Objects.requireNonNull(origin);
+        if (!origin.matches(source))
+            throw new IllegalArgumentException("The branch source phase has changed.");
+        Sandbox sandbox = duplicate(title, source, notes);
+        sandbox.editFrom(origin.turn());
+        sandbox.branchOrigin = origin;
+        return sandbox;
+    }
+
     public static Sandbox create(String title, GameHistory.Position position) {
         return new Sandbox(UUID.randomUUID(), title, position);
     }
@@ -112,6 +124,7 @@ public final class Sandbox {
     public String title() { return title; }
     public GameHistory history() { return history; }
     public Path file() { return file; }
+    public Optional<BranchOrigin> branchOrigin() { return Optional.ofNullable(branchOrigin); }
     public MoveNotes annotations() { return annotations; }
     public boolean annotationsDirty() { return !annotations.content().equals(savedAnnotations); }
     public boolean dirty() {
@@ -126,6 +139,8 @@ public final class Sandbox {
 
     /** Starts a new continuation, retaining the prefix and its annotations. */
     public void editFrom(int turn) {
+        if (branchOrigin != null)
+            throw new IllegalArgumentException("Create a new branch to continue from another phase.");
         if (turn < 0 || turn >= history.positions().size())
             throw new IllegalArgumentException("Choose a recorded phase.");
         GameHistory.Position selected = history.positions().get(turn);
@@ -242,7 +257,7 @@ public final class Sandbox {
 
     public String prompt() {
         if (!editable())
-            return "Select a phase, then choose Edit from this phase to start a continuation.";
+            return "Select a phase, then choose New branch from this phase to start a continuation.";
         if (isRetreat())
             return origin == null ? "Click a dislodged unit, then its destination; click it again to disband."
                     : DiplomacyText.unitText(unitAt(origin), origin)
@@ -529,7 +544,7 @@ public final class Sandbox {
 
     private void requireEditable() {
         if (!editable())
-            throw new IllegalArgumentException("Choose Edit from this phase before entering or adjudicating orders.");
+            throw new IllegalArgumentException("Create a new branch before entering or adjudicating orders.");
     }
 
     public void adjudicate() {
@@ -582,7 +597,8 @@ public final class Sandbox {
         String title = JSON.string(root.get("title"), "$.title");
         Sandbox sandbox;
         int firstReplay = 0;
-        if (SCHEMA.equals(root.get("schema")) && root.get("sourceHistory") != null) {
+        boolean hasSource = SCHEMA.equals(root.get("schema")) || SOURCE_SCHEMA.equals(root.get("schema"));
+        if (hasSource && root.get("sourceHistory") != null) {
             GameHistory source = GameHistoryJson.read(json(JSON.object(root.get("sourceHistory"), "$.sourceHistory")));
             sandbox = new Sandbox(id, title, source);
             firstReplay = JSON.integer(root.get("branchTurn"), "$.branchTurn");
@@ -622,8 +638,22 @@ public final class Sandbox {
                 throw new IllegalArgumentException("Sandbox replay differs at phase " + (index + 1)
                         + "; its saved position or results cannot be reproduced.");
         }
-        if (SCHEMA.equals(root.get("schema")) || ANNOTATION_SCHEMA.equals(root.get("schema")))
+        if (hasSource || ANNOTATION_SCHEMA.equals(root.get("schema")))
             sandbox.annotations.replace(sandbox.annotations.decode(root.get("annotations")));
+        if (SCHEMA.equals(root.get("schema")) && JSON.required(root, "branchOrigin", "$") != null) {
+            var link = JSON.object(root.get("branchOrigin"), "$.branchOrigin");
+            BranchOrigin origin = new BranchOrigin(
+                    JSON.string(link.get("documentId"), "$.branchOrigin.documentId"),
+                    JSON.string(link.get("title"), "$.branchOrigin.title"),
+                    JSON.integer(link.get("turn"), "$.branchOrigin.turn"),
+                    new GameMoment(JSON.integer(link.get("year"), "$.branchOrigin.year"),
+                            GamePhase.valueOf(JSON.string(link.get("phase"), "$.branchOrigin.phase"))),
+                    JSON.string(link.get("fingerprint"), "$.branchOrigin.fingerprint"));
+            if (origin.documentId().equals("sandbox:" + id) || origin.turn() != sandbox.branchTurn
+                    || sandbox.sourceHistory == null || !origin.matches(sandbox.sourceHistory))
+                throw new IllegalArgumentException("The branch link does not match its saved source phase.");
+            sandbox.branchOrigin = origin;
+        }
         sandbox.file = path.toAbsolutePath().normalize();
         sandbox.rememberSavedContent();
         return sandbox;
@@ -638,7 +668,8 @@ public final class Sandbox {
             throw new IOException("Sandbox files must be at most 4 MiB.");
         String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var root = JSON.object(JsonReader.read(text), "$");
-        if (!SCHEMA.equals(root.get("schema")) && !ANNOTATION_SCHEMA.equals(root.get("schema"))
+        if (!SCHEMA.equals(root.get("schema")) && !SOURCE_SCHEMA.equals(root.get("schema"))
+                && !ANNOTATION_SCHEMA.equals(root.get("schema"))
                 && !HISTORY_SCHEMA.equals(root.get("schema"))
                 && !LEGACY_SCHEMA.equals(root.get("schema")))
             throw new IllegalArgumentException("Expected an editable .sandbox.json file.");
@@ -656,6 +687,10 @@ public final class Sandbox {
                 "history", JsonReader.read(GameHistoryJson.write(history)),
                 "sourceHistory", sourceHistory == null ? null : JsonReader.read(GameHistoryJson.write(sourceHistory)),
                 "branchTurn", branchTurn,
+                "branchOrigin", branchOrigin == null ? null : object(
+                        "documentId", branchOrigin.documentId(), "title", branchOrigin.title(),
+                        "turn", branchOrigin.turn(), "year", branchOrigin.moment().year(),
+                        "phase", branchOrigin.moment().gamePhase().name(), "fingerprint", branchOrigin.fingerprint()),
                 "annotations", annotations.encode())).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES)
             throw new IOException("Sandbox files must be at most 4 MiB.");

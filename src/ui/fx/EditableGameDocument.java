@@ -27,7 +27,6 @@ public interface EditableGameDocument extends GameDocument {
     boolean removeOrder(GameHistory.Submission order);
     List<GameHistory.Submission> buildOptions(Province province);
     boolean submit(GameHistory.Submission order);
-    void editFrom(int turn);
     String adjudicationSummary();
     void adjudicate();
     String export(Path database) throws IOException, SQLException;
@@ -36,8 +35,19 @@ public interface EditableGameDocument extends GameDocument {
         return editable() && turn == history().positions().size() - 1;
     }
 
-    default boolean canBranch(int turn) {
-        return !canEdit(turn) && history().positions().get(turn).board() != null;
+    @Override default boolean canBranch(int turn) {
+        if (turn < 0 || turn >= history().positions().size())
+            return false;
+        var phase = history().positions().get(turn);
+        return phase.board() != null
+                && (!phase.moment().gamePhase().isRetreat() || phase.dislodgementsKnown());
+    }
+
+    @Override default EditableGameDocument branch(String title, int turn) {
+        if (!canBranch(turn))
+            throw new IllegalArgumentException("Choose a phase with an available board and known dislodgements.");
+        return new SandboxDocument(Sandbox.branch(title, history(), annotations().content(),
+                BranchOrigin.capture(this, turn)));
     }
 
     default GameHistory.Position position() { return history().positions().getLast(); }

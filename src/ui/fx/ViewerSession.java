@@ -4,7 +4,6 @@ import java.util.*;
 
 /** Owns open documents and navigation state without retaining UI nodes. */
 public final class ViewerSession {
-
     private static final class OpenDocument {
         final GameDocument document;
         int turn;
@@ -39,6 +38,15 @@ public final class ViewerSession {
 
     public Optional<GameDocument> selected() { return Optional.ofNullable(selected); }
 
+    public Optional<GameDocument> branchSource(GameDocument branch) {
+        return branch.branchOrigin().flatMap(origin -> find(origin.documentId()).filter(origin::matches));
+    }
+
+    public List<GameDocument> branchesFrom(GameDocument source, int turn) {
+        return documents().stream().filter(document -> document.branchOrigin()
+                .filter(origin -> origin.turn() == turn && origin.matches(source)).isPresent()).toList();
+    }
+
     public int turn(GameDocument document) {
         OpenDocument open = requireOpen(document);
         open.turn = Math.min(open.turn, document.history().positions().size() - 1);
@@ -69,5 +77,4 @@ public final class ViewerSession {
             throw new IllegalArgumentException("Document is not open in this session.");
         return open;
     }
-
 }

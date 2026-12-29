@@ -4,6 +4,7 @@ import domain.Nation;
 import domain.OrderType;
 import domain.Province;
 import domain.UnitType;
+import game.GameMoment;
 import game.record.GameHistory;
 import io.catalog.CatalogSearch;
 import javafx.animation.KeyFrame;
@@ -100,7 +101,8 @@ public final class DipToolViewer extends Application {
     private record GameEntry(GameDocument document) implements Entry {
         @Override public String label() {
             return document.title() + (document instanceof EditableGameDocument
-                    ? (document.dirty() ? " *" : "") + " [sandbox]" : "");
+                    ? (document.dirty() ? " *" : "")
+                    + (document.branchOrigin().isPresent() ? " [branch]" : " [sandbox]") : "");
         }
         @Override public String toString() { return label(); }
     }
@@ -160,6 +162,7 @@ public final class DipToolViewer extends Application {
     private final BooleanProperty sandboxAvailable = new SimpleBooleanProperty();
     private final BooleanProperty sandboxEditable = new SimpleBooleanProperty();
     private final BooleanProperty canBranch = new SimpleBooleanProperty();
+    private final BooleanProperty hasBranchSource = new SimpleBooleanProperty();
     private final BooleanProperty canDuplicate = new SimpleBooleanProperty();
     private final BooleanProperty gameAvailable = new SimpleBooleanProperty();
     private boolean updatingTree;
@@ -244,12 +247,33 @@ public final class DipToolViewer extends Application {
         tree.setId("games");
         tree.setCellFactory(view -> new TreeCell<>() {
             private final MenuItem close = new MenuItem("Close game");
-            private final ContextMenu menu = new ContextMenu(close);
+            private final MenuItem branch = new MenuItem("New branch from this phase...");
+            private final MenuItem source = new MenuItem("Go to source phase");
+            private final Menu alternatives = new Menu("Branches from this phase");
+            private final ContextMenu menu = new ContextMenu(close, new SeparatorMenuItem(),
+                    branch, source, alternatives);
             private TreeItem<Entry> closing;
             {
                 close.setId("game-close");
                 close.disableProperty().bind(busy);
-                menu.setOnShowing(event -> closing = gameItem(getTreeItem()));
+                branch.setId("game-new-branch");
+                source.setId("game-branch-source");
+                alternatives.setId("game-branches");
+                menu.setOnShowing(event -> {
+                    closing = gameItem(getTreeItem());
+                    branch.setDisable(true);
+                    source.setDisable(true);
+                    alternatives.getItems().clear();
+                    if (closing != null && closing.getValue() instanceof GameEntry game) {
+                        GameDocument document = game.document();
+                        int turn = getItem() instanceof PhaseEntry phase ? phase.index() : session.turn(document);
+                        branch.setDisable(busy.get() || !document.canBranch(turn));
+                        branch.setOnAction(action -> newBranch(document, turn));
+                        source.setDisable(busy.get() || document.branchOrigin().isEmpty());
+                        source.setOnAction(action -> goToBranchSource(document));
+                        populateBranches(alternatives, document, turn);
+                    }
+                });
                 close.setOnAction(event -> {
                     TreeItem<Entry> target = closing;
                     closing = null;
@@ -264,6 +288,9 @@ public final class DipToolViewer extends Application {
                 super.updateItem(entry, empty);
                 setText(empty || entry == null ? null : entry.label());
                 setGraphic(empty || getTreeItem() == null ? null : getTreeItem().getGraphic());
+                setTooltip(!empty && entry instanceof GameEntry game
+                        ? game.document().branchOrigin().map(origin -> new Tooltip(branchDescription(origin)))
+                        .orElse(null) : null);
                 setContextMenu(empty || gameItem(getTreeItem()) == null ? null : menu);
             }
         });
@@ -332,7 +359,7 @@ public final class DipToolViewer extends Application {
         CheckBox arrows = new CheckBox("Order arrows");
         arrows.setSelected(true);
         arrows.setTooltip(new Tooltip("Submitted moves, retreats, supports and convoys; "
-                + "arrows do not imply success."));
+                + "build and disband markers. Order graphics do not imply success."));
         arrows.selectedProperty().addListener((observable, old, value) -> map.showArrows(value));
         CheckBox labels = new CheckBox("Labels");
         labels.setSelected(true);
@@ -364,18 +391,22 @@ public final class DipToolViewer extends Application {
         MenuItem initial = new MenuItem("New blank sandbox (1901)");
         initial.setOnAction(event -> addInitialPosition());
         initial.disableProperty().bind(busy);
-        MenuItem fromPosition = new MenuItem("Sandbox from current position");
-        fromPosition.setId("sandbox-from-position");
-        fromPosition.disableProperty().bind(busy.or(gameAvailable.not()));
-        fromPosition.setOnAction(event -> newSandbox(position()));
         MenuItem duplicate = new MenuItem("Duplicate as sandbox");
         duplicate.setId("sandbox-duplicate");
         duplicate.disableProperty().bind(canDuplicate.not().or(busy));
         duplicate.setOnAction(event -> duplicateAsSandbox());
-        MenuItem editFrom = new MenuItem("Edit from this phase...");
-        editFrom.setId("sandbox-edit-from");
+        MenuItem editFrom = new MenuItem("New branch from this phase...");
+        editFrom.setId("sandbox-branch");
         editFrom.disableProperty().bind(canBranch.not().or(busy));
-        editFrom.setOnAction(event -> editSandboxFromPhase());
+        editFrom.setOnAction(event -> newBranch(activeDocument(), currentIndex()));
+        MenuItem sourcePhase = new MenuItem("Go to source phase");
+        sourcePhase.setId("sandbox-branch-source");
+        sourcePhase.disableProperty().bind(hasBranchSource.not().or(busy));
+        sourcePhase.setOnAction(event -> goToBranchSource(activeDocument()));
+        Menu alternatives = new Menu("Branches from this phase");
+        alternatives.setId("sandbox-branches");
+        alternatives.disableProperty().bind(gameAvailable.not().or(busy));
+        alternatives.setOnShowing(event -> populateBranches(alternatives, activeDocument(), currentIndex()));
         MenuItem openSandbox = new MenuItem("Open sandbox...");
         openSandbox.setId("sandbox-open");
         openSandbox.disableProperty().bind(busy);
@@ -396,7 +427,7 @@ public final class DipToolViewer extends Application {
         Menu file = new Menu("File", null, openSandbox, saveSandbox, exportSandbox,
                 new SeparatorMenuItem(), databaseMenu, openMenu, new SeparatorMenuItem(),
                 saveBoardMenu, new SeparatorMenuItem(), exit);
-        Menu gameMenu = new Menu("Game", null, initial, fromPosition, duplicate, editFrom);
+        Menu gameMenu = new Menu("Game", null, initial, duplicate, editFrom, sourcePhase, alternatives);
         MenuItem adjudicate = new MenuItem("Adjudicate & next phase");
         adjudicate.setId("sandbox-adjudicate-menu");
         adjudicate.disableProperty().bind(sandboxEditable.not().or(busy));
@@ -481,7 +512,7 @@ public final class DipToolViewer extends Application {
         Button advance = button("Adjudicate & next phase", this::adjudicateSandbox);
         advance.setId("sandbox-adjudicate");
         advance.disableProperty().bind(adjudicate.disableProperty());
-        Button branch = button("Edit from this phase...", this::editSandboxFromPhase);
+        Button branch = button("New branch...", () -> newBranch(activeDocument(), currentIndex()));
         branch.setId("sandbox-edit-phase");
         branch.disableProperty().bind(editFrom.disableProperty());
         sandboxBar = new HBox(8, enterOrders, cancelOrder, clearOrder, branch, advance, sandboxHint);
@@ -745,15 +776,17 @@ public final class DipToolViewer extends Application {
                 current = null;
             if (document instanceof EditableGameDocument editable)
                 editable.cancel();
+            releaseBranches(game.getChildren());
             parent.getChildren().remove(game);
             if (parent.getValue() instanceof ArchiveEntry archive
                     && Objects.equals(archive.selectedSource, sourceId(game.getValue())))
                 archive.selectedSource = null;
             if (lastView)
                 session.close(document);
-            if (parent != rootItem && parent.getChildren().isEmpty()) {
+            if (parent.getValue() instanceof ArchiveEntry && parent.getChildren().isEmpty()) {
                 rootItem.getChildren().remove(parent);
             }
+            placeBranches();
             if (displayed) {
                 clearDisplay();
                 TreeItem<Entry> replacement = loadedGame(rootItem);
@@ -826,21 +859,67 @@ public final class DipToolViewer extends Application {
                 new Rectangle(11, 9, Color.DARKGREEN));
         populatePhases(game, document);
         rootItem.getChildren().add(game);
+        placeBranches();
         game.setExpanded(true);
         tree.getSelectionModel().select(game.getChildren().getFirst());
     }
 
     private List<TreeItem<Entry>> documentItems(GameDocument document) {
         List<TreeItem<Entry>> result = new ArrayList<>();
-        for (var item : rootItem.getChildren()) {
+        collectDocumentItems(rootItem, document, result);
+        return result;
+    }
+
+    private static void collectDocumentItems(TreeItem<Entry> parent, GameDocument document,
+                                             List<TreeItem<Entry>> result) {
+        for (var item : parent.getChildren()) {
             if (item.getValue() instanceof GameEntry game && game.document() == document)
                 result.add(item);
-            else if (item.getValue() instanceof ArchiveEntry)
-                for (var child : item.getChildren())
-                    if (child.getValue() instanceof GameEntry game && game.document() == document)
-                        result.add(child);
+            collectDocumentItems(item, document, result);
         }
-        return result;
+    }
+
+    private void releaseBranches(Collection<TreeItem<Entry>> phases) {
+        for (var phase : phases) {
+            var branches = List.copyOf(phase.getChildren());
+            phase.getChildren().clear();
+            rootItem.getChildren().addAll(branches);
+        }
+    }
+
+    /** Reuses game and phase nodes so moving a branch preserves its open state. */
+    private void placeBranches() {
+        boolean updating = updatingTree;
+        TreeItem<Entry> selection = tree.getSelectionModel().getSelectedItem();
+        updatingTree = true;
+        try {
+            for (GameDocument document : session.documents()) {
+                if (document.branchOrigin().isEmpty())
+                    continue;
+                var items = documentItems(document);
+                if (items.isEmpty())
+                    continue;
+                TreeItem<Entry> parent = session.branchSource(document)
+                        .map(this::documentItems).filter(sources -> !sources.isEmpty())
+                        .map(sources -> sources.getFirst().getChildren()
+                                .get(document.branchOrigin().orElseThrow().turn()))
+                        .orElse(rootItem);
+                for (var item : items) {
+                    if (item.getParent() == parent)
+                        continue;
+                    for (var ancestor = parent; ancestor != null; ancestor = ancestor.getParent())
+                        if (ancestor == item)
+                            throw new IllegalArgumentException("A branch cannot contain its own source game.");
+                    if (item.getParent() != null)
+                        item.getParent().getChildren().remove(item);
+                    parent.getChildren().add(item);
+                }
+            }
+            if (selection != null && (selection == rootItem || selection.getParent() != null))
+                tree.getSelectionModel().select(selection);
+        } finally {
+            updatingTree = updating;
+        }
     }
 
     private void populatePhases(TreeItem<Entry> game, GameDocument document) {
@@ -943,6 +1022,7 @@ public final class DipToolViewer extends Application {
                     item.getValue().label(), history, sourceId(item.getValue())));
             item.setValue(new GameEntry(document));
             populatePhases(item, document);
+            placeBranches();
             item.setExpanded(true);
             tree.getSelectionModel().select(item.getChildren().get(session.turn(document)));
         });
@@ -976,54 +1056,85 @@ public final class DipToolViewer extends Application {
             Sandbox copy = Sandbox.duplicate(title, activeDocument().history(), annotations.content());
             addSandbox(copy);
             go(turn);
-            status.setText("Copied the complete game and annotations. Choose Edit from this phase to start editing.");
+            status.setText("Copied the complete game and annotations. Choose New branch from this phase to start editing.");
         } catch (IllegalArgumentException exception) {
             failure("Unable to duplicate game", exception);
         }
     }
 
-    private void editSandboxFromPhase() {
-        EditableGameDocument sandbox = activeSandbox();
-        if (sandbox == null || !canBranch.get() || busy.get())
+    private void newBranch(GameDocument source, int turn) {
+        if (source == null || !source.canBranch(turn) || busy.get())
             return;
         pause();
-        int turn = currentIndex();
-        int later = turnCount() - turn - 1;
-        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
-                "Keep this phase's submitted orders and earlier history. "
-                        + later + " later phase(s) and their annotations will be removed from this sandbox. "
-                        + "The original game is unchanged."
-                        + (position().ordersKnown() ? "" : "\nSubmitted orders are unavailable for this phase; "
-                                + "its editable order list will start empty."),
-                ButtonType.OK, ButtonType.CANCEL);
-        confirm.initOwner(stage);
-        confirm.setHeaderText("Edit from " + turnLabel(position()) + "?");
-        if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK)
-            return;
-        background("Preparing editable phase", () -> {
-            sandbox.editFrom(turn);
-            return sandbox;
-        }, edited -> {
-            enterOrders.setSelected(true);
-            sandboxChanged(edited);
-        });
+        String base = source.title().substring(0, Math.min(source.title().length(), 160));
+        TextInputDialog dialog = new TextInputDialog(base + " - alternative");
+        dialog.initOwner(stage);
+        dialog.setTitle("New sandbox branch");
+        dialog.setHeaderText("Branch from " + turnLabel(source.history().positions().get(turn))
+                + "\nThe source game and all its later phases will be preserved."
+                + (source.history().positions().get(turn).ordersKnown() ? ""
+                : "\nSubmitted orders are unavailable; the branch will start with an empty order list."));
+        dialog.setContentText("Branch name (1-200 characters):");
+        dialog.getDialogPane().lookupButton(ButtonType.OK).disableProperty().bind(
+                Bindings.createBooleanBinding(() -> dialog.getEditor().getText().isBlank()
+                                || dialog.getEditor().getText().strip().length() > 200,
+                        dialog.getEditor().textProperty()));
+        dialog.showAndWait().ifPresent(name -> background("Preparing branch",
+                () -> source.branch(name, turn), this::addSandboxDocument));
     }
 
-    private void newSandbox(GameHistory.Position position) {
-        try {
-            addSandbox(Sandbox.create("Sandbox " + (++sandboxNumber), position));
-        } catch (IllegalArgumentException exception) {
-            failure("Unable to create sandbox", exception);
+    private void populateBranches(Menu menu, GameDocument source, int turn) {
+        menu.getItems().clear();
+        for (GameDocument branch : session.branchesFrom(source, turn)) {
+            MenuItem item = new MenuItem(branch.title());
+            item.setOnAction(event -> selectDocumentPhase(branch, branch.branchOrigin().orElseThrow().turn()));
+            menu.getItems().add(item);
+        }
+        if (menu.getItems().isEmpty()) {
+            MenuItem empty = new MenuItem("No open branches from this phase");
+            empty.setDisable(true);
+            menu.getItems().add(empty);
         }
     }
 
+    private void goToBranchSource(GameDocument branch) {
+        var source = session.branchSource(branch);
+        if (source.isPresent())
+            selectDocumentPhase(source.get(), branch.branchOrigin().orElseThrow().turn());
+        else
+            failure("Source phase is unavailable", new IllegalArgumentException(
+                    "Open the original game or sandbox to follow this link. "
+                            + "Its history through the source phase must match the saved branch origin."));
+    }
+
+    private void selectDocumentPhase(GameDocument document, int turn) {
+        pause();
+        TreeItem<Entry> game = documentItems(document).getFirst();
+        for (var item = game; item != null; item = item.getParent())
+            item.setExpanded(true);
+        TreeItem<Entry> phase = game.getChildren().get(turn);
+        if (tree.getSelectionModel().getSelectedItem() == phase)
+            display(phase);
+        else
+            tree.getSelectionModel().select(phase);
+    }
+
+    private static String branchDescription(BranchOrigin origin) {
+        return "Branch from " + origin.title() + " / " + turnLabel(origin.moment())
+                + " (phase " + (origin.turn() + 1) + ")";
+    }
+
     public void addSandbox(Sandbox sandbox) {
+        addSandboxDocument(new SandboxDocument(sandbox));
+    }
+
+    private void addSandboxDocument(EditableGameDocument sandbox) {
         if (!Platform.isFxApplicationThread())
             throw new IllegalStateException("addSandbox must run on the FX application thread");
-        GameDocument document = session.open(new SandboxDocument(sandbox));
+        GameDocument document = session.open(sandbox);
         var existing = documentItems(document);
         if (!existing.isEmpty()) {
-            tree.getSelectionModel().select(existing.getFirst().getChildren().getLast());
+            selectDocumentPhase(document, document.history().positions().size() - 1);
             status.setText("This sandbox is already open; its current edits were retained.");
             return;
         }
@@ -1032,9 +1143,9 @@ public final class DipToolViewer extends Application {
                 new Rectangle(11, 9, Color.DARKORANGE));
         populatePhases(game, document);
         rootItem.getChildren().add(game);
-        game.setExpanded(true);
+        placeBranches();
         enterOrders.setSelected(true);
-        tree.getSelectionModel().select(game.getChildren().getLast());
+        selectDocumentPhase(document, document.history().positions().size() - 1);
     }
 
     private void documentChanged(GameDocument document) {
@@ -1051,15 +1162,16 @@ public final class DipToolViewer extends Application {
         sandboxAvailable.set(sandbox != null);
         sandboxEditable.set(editableSandbox() != null);
         canDuplicate.set(current != null && sandbox == null);
-        canBranch.set(sandbox != null && sandbox.canBranch(currentIndex()));
+        canBranch.set(activeDocument() != null && activeDocument().canBranch(currentIndex()));
+        hasBranchSource.set(activeDocument() != null && activeDocument().branchOrigin().isPresent());
         boolean editing = sandboxEditable.get() && enterOrders.isSelected() && !busy.get();
         map.setOrderInput(editing ? this::inputSandboxOrder : null);
         map.showInputSelection(editing ? sandbox.origin() : null);
         sandboxHint.setStyle("");
         sandboxHint.setText(sandbox == null ? "" : !sandboxEditable.get()
                 ? sandbox.editable()
-                    ? "Recorded phase. Edit from here, or use Last (>|) to return to the current phase."
-                    : sandbox.prompt()
+                ? "Recorded phase. Create a new branch, or use Last (>|) to return to the current phase."
+                : sandbox.prompt()
                 : editing ? sandbox.prompt()
                 : "Order entry is off. Select units or order rows to attach annotations.");
     }
@@ -1142,8 +1254,10 @@ public final class DipToolViewer extends Application {
         int count = sandbox.history().positions().size();
         updatingTree = true;
         try {
-            if (game.getChildren().size() > count)
+            if (game.getChildren().size() > count) {
+                releaseBranches(game.getChildren().subList(count, game.getChildren().size()));
                 game.getChildren().remove(count, game.getChildren().size());
+            }
             for (int index = 0; index < count; index++) {
                 var entry = new PhaseEntry(sandbox, index);
                 if (index < game.getChildren().size())
@@ -1151,6 +1265,7 @@ public final class DipToolViewer extends Application {
                 else
                     game.getChildren().add(new TreeItem<>(entry, new Rectangle(11, 9, Color.ROYALBLUE)));
             }
+            placeBranches();
         } finally {
             updatingTree = false;
         }
@@ -1283,7 +1398,8 @@ public final class DipToolViewer extends Application {
                 ? "No submitted orders." : "Orders are unavailable for this position."));
         unavailable.setText(position.board() == null ? "Board unavailable\n" + position.boardError() : "");
         unavailable.setVisible(position.board() == null);
-        positionText.setText(describe(position));
+        positionText.setText(activeDocument().branchOrigin()
+                .map(origin -> branchDescription(origin) + "\n\n").orElse("") + describe(position));
         first.setDisable(currentIndex() == 0);
         previous.setDisable(currentIndex() == 0);
         next.setDisable(currentIndex() == turnCount() - 1);
@@ -1358,7 +1474,7 @@ public final class DipToolViewer extends Application {
         Boolean successful = result.successful();
         String verdict = successful == null
                 ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
-                        ? "NOTE" : "UNREPORTED")
+                ? "NOTE" : "UNREPORTED")
                 : successful ? "SUCCESS" : "FAILED";
         return verdict + " - " + Objects.toString(result.reason(), "No reason supplied")
                 .replace("\r\n", "\n").replace('\r', '\n');
@@ -1589,15 +1705,18 @@ public final class DipToolViewer extends Application {
     }
 
     private static String turnLabel(GameHistory.Position position) {
-        String phase = switch (position.moment().gamePhase()) {
+        return turnLabel(position.moment()) + (position.terminal() ? " [final]" : "");
+    }
+
+    private static String turnLabel(GameMoment moment) {
+        String phase = switch (moment.gamePhase()) {
             case SPRING_MOVEMENT -> "Spring %d Movement";
             case SPRING_RETREAT -> "Spring %d Retreat";
             case FALL_MOVEMENT -> "Fall %d Movement";
             case FALL_RETREAT -> "Fall %d Retreat";
             case WINTER_ADJUSTMENT -> "Winter %d Adjustment";
         };
-        return phase.formatted(position.moment().year())
-                + (position.terminal() ? " [final]" : "");
+        return phase.formatted(moment.year());
     }
 
     private static String submissionText(GameHistory.Submission order) {
