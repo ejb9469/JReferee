@@ -12,7 +12,6 @@ import java.util.List;
 
 /** Order-entry and continuation capabilities of an editable game document. */
 public interface EditableGameDocument extends GameDocument {
-
     boolean editable();
     boolean isRetreat();
     boolean isAdjustment();
@@ -36,7 +35,7 @@ public interface EditableGameDocument extends GameDocument {
     }
 
     @Override default boolean canBranch(int turn) {
-        if (turn < 0 || turn >= history().positions().size())
+        if (turn < firstTurn() || turn >= history().positions().size())
             return false;
         var phase = history().positions().get(turn);
         return phase.board() != null
@@ -51,5 +50,4 @@ public interface EditableGameDocument extends GameDocument {
     }
 
     default GameHistory.Position position() { return history().positions().getLast(); }
-
 }

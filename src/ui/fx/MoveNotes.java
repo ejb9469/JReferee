@@ -391,13 +391,20 @@ public final class MoveNotes {
     }
 
     Map<String, Object> encode() {
-        return object("schema", SCHEMA, "gameId", gameId, "historySha256", fingerprint,
-                "gameNote", gameNote,
+        var result = object("schema", SCHEMA, "gameId", gameId, "historySha256", fingerprint);
+        result.putAll(contentState());
+        return result;
+    }
+
+    String contentKey() { return json(contentState()); }
+
+    private Map<String, Object> contentState() {
+        return object("gameNote", gameNote,
                 "phaseNotes", phaseNotes.entrySet().stream().map(entry ->
                         object("turn", entry.getKey(), "text", entry.getValue())).toList(),
                 "notes", notes.stream().map(note -> object("id", note.id().toString(),
                         "turn", note.turn(), "orders", note.orders(), "text", note.text())).toList(),
-                "marks", marks().stream().map(mark -> object("turn", mark.turn(),
+                "marks", content().marks().stream().map(mark -> object("turn", mark.turn(),
                         "order", mark.order(), "symbol", mark.symbol().text())).toList());
     }
 

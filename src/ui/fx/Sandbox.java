@@ -31,6 +31,7 @@ import static io.training.SelfPlayFiles.object;
 
 /** An editable current phase with a replayable history of adjudicated orders. */
 public final class Sandbox {
+
     private static final String SCHEMA = "jreferee-sandbox-v5";
     private static final String SOURCE_SCHEMA = "jreferee-sandbox-v4";
     private static final String ANNOTATION_SCHEMA = "jreferee-sandbox-v3";
@@ -49,7 +50,7 @@ public final class Sandbox {
     private int branchTurn = -1;
     private BranchOrigin branchOrigin;
     private MoveNotes annotations;
-    private MoveNotes.Content savedAnnotations;
+    private String savedAnnotations;
     private GameHistory savedHistory;
     private GameHistory savedSourceHistory;
     private int savedBranchTurn;
@@ -69,7 +70,7 @@ public final class Sandbox {
                 initial.moment(), initial.board(), List.of(), List.of(), Map.of(),
                 true, true, false, initial.reportedCenters(), null)));
         annotations = new MoveNotes(history, "sandbox:" + id);
-        savedAnnotations = annotations.content();
+        savedAnnotations = annotations.contentKey();
     }
 
     private Sandbox(UUID id, String title) {
@@ -84,7 +85,7 @@ public final class Sandbox {
         sourceHistory = Objects.requireNonNull(source);
         history = source;
         annotations = new MoveNotes(history, "sandbox:" + id);
-        savedAnnotations = annotations.content();
+        savedAnnotations = annotations.contentKey();
     }
 
     public static Sandbox duplicate(String title, GameHistory source, MoveNotes.Content notes) {
@@ -117,7 +118,7 @@ public final class Sandbox {
         savedHistory = history;
         savedSourceHistory = sourceHistory;
         savedBranchTurn = branchTurn;
-        savedAnnotations = annotations.content();
+        savedAnnotations = annotations.contentKey();
     }
 
     public UUID id() { return id; }
@@ -126,7 +127,7 @@ public final class Sandbox {
     public Path file() { return file; }
     public Optional<BranchOrigin> branchOrigin() { return Optional.ofNullable(branchOrigin); }
     public MoveNotes annotations() { return annotations; }
-    public boolean annotationsDirty() { return !annotations.content().equals(savedAnnotations); }
+    public boolean annotationsDirty() { return !annotations.contentKey().equals(savedAnnotations); }
     public boolean dirty() {
         return !history.equals(savedHistory) || !Objects.equals(sourceHistory, savedSourceHistory)
                 || branchTurn != savedBranchTurn || annotationsDirty();
@@ -586,7 +587,13 @@ public final class Sandbox {
     }
 
     public static Sandbox read(Path path) throws IOException {
-        var root = readDocument(path);
+        Sandbox sandbox = decode(readDocument(path));
+        sandbox.file = path.toAbsolutePath().normalize();
+        return sandbox;
+    }
+
+    private static Sandbox decode(Map<String, Object> root) {
+        checkSchema(root);
         var saved = GameHistoryJson.read(json(JSON.object(root.get("history"), "$.history")));
         boolean legacy = LEGACY_SCHEMA.equals(root.get("schema"));
         if (saved.positions().isEmpty() || legacy && saved.positions().size() != 1)
@@ -654,7 +661,6 @@ public final class Sandbox {
                 throw new IllegalArgumentException("The branch link does not match its saved source phase.");
             sandbox.branchOrigin = origin;
         }
-        sandbox.file = path.toAbsolutePath().normalize();
         sandbox.rememberSavedContent();
         return sandbox;
     }
@@ -668,12 +674,50 @@ public final class Sandbox {
             throw new IOException("Sandbox files must be at most 4 MiB.");
         String text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
         var root = JSON.object(JsonReader.read(text), "$");
+        checkSchema(root);
+        return root;
+    }
+
+    private static void checkSchema(Map<String, Object> root) {
         if (!SCHEMA.equals(root.get("schema")) && !SOURCE_SCHEMA.equals(root.get("schema"))
                 && !ANNOTATION_SCHEMA.equals(root.get("schema"))
                 && !HISTORY_SCHEMA.equals(root.get("schema"))
                 && !LEGACY_SCHEMA.equals(root.get("schema")))
             throw new IllegalArgumentException("Expected an editable .sandbox.json file.");
-        return root;
+    }
+
+    private Map<String, Object> encode() {
+        return object("schema", SCHEMA, "engineRuleset", RULESET, "id", id.toString(), "title", title,
+                "history", JsonReader.read(GameHistoryJson.write(history)),
+                "sourceHistory", sourceHistory == null ? null : JsonReader.read(GameHistoryJson.write(sourceHistory)),
+                "branchTurn", branchTurn,
+                "branchOrigin", branchOrigin == null ? null : object(
+                        "documentId", branchOrigin.documentId(), "title", branchOrigin.title(),
+                        "turn", branchOrigin.turn(), "year", branchOrigin.moment().year(),
+                        "phase", branchOrigin.moment().gamePhase().name(), "fingerprint", branchOrigin.fingerprint()),
+                "annotations", annotations.encode());
+    }
+
+    Map<String, Object> projectState() {
+        return object("content", encode(), "file", file == null ? null : file.toString(),
+                "savedHistory", savedHistory == null ? null : JsonReader.read(GameHistoryJson.write(savedHistory)),
+                "savedSourceHistory", savedSourceHistory == null ? null
+                        : JsonReader.read(GameHistoryJson.write(savedSourceHistory)),
+                "savedBranchTurn", savedBranchTurn, "savedAnnotations", savedAnnotations);
+    }
+
+    static Sandbox restoreProject(Object value) {
+        var state = JSON.object(value, "sandbox");
+        Sandbox sandbox = decode(JSON.object(state.get("content"), "sandbox.content"));
+        sandbox.file = ViewerProject.path(state.get("file"));
+        sandbox.savedHistory = state.get("savedHistory") == null ? null
+                : GameHistoryJson.read(json(state.get("savedHistory")));
+        sandbox.savedSourceHistory = state.get("savedSourceHistory") == null ? null
+                : GameHistoryJson.read(json(state.get("savedSourceHistory")));
+        sandbox.savedBranchTurn = JSON.integer(state.get("savedBranchTurn"), "sandbox.savedBranchTurn");
+        sandbox.savedAnnotations = JSON.string(state.get("savedAnnotations"), "sandbox.savedAnnotations");
+        JSON.object(JsonReader.read(sandbox.savedAnnotations), "sandbox.savedAnnotations");
+        return sandbox;
     }
 
     public void write(Path path) throws IOException {
@@ -683,15 +727,7 @@ public final class Sandbox {
         if (Files.exists(target, LinkOption.NOFOLLOW_LINKS)
                 && !id.toString().equals(readDocument(target).get("id")))
             throw new IOException("That file belongs to another sandbox. Choose a different filename.");
-        byte[] bytes = json(object("schema", SCHEMA, "engineRuleset", RULESET, "id", id.toString(), "title", title,
-                "history", JsonReader.read(GameHistoryJson.write(history)),
-                "sourceHistory", sourceHistory == null ? null : JsonReader.read(GameHistoryJson.write(sourceHistory)),
-                "branchTurn", branchTurn,
-                "branchOrigin", branchOrigin == null ? null : object(
-                        "documentId", branchOrigin.documentId(), "title", branchOrigin.title(),
-                        "turn", branchOrigin.turn(), "year", branchOrigin.moment().year(),
-                        "phase", branchOrigin.moment().gamePhase().name(), "fingerprint", branchOrigin.fingerprint()),
-                "annotations", annotations.encode())).getBytes(StandardCharsets.UTF_8);
+        byte[] bytes = json(encode()).getBytes(StandardCharsets.UTF_8);
         if (bytes.length > MAX_BYTES)
             throw new IOException("Sandbox files must be at most 4 MiB.");
         Path temporary = Files.createTempFile(target.getParent(), ".jreferee-sandbox-", ".tmp");
@@ -729,4 +765,5 @@ public final class Sandbox {
                     positions.size()).id().value().toString();
         }
     }
+
 }

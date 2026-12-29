@@ -11,6 +11,7 @@ import java.sql.SQLException;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.Map;
 
 /** Adapts the existing sandbox engine and file format to an open document. */
 public final class SandboxDocument implements EditableGameDocument {
@@ -32,6 +33,19 @@ public final class SandboxDocument implements EditableGameDocument {
     @Override public SaveKind saveKind() { return SaveKind.SANDBOX; }
     @Override public Optional<BranchOrigin> branchOrigin() { return sandbox.branchOrigin(); }
     @Override public void save(Path path) throws IOException { sandbox.write(path); }
+    @Override public Map<String, Object> projectState() {
+        return io.training.SelfPlayFiles.object("type", "sandbox", "sandbox", sandbox.projectState(),
+                "annotationFile", annotations.projectState());
+    }
+
+    static SandboxDocument restoreProject(Map<String, Object> state) {
+        var document = new SandboxDocument(Sandbox.restoreProject(state.get("sandbox")));
+        var notes = document.annotations().content();
+        document.annotations.restoreProject(state.get("annotationFile"));
+        if (!notes.equals(document.annotations().content()))
+            throw new IllegalArgumentException("Project sandbox and annotation content disagree.");
+        return document;
+    }
     @Override public boolean editable() { return sandbox.editable(); }
     @Override public boolean isRetreat() { return sandbox.isRetreat(); }
     @Override public boolean isAdjustment() { return sandbox.isAdjustment(); }

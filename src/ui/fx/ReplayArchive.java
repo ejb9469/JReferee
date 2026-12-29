@@ -25,6 +25,23 @@ public final class ReplayArchive {
 
     public record Item(String title, Path directory, String fingerprint) {}
 
+    public sealed interface Source permits LiveSource, SnapshotSource {
+        Item item();
+        GameHistory load() throws IOException;
+    }
+
+    public record LiveSource(ReplayArchive archive, Item item) implements Source {
+        @Override public GameHistory load() throws IOException { return archive.load(item); }
+    }
+
+    public record SnapshotSource(Item item, GameHistory history) implements Source {
+        public SnapshotSource {
+            Objects.requireNonNull(item);
+            Objects.requireNonNull(history);
+        }
+        @Override public GameHistory load() { return history; }
+    }
+
     private final Path root;
     private final List<Item> items;
     private final Map<Item, TrainingReplayLibrary.Game> trainingGames = new HashMap<>();

@@ -8,7 +8,10 @@ public final class ViewerSession {
         final GameDocument document;
         int turn;
 
-        OpenDocument(GameDocument document) { this.document = document; }
+        OpenDocument(GameDocument document) {
+            this.document = document;
+            turn = document.firstTurn();
+        }
     }
 
     private final Map<String, OpenDocument> documents = new LinkedHashMap<>();
@@ -39,23 +42,28 @@ public final class ViewerSession {
     public Optional<GameDocument> selected() { return Optional.ofNullable(selected); }
 
     public Optional<GameDocument> branchSource(GameDocument branch) {
-        return branch.branchOrigin().flatMap(origin -> find(origin.documentId()).filter(origin::matches));
+        return branch.branchOrigin().flatMap(origin -> find(origin.documentId())
+                .filter(source -> origin.turn() >= source.firstTurn() && origin.matches(source)));
     }
 
     public List<GameDocument> branchesFrom(GameDocument source, int turn) {
+        if (turn < source.firstTurn())
+            return List.of();
         return documents().stream().filter(document -> document.branchOrigin()
                 .filter(origin -> origin.turn() == turn && origin.matches(source)).isPresent()).toList();
     }
 
     public int turn(GameDocument document) {
         OpenDocument open = requireOpen(document);
-        open.turn = Math.min(open.turn, document.history().positions().size() - 1);
+        open.turn = Math.clamp(open.turn, document.firstTurn(), document.history().positions().size() - 1);
         return open.turn;
     }
 
     public void select(GameDocument document, int turn) {
         OpenDocument open = requireOpen(document);
         Objects.checkIndex(turn, document.history().positions().size());
+        if (turn < document.firstTurn())
+            throw new IllegalArgumentException("Choose a phase at or after this branch's source phase.");
         open.turn = turn;
         selected = document;
     }
