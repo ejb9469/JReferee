@@ -13,16 +13,23 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Map;
 import java.util.HashMap;
+import java.util.UUID;
 
 /** Adapts the existing sandbox engine and file format to an open document. */
 public final class SandboxDocument implements EditableGameDocument {
     private final Sandbox sandbox;
     private final AnnotationFile annotations;
     private final Map<Integer, SandboxDocument> editors = new HashMap<>();
+    private final Map<UUID, AnnotationFile.SaveBoundary> editorFiles = new HashMap<>();
 
     public SandboxDocument(Sandbox sandbox) {
+        this(sandbox, null);
+    }
+
+    private SandboxDocument(Sandbox sandbox, AnnotationFile.SaveBoundary boundary) {
         this.sandbox = Objects.requireNonNull(sandbox);
-        annotations = new AnnotationFile(sandbox::annotations);
+        annotations = boundary == null ? new AnnotationFile(sandbox::annotations)
+                : new AnnotationFile(sandbox::annotations, boundary);
     }
 
     @Override public String id() { return "sandbox:" + sandbox.id(); }
@@ -36,6 +43,14 @@ public final class SandboxDocument implements EditableGameDocument {
     @Override public SaveKind saveKind() { return SaveKind.SANDBOX; }
     @Override public Optional<BranchOrigin> branchOrigin() { return sandbox.branchOrigin(); }
     @Override public void save(Path path) throws IOException { sandbox.write(path); }
+    private record SavedEdit(SandboxDocument document, Sandbox.EditState state) implements EditState {
+        @Override public void restore() {
+            document.sandbox.restoreEditState(state);
+            document.editors.clear();
+        }
+    }
+    @Override public EditState editState() { return new SavedEdit(this, sandbox.editState()); }
+
     @Override public Map<String, Object> projectState() {
         return io.training.SelfPlayFiles.object("type", "sandbox", "sandbox", sandbox.projectState(),
                 "annotationFile", annotations.projectState());
@@ -54,7 +69,11 @@ public final class SandboxDocument implements EditableGameDocument {
 
     @Override public EditableGameDocument phaseView(int turn) {
         Sandbox draft = sandbox.phaseView(turn);
-        return draft == sandbox ? this : editors.computeIfAbsent(turn, key -> new SandboxDocument(draft));
+        return draft == sandbox ? this : editors.computeIfAbsent(turn, key -> {
+            var document = new SandboxDocument(draft, editorFiles.get(draft.id()));
+            editorFiles.put(draft.id(), document.annotations.saveBoundary());
+            return document;
+        });
     }
 
     @Override public EditableGameDocument editPhase(int turn) {

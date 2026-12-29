@@ -24,6 +24,7 @@ public final class MoveAnnotations extends VBox {
     private final Runnable pause;
     private final DocumentDialogs files;
     private final Consumer<GameDocument> documentChanged;
+    private Consumer<GameDocument> notesChanged;
     private final Consumer<Map<String, MoveNotes.Symbol>> symbolsChanged;
     private final ListView<MoveNotes.Note> list = new ListView<>();
     private final Label summary = new Label();
@@ -56,6 +57,7 @@ public final class MoveAnnotations extends VBox {
         this.pause = pause;
         this.files = Objects.requireNonNull(files);
         this.documentChanged = Objects.requireNonNull(documentChanged);
+        notesChanged = this.documentChanged;
         this.symbolsChanged = Objects.requireNonNull(symbolsChanged);
         setId("move-annotations");
         setPadding(new Insets(8));
@@ -173,7 +175,7 @@ public final class MoveAnnotations extends VBox {
             boolean changed = phase ? document.annotations().setPhaseNote(turn, text)
                     : document.annotations().setGameNote(text);
             if (changed) {
-                changed();
+                notesChanged.accept(document);
                 refreshSummary();
             }
         });
@@ -187,6 +189,36 @@ public final class MoveAnnotations extends VBox {
     }
 
     public ReadOnlyStringProperty tabTitleProperty() { return tabTitle; }
+
+    public void setOnNotesChanged(Consumer<GameDocument> changed) {
+        notesChanged = Objects.requireNonNull(changed);
+    }
+
+    public void setUndoActions(Runnable undo, Runnable redo, Runnable selectionChanged,
+                               ObservableBooleanValue canUndo, ObservableBooleanValue canRedo) {
+        for (TextArea editor : List.of(gameNotes, phaseNotes)) {
+            editor.anchorProperty().addListener(observable -> selectionChanged.run());
+            editor.caretPositionProperty().addListener(observable -> selectionChanged.run());
+            MenuItem undoItem = new MenuItem("Undo");
+            MenuItem redoItem = new MenuItem("Redo");
+            undoItem.disableProperty().bind(Bindings.not(canUndo).or(busy));
+            redoItem.disableProperty().bind(Bindings.not(canRedo).or(busy));
+            undoItem.setOnAction(event -> undo.run());
+            redoItem.setOnAction(event -> redo.run());
+            MenuItem cut = new MenuItem("Cut"), copy = new MenuItem("Copy"), paste = new MenuItem("Paste");
+            MenuItem all = new MenuItem("Select all");
+            cut.setOnAction(event -> editor.cut());
+            copy.setOnAction(event -> editor.copy());
+            paste.setOnAction(event -> editor.paste());
+            all.setOnAction(event -> editor.selectAll());
+            cut.disableProperty().bind(editor.selectedTextProperty().isEmpty().or(busy));
+            copy.disableProperty().bind(editor.selectedTextProperty().isEmpty());
+            paste.disableProperty().bind(busy);
+            ContextMenu menu = new ContextMenu(undoItem, redoItem, new SeparatorMenuItem(), cut, copy, paste, all);
+            menu.setOnShowing(event -> editor.requestFocus());
+            editor.setContextMenu(menu);
+        }
+    }
 
     public MoveNotes.Content content() {
         if (document == null)

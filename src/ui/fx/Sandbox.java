@@ -150,6 +150,51 @@ public final class Sandbox {
     public boolean isRetreat() { return state instanceof GameState_Retreats; }
     public boolean isAdjustment() { return state instanceof GameState_Adjustments; }
 
+    record EditState(String title, GameHistory history, GameHistory source, int branchTurn,
+                     BranchOrigin origin, GameState state, MoveNotes.Content notes, Map<Integer, DraftState> drafts) {}
+    private record DraftState(UUID id, EditState content, Path file, String savedTitle,
+                              GameHistory savedHistory, GameHistory savedSource, int savedTurn,
+                              String savedNotes, String savedDrafts) {
+        Sandbox restore() {
+            Sandbox draft = new Sandbox(id, content.title());
+            draft.restoreEditState(content);
+            draft.file = file;
+            draft.savedTitle = savedTitle;
+            draft.savedHistory = savedHistory;
+            draft.savedSourceHistory = savedSource;
+            draft.savedBranchTurn = savedTurn;
+            draft.savedAnnotations = savedNotes;
+            draft.savedDrafts = savedDrafts;
+            return draft;
+        }
+    }
+
+    EditState editState() {
+        Map<Integer, DraftState> pending = new TreeMap<>();
+        drafts.forEach((turn, draft) -> {
+            if (draft.dirty())
+                pending.put(turn, new DraftState(draft.id, draft.editState(), draft.file, draft.savedTitle,
+                        draft.savedHistory, draft.savedSourceHistory, draft.savedBranchTurn,
+                        draft.savedAnnotations, draft.savedDrafts));
+        });
+        return new EditState(title, history, sourceHistory, branchTurn, branchOrigin, state,
+                annotations.content(), Collections.unmodifiableMap(pending));
+    }
+
+    void restoreEditState(EditState saved) {
+        title = saved.title();
+        history = saved.history();
+        sourceHistory = saved.source();
+        branchTurn = saved.branchTurn();
+        branchOrigin = saved.origin();
+        state = saved.state();
+        annotations = new MoveNotes(history, "sandbox:" + id);
+        annotations.replace(saved.notes());
+        drafts.clear();
+        saved.drafts().forEach((turn, draft) -> drafts.put(turn, draft.restore()));
+        cancel();
+    }
+
     Sandbox phaseView(int turn) { return drafts.getOrDefault(turn, this); }
 
     void discardPhaseEdits(int turn) {

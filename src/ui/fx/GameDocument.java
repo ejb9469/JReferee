@@ -21,6 +21,15 @@ public interface GameDocument {
     void save(Path path) throws IOException;
     Map<String, Object> projectState();
 
+    /** Captures editable content while leaving file associations and save baselines live. */
+    default EditState editState() { return new AnnotationState(this, annotations().content()); }
+
+    interface EditState { void restore(); }
+
+    record AnnotationState(GameDocument document, MoveNotes.Content notes) implements EditState {
+        @Override public void restore() { document.annotations().replace(notes); }
+    }
+
     default MoveNotes annotations() { return annotationFile().notes(); }
     default boolean annotationsDirty() { return annotationFile().dirty(); }
 

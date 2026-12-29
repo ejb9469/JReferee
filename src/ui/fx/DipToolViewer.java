@@ -12,6 +12,7 @@ import javafx.animation.Timeline;
 import javafx.application.Application;
 import javafx.application.Platform;
 import javafx.beans.binding.Bindings;
+import javafx.beans.InvalidationListener;
 import javafx.beans.property.ReadOnlyStringWrapper;
 import javafx.beans.property.BooleanProperty;
 import javafx.beans.property.SimpleBooleanProperty;
@@ -23,6 +24,7 @@ import javafx.event.ActionEvent;
 import javafx.geometry.Insets;
 import javafx.geometry.Orientation;
 import javafx.scene.Scene;
+import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.image.PixelFormat;
 import javafx.scene.input.KeyCode;
@@ -115,6 +117,26 @@ public final class DipToolViewer extends Application {
         @Override public String toString() { return label(); }
     }
     private final ViewerSession session = new ViewerSession();
+    private record DocumentEdit(GameDocument document, GameDocument.EditState state) {}
+    private record EditView(GameDocument document, int turn, String folder, String editor, int anchor, int caret) {}
+    private record WorkspaceEdit(List<DocumentEdit> documents, List<ViewerProject.Node> packages,
+                                 ViewerProject.Catalog catalog, GameLibrary library, GameLibrary.Page page,
+                                 GameLibrary.Query query, EditView view) {
+        boolean sameContent(WorkspaceEdit other) {
+            return documents.equals(other.documents) && packages.equals(other.packages)
+                    && Objects.equals(catalog, other.catalog);
+        }
+    }
+    private final EditHistory<WorkspaceEdit> editHistory = new EditHistory<>(WorkspaceEdit::sameContent);
+    private final MenuItem undoMenu = new MenuItem("Undo");
+    private final MenuItem redoMenu = new MenuItem("Redo");
+    private final BooleanProperty undoAvailable = new SimpleBooleanProperty();
+    private final BooleanProperty redoAvailable = new SimpleBooleanProperty();
+    private final InvalidationListener textUndoChanged = observable -> refreshUndoActions();
+    private TextInputControl nativeUndoEditor;
+    private UndoShortcuts undoShortcuts;
+    private boolean historyReady;
+    private boolean restoringEdit;
     private final TreeItem<Entry> rootItem = new TreeItem<>(new RootEntry("Packages"));
     private final TreeView<Entry> tree = new TreeView<>(rootItem);
     private TreeItem<Entry> activePackage;
@@ -212,7 +234,9 @@ public final class DipToolViewer extends Application {
             if (selectedProvince != null)
                 inspect(selectedProvince);
         });
-        press = new PressLedger(busy, this::pause, documentFiles, this::documentChanged);
+        press = new PressLedger(busy, this::pause, documentFiles,
+                document -> documentChanged(document, "Edit press"));
+        annotations.setOnNotesChanged(document -> documentChanged(document, "Edit notes"));
         map.setOnOrderContextMenu((submitted, event) -> {
             if (current == null || busy.get())
                 return;
@@ -514,6 +538,16 @@ public final class DipToolViewer extends Application {
         darkMode.setId("viewer-dark-mode");
         darkMode.selectedProperty().addListener((observable, old, selected) -> theme.setDark(selected));
         Menu viewMenu = new Menu("View", null, darkMode);
+        undoMenu.setId("viewer-undo");
+        redoMenu.setId("viewer-redo");
+        undoMenu.setAccelerator(new KeyCodeCombination(KeyCode.Z, KeyCombination.SHORTCUT_DOWN));
+        redoMenu.setAccelerator(new KeyCodeCombination(KeyCode.Z,
+                KeyCombination.SHORTCUT_DOWN, KeyCombination.SHIFT_DOWN));
+        undoMenu.disableProperty().bind(busy.or(undoAvailable.not()));
+        redoMenu.disableProperty().bind(busy.or(redoAvailable.not()));
+        undoMenu.setOnAction(event -> undoOrRedo(false));
+        redoMenu.setOnAction(event -> undoOrRedo(true));
+        Menu editMenu = new Menu("Edit", null, undoMenu, redoMenu);
         MenuItem about = new MenuItem("About");
         about.setOnAction(event -> {
             Alert alert = new Alert(Alert.AlertType.INFORMATION, "", ButtonType.OK);
@@ -525,7 +559,10 @@ public final class DipToolViewer extends Application {
                             + "Browses JReferee SQLite catalogs without modifying them.\n");
             for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values())
                 help.symbol(symbol).text("  ");
-            help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C.");
+            help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C."
+                    + "\n\nUndo: Ctrl+Z. Redo: Ctrl+Shift+Z or Ctrl+Y."
+                    + "\nEdit history retains up to 100 workspace actions for this session."
+                    + "\nOpening a project starts a fresh history. Saved files are preserved when undoing edits.");
             alert.getDialogPane().setContent(DiplomacyText.inline(help));
             alert.getDialogPane().setPrefWidth(640);
             alert.initOwner(stage);
@@ -601,10 +638,27 @@ public final class DipToolViewer extends Application {
         sandboxBar.visibleProperty().bind(sandboxAvailable);
         sandboxBar.managedProperty().bind(sandboxBar.visibleProperty());
         HBox.setHgrow(sandboxHint, Priority.ALWAYS);
-        window.setTop(new VBox(new MenuBar(file, packagesMenu, gameMenu, turnMenu, viewMenu,
+        window.setTop(new VBox(new MenuBar(file, editMenu, packagesMenu, gameMenu, turnMenu, viewMenu,
                 new Menu("Help", null, about)), tools, sandboxBar));
         window.setBottom(status);
         stage.setScene(new Scene(window, 1180, 820));
+        undoShortcuts = new UndoShortcuts(stage, this::undoOrRedo);
+        stage.getScene().focusOwnerProperty().addListener((observable, old, focus) -> {
+            editHistory.endGroup();
+            if (nativeUndoEditor != null) {
+                nativeUndoEditor.undoableProperty().removeListener(textUndoChanged);
+                nativeUndoEditor.redoableProperty().removeListener(textUndoChanged);
+            }
+            nativeUndoEditor = textEditor(focus);
+            if (nativeUndoEditor != null) {
+                nativeUndoEditor.undoableProperty().addListener(textUndoChanged);
+                nativeUndoEditor.redoableProperty().addListener(textUndoChanged);
+            }
+            rememberEditView();
+            refreshUndoActions();
+        });
+        annotations.setUndoActions(() -> undoOrRedo(false), () -> undoOrRedo(true), this::rememberEditView,
+                undoAvailable, redoAvailable);
         theme = new ViewerTheme(stage);
         stage.setMinWidth(980);
         stage.setMinHeight(650);
@@ -614,6 +668,7 @@ public final class DipToolViewer extends Application {
         stage.getScene().getRoot().applyCss();
         stage.getScene().getRoot().layout();
         savedProjectState = captureProject().stateKey();
+        resetEditHistory();
         openArguments(getParameters().getRaw());
     }
 
@@ -802,6 +857,7 @@ public final class DipToolViewer extends Application {
         }
         status.setText("Catalog: " + library.path().getFileName()
                 + "  |  " + page.total() + " matching games  |  Read-only");
+        recordEdit("Open catalog");
     }
 
     private void openSelectedGame() {
@@ -904,7 +960,10 @@ public final class DipToolViewer extends Application {
     }
 
     private void newPackage() {
-        choosePackageName(null).ifPresent(name -> tree.getSelectionModel().select(createPackage(name)));
+        choosePackageName(null).ifPresent(name -> {
+            tree.getSelectionModel().select(createPackage(name));
+            recordEdit("Create package");
+        });
     }
 
     private void renamePackage(TreeItem<Entry> folder, String name) {
@@ -912,6 +971,7 @@ public final class DipToolViewer extends Application {
             throw new IllegalArgumentException("Package names must be unique and contain 1-100 printable characters.");
         folder.setValue(new PackageEntry(name.strip()));
         status.setText("Package renamed to " + name.strip() + ".");
+        recordEdit("Rename package");
     }
 
     private boolean canRemovePackage(TreeItem<Entry> folder) {
@@ -934,6 +994,7 @@ public final class DipToolViewer extends Application {
             updatingTree = false;
         }
         status.setText("Removed empty package " + folder.getValue().label() + ".");
+        recordEdit("Remove package");
     }
 
     private static TreeItem<Entry> movableItem(TreeItem<Entry> item) {
@@ -991,6 +1052,7 @@ public final class DipToolViewer extends Application {
             updatingTree = false;
         }
         status.setText("Moved " + target.getValue().label() + " to package " + folder.getValue().label() + ".");
+        recordEdit("Move to package");
     }
 
     private static void removeEmptyArchive(TreeItem<Entry> item) {
@@ -1043,6 +1105,7 @@ public final class DipToolViewer extends Application {
         } finally {
             updatingTree = false;
         }
+        recordEdit("Close game");
     }
 
     private static TreeItem<Entry> loadedGame(TreeItem<Entry> parent) {
@@ -1103,6 +1166,7 @@ public final class DipToolViewer extends Application {
         placeBranches();
         game.setExpanded(true);
         tree.getSelectionModel().select(game.getChildren().getFirst());
+        recordEdit("Open game");
     }
 
     private List<TreeItem<Entry>> documentItems(GameDocument document) {
@@ -1344,7 +1408,7 @@ public final class DipToolViewer extends Application {
             try {
                 sandbox.rename(name);
                 if (!sandbox.title().equals(title)) {
-                    documentChanged(sandbox);
+                    documentChanged(sandbox, "Rename sandbox");
                     if (activeDocument() != null)
                         positionText.setText(activeDocument().branchOrigin()
                                 .map(origin -> branchDescription(origin) + "\n\n").orElse("") + describe(position()));
@@ -1441,9 +1505,14 @@ public final class DipToolViewer extends Application {
         placeBranches();
         enterOrders.setSelected(true);
         selectDocumentPhase(document, document.history().positions().size() - 1);
+        recordEdit("Add sandbox or branch");
     }
 
     private void documentChanged(GameDocument document) {
+        documentChanged(document, "Edit annotations");
+    }
+
+    private void documentChanged(GameDocument document, String label) {
         tree.refresh();
         annotations.documentSaved(document);
         press.documentChanged(document);
@@ -1452,6 +1521,10 @@ public final class DipToolViewer extends Application {
                     + (phaseDocument() == activeDocument() ? "" : " [order draft]"));
             refreshMoveText();
         }
+        Node focus = stage.getScene().getFocusOwner();
+        Object group = label.equals("Edit notes") && focus instanceof TextInputControl editor
+                && modelNoteEditor(editor) ? editor : null;
+        recordEdit(group == null ? label : "Edit notes", group);
     }
 
     private void refreshSandboxInput() {
@@ -1564,6 +1637,7 @@ public final class DipToolViewer extends Application {
             tree.refresh();
             display(current);
             map.requestFocus();
+            recordEdit("Edit phase orders");
             return;
         }
         TreeItem<Entry> game = current.getParent();
@@ -1593,6 +1667,7 @@ public final class DipToolViewer extends Application {
         else
             tree.getSelectionModel().select(latest);
         map.requestFocus();
+        recordEdit("Edit sandbox orders");
     }
 
     private void chooseSandboxBuild(EditableGameDocument sandbox, Province province) {
@@ -1655,6 +1730,7 @@ public final class DipToolViewer extends Application {
             source.discardPhaseEdits(currentIndex());
             tree.refresh();
             display(current);
+            recordEdit("Discard phase draft");
         }
     }
 
@@ -1849,6 +1925,151 @@ public final class DipToolViewer extends Application {
         }, false);
     }
 
+    private static boolean modelNoteEditor(TextInputControl editor) {
+        return "game-notes".equals(editor.getId()) || "phase-notes".equals(editor.getId());
+    }
+
+    private static TextInputControl textEditor(Node focus) {
+        for (Node node = focus; node != null; node = node.getParent())
+            if (node instanceof TextInputControl editor)
+                return modelNoteEditor(editor) ? null : editor;
+        return null;
+    }
+
+    private void refreshUndoActions() {
+        TextInputControl editor = nativeUndoEditor;
+        boolean text = editor != null;
+        undoAvailable.set(text ? editor.isEditable() && !editor.isDisabled() && editor.isUndoable() : editHistory.canUndo());
+        redoAvailable.set(text ? editor.isEditable() && !editor.isDisabled() && editor.isRedoable() : editHistory.canRedo());
+        undoMenu.setText(text || !editHistory.canUndo() ? "Undo" : "Undo " + editHistory.undoLabel());
+        redoMenu.setText(text || !editHistory.canRedo() ? "Redo" : "Redo " + editHistory.redoLabel());
+    }
+
+    private void undoOrRedo(boolean redo) {
+        if (busy.get())
+            return;
+        pause();
+        if (nativeUndoEditor != null) {
+            if (nativeUndoEditor.isEditable() && !nativeUndoEditor.isDisabled()) {
+                if (redo) nativeUndoEditor.redo();
+                else nativeUndoEditor.undo();
+            }
+        } else {
+            String label = redo ? editHistory.redoLabel() : editHistory.undoLabel();
+            if (label.isEmpty())
+                return;
+            try {
+                if (redo) editHistory.redo(this::restoreEdit);
+                else editHistory.undo(this::restoreEdit);
+                status.setText((redo ? "Redid " : "Undid ") + label.toLowerCase(Locale.ROOT) + ".");
+            } catch (IllegalArgumentException | IllegalStateException exception) {
+                failure(redo ? "Unable to redo" : "Unable to undo", exception);
+            }
+        }
+        refreshUndoActions();
+    }
+
+    private WorkspaceEdit captureEdit() {
+        List<DocumentEdit> documents = session.documents().stream()
+                .map(document -> new DocumentEdit(document, document.editState())).toList();
+        List<ViewerProject.Node> packages = rootItem.getChildren().stream().map(this::captureNode).toList();
+        ViewerProject.Catalog catalog = library == null ? unavailableCatalog : new ViewerProject.Catalog(library.path());
+        Node focus = stage.getScene().getFocusOwner();
+        TextInputControl editor = focus instanceof TextInputControl input && modelNoteEditor(input) ? input : null;
+        EditView view = new EditView(activeDocument(), currentIndex(),
+                activePackage == null ? "" : activePackage.getValue().label(),
+                editor == null ? null : editor.getId(), editor == null ? 0 : editor.getAnchor(),
+                editor == null ? 0 : editor.getCaretPosition());
+        return new WorkspaceEdit(documents, packages, catalog, library, page.get(), appliedQuery, view);
+    }
+
+    private void resetEditHistory() {
+        editHistory.reset(captureEdit());
+        historyReady = true;
+        refreshUndoActions();
+    }
+
+    private void recordEdit(String label) { recordEdit(label, null); }
+
+    private void recordEdit(String label, Object group) {
+        if (!historyReady || restoringEdit || updatingTree)
+            return;
+        if (group == null)
+            editHistory.endGroup();
+        editHistory.record(label, captureEdit(), group);
+        refreshUndoActions();
+    }
+
+    private void rememberEditView() {
+        if (historyReady && !restoringEdit && !busy.get() && !updatingTree)
+            editHistory.refreshContext(captureEdit());
+    }
+
+    private void restoreEdit(WorkspaceEdit edit) {
+        WorkspaceEdit previous = captureEdit();
+        Map<GameDocument, Integer> turns = new IdentityHashMap<>();
+        session.documents().forEach(document -> turns.put(document, session.turn(document)));
+        pause();
+        restoringEdit = true;
+        updatingTree = true;
+        busy.set(true);
+        try {
+            clearDisplay();
+            for (DocumentEdit document : edit.documents())
+                if (!document.state().equals(document.document().editState()))
+                    document.state().restore();
+            for (GameDocument document : session.documents())
+                session.close(document);
+            Map<String, GameDocument> documents = new LinkedHashMap<>();
+            for (DocumentEdit saved : edit.documents()) {
+                GameDocument document = session.open(saved.document());
+                documents.put(document.id(), document);
+                session.select(document, Math.clamp(turns.getOrDefault(document, document.firstTurn()),
+                        document.firstTurn(), document.history().positions().size() - 1));
+            }
+            session.clearSelection();
+            if (!previous.packages().equals(edit.packages()))
+                rootItem.getChildren().setAll(edit.packages().stream()
+                        .map(node -> restoreNode(node, null, documents)).toList());
+            activePackage = rootItem.getChildren().stream()
+                    .filter(folder -> folder.getValue().label().equals(edit.view().folder()))
+                    .findFirst().orElse(rootItem.getChildren().getFirst());
+            if (!Objects.equals(previous.catalog(), edit.catalog())) {
+                library = null;
+                page.set(null);
+                games.getItems().clear();
+                unavailableCatalog = edit.catalog();
+                if (edit.library() != null)
+                    showPage(edit.library(), edit.page(), edit.query());
+                else
+                    sidebar.getItems().setAll(tree);
+            }
+            placeBranches();
+            GameDocument selected = edit.view().document();
+            if (selected != null && session.find(selected.id()).isPresent()) {
+                int turn = Math.clamp(edit.view().turn(), selected.firstTurn(), selected.history().positions().size() - 1);
+                selectDocumentPhase(selected, turn);
+                // Selection listeners are suspended while rebuilding the tree.
+                display(phaseItem(documentItems(selected).getFirst(), turn));
+            } else {
+                tree.getSelectionModel().select(activePackage);
+            }
+            tree.refresh();
+        } finally {
+            updatingTree = false;
+            busy.set(false);
+            restoringEdit = false;
+        }
+        Node editor = edit.view().editor() == null ? null : stage.getScene().lookup("#" + edit.view().editor());
+        if (editor instanceof TextInputControl input) {
+            input.requestFocus();
+            input.selectRange(Math.min(edit.view().anchor(), input.getLength()),
+                    Math.min(edit.view().caret(), input.getLength()));
+        } else {
+            map.requestFocus();
+        }
+    }
+
     private ViewerProject captureProject() {
         List<ViewerProject.Document> documents = session.documents().stream()
                 .map(ViewerProject.Document::new).toList();
@@ -1953,6 +2174,7 @@ public final class DipToolViewer extends Application {
             updatingTree = false;
             busy.set(false);
         }
+        resetEditHistory();
         if (prepared.warning() != null)
             Platform.runLater(() -> failure("Project opened with an unavailable catalog",
                     new IOException(prepared.warning())));
@@ -1992,6 +2214,8 @@ public final class DipToolViewer extends Application {
         updateStatus();
         if (selectedProvince != null)
             inspect(selectedProvince);
+        editHistory.endGroup();
+        rememberEditView();
     }
 
     private void refreshMoveText() {
@@ -2232,6 +2456,7 @@ public final class DipToolViewer extends Application {
         if (busy.get())
             throw new IllegalStateException("Another file or database operation is still running");
         pause();
+        editHistory.endGroup();
         busy.set(true);
         status.setText(message + "...");
         Task<T> task = new Task<>() {
@@ -2243,6 +2468,7 @@ public final class DipToolViewer extends Application {
         task.setOnSucceeded(event -> {
             busy.set(false);
             success.accept(task.getValue());
+            recordEdit(message);
         });
         task.setOnFailed(event -> {
             busy.set(false);
@@ -2346,6 +2572,8 @@ public final class DipToolViewer extends Application {
     @Override
     public void stop() {
         pause();
+        if (undoShortcuts != null)
+            undoShortcuts.close();
         if (theme != null)
             theme.close();
         if (map != null)

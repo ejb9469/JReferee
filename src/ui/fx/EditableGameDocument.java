@@ -12,6 +12,7 @@ import java.util.List;
 
 /** Order-entry and continuation capabilities of an editable game document. */
 public interface EditableGameDocument extends GameDocument {
+    @Override EditState editState();
     void rename(String title);
     boolean editable();
     boolean isRetreat();
