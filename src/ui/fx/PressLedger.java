@@ -11,6 +11,7 @@ import javafx.scene.control.*;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
 import javafx.scene.shape.Polygon;
+import javafx.scene.shape.Rectangle;
 
 import java.util.*;
 import java.util.function.Consumer;
@@ -382,11 +383,20 @@ public final class PressLedger extends VBox {
         note.setId("press-annotation-text");
         note.setWrapText(true);
         note.setPrefRowCount(6);
+        ComboBox<MoveNotes.PressColor> color = new ComboBox<>();
+        color.setId("press-annotation-color");
+        color.setAccessibleText("Annotation underline color");
+        color.getItems().setAll(MoveNotes.PressColor.values());
+        color.setCellFactory(list -> pressColorCell());
+        color.setButtonCell(pressColorCell());
+        color.setValue(existing == null ? MoveNotes.PressColor.GREY : existing.color());
+        HBox colorRow = new HBox(8, new Label("Underline color:"), color);
+        colorRow.setAlignment(Pos.CENTER_LEFT);
         Label error = new Label();
         error.setId("press-annotation-error");
         error.getStyleClass().add("viewer-error");
         error.setWrapText(true);
-        VBox content = new VBox(8, new Label("Selected text:"), quote, new Label("Annotation:"), note, error);
+        VBox content = new VBox(8, new Label("Selected text:"), quote, new Label("Annotation:"), note, colorRow, error);
         content.setPrefWidth(520);
         dialog.getDialogPane().setContent(content);
         dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
@@ -394,13 +404,16 @@ public final class PressLedger extends VBox {
             if (note.getText().isBlank() || note.getText().strip().length() > MoveNotes.MAX_TEXT) {
                 error.setText("Enter 1-" + MoveNotes.MAX_TEXT + " characters for the annotation.");
                 event.consume();
+            } else if (color.getValue() == null) {
+                error.setText("Choose an underline color.");
+                event.consume();
             }
         });
         dialog.setResultConverter(button -> button == ButtonType.OK ? note.getText().strip() : null);
         dialog.setOnShown(event -> note.requestFocus());
         dialog.showAndWait().ifPresent(value -> {
             var annotation = new MoveNotes.PressAnnotation(existing == null ? UUID.randomUUID() : existing.id(),
-                    start, end, quote.getText(), value);
+                    start, end, quote.getText(), value, color.getValue());
             var notes = new ArrayList<>(message.annotations());
             if (existing == null)
                 notes.add(annotation);
@@ -545,10 +558,24 @@ public final class PressLedger extends VBox {
             if (previous == null || !previous.id().equals(message.id()))
                 text.selectRange(0, 0);
             text.setTextAnnotations(message.annotations().stream().map(note ->
-                    new DiplomacyText.TextAnnotation(note.start(), note.end(), note.text())).toList());
+                    new DiplomacyText.TextAnnotation(note.start(), note.end(), note.text(), note.color())).toList());
             setAccessibleText(address.getText() + "\n" + message.text());
             row.getStyleClass().add("press-nation-" + message.sender().name().toLowerCase(Locale.ROOT));
         }
+    }
+
+    private static ListCell<MoveNotes.PressColor> pressColorCell() {
+        return new ListCell<>() {
+            private final Rectangle swatch = new Rectangle(22, 4);
+
+            @Override protected void updateItem(MoveNotes.PressColor color, boolean empty) {
+                super.updateItem(color, empty);
+                setText(empty || color == null ? null : color.label());
+                setGraphic(empty || color == null ? null : swatch);
+                if (!empty && color != null)
+                    swatch.setFill(DiplomacyText.underlineColor(color));
+            }
+        };
     }
 
     private static ComboBox<Nation> nations(String id, boolean includeNone) {

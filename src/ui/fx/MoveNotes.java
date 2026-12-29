@@ -142,18 +142,45 @@ public final class MoveNotes {
                 else if (note.start() >= text.length() - suffix) {
                     int shift = next.length() - text.length();
                     kept.add(new PressAnnotation(note.id(), note.start() + shift, note.end() + shift,
-                            note.quote(), note.text()));
+                            note.quote(), note.text(), note.color()));
                 }
             }
             return new Press(id, turn, sender, recipients, next, kept);
         }
     }
 
+    public enum PressColor {
+        GREY("Grey", "#969696"),
+        RED("Red", "#ff0000"),
+        ORANGE("Orange", "#ff7f00"),
+        YELLOW("Yellow", "#ffff00"),
+        GREEN("Green", "#00a000"),
+        BLUE("Blue", "#0000ff"),
+        INDIGO("Indigo", "#4b0082"),
+        VIOLET("Violet", "#8f00ff");
+
+        private final String label;
+        private final String hex;
+
+        PressColor(String label, String hex) {
+            this.label = label;
+            this.hex = hex;
+        }
+
+        public String label() { return label; }
+        public String hex() { return hex; }
+    }
+
     /** UTF-16 offsets into the stored message, with its quoted text checked on every load. */
-    public record PressAnnotation(UUID id, int start, int end, String quote, String text) {
+    public record PressAnnotation(UUID id, int start, int end, String quote, String text, PressColor color) {
+        public PressAnnotation(UUID id, int start, int end, String quote, String text) {
+            this(id, start, end, quote, text, PressColor.GREY);
+        }
+
         public PressAnnotation {
             Objects.requireNonNull(id);
             Objects.requireNonNull(quote);
+            Objects.requireNonNull(color);
             text = Objects.requireNonNull(text).strip();
             if (start < 0 || end <= start || end > MAX_TEXT || end - start != quote.length())
                 throw new IllegalArgumentException("Select a nonempty range of press text.");
@@ -574,9 +601,14 @@ public final class MoveNotes {
                     "sender", message.sender().name(),
                     "recipients", message.recipients().stream().map(Enum::name).toList(), "text", message.text());
             if (!message.annotations().isEmpty())
-                state.put("annotations", message.annotations().stream().map(note ->
-                        object("id", note.id().toString(), "start", note.start(), "end", note.end(),
-                                "quote", note.quote(), "text", note.text())).toList());
+                state.put("annotations", message.annotations().stream().map(note -> {
+                    var annotation = object("id", note.id().toString(), "start", note.start(), "end", note.end(),
+                            "quote", note.quote(), "text", note.text());
+                    // Omit the default to preserve existing grey-annotation save baselines.
+                    if (note.color() != PressColor.GREY)
+                        annotation.put("color", note.color().name());
+                    return annotation;
+                }).toList());
             return state;
         }).toList();
     }
@@ -588,7 +620,9 @@ public final class MoveNotes {
                     JSON.integer(note.get("start"), "press.annotation.start"),
                     JSON.integer(note.get("end"), "press.annotation.end"),
                     JSON.string(note.get("quote"), "press.annotation.quote"),
-                    JSON.string(note.get("text"), "press.annotation.text"));
+                    JSON.string(note.get("text"), "press.annotation.text"),
+                    note.containsKey("color") ? PressColor.valueOf(JSON.string(note.get("color"), "press.annotation.color"))
+                            : PressColor.GREY);
         }).toList();
     }
 

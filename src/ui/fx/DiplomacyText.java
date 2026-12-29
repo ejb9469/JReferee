@@ -80,7 +80,15 @@ public final class DiplomacyText extends TextFlow {
     }
 
     private final Path selection = new Path();
-    public record TextAnnotation(int start, int end, String text) {}
+    public record TextAnnotation(int start, int end, String text, MoveNotes.PressColor color) {
+        public TextAnnotation(int start, int end, String text) {
+            this(start, end, text, MoveNotes.PressColor.GREY);
+        }
+
+        public TextAnnotation {
+            Objects.requireNonNull(color);
+        }
+    }
     private record AnnotatedRange(TextAnnotation note, Path underline, Path hit) {}
     private final Group underlines = new Group();
     private final List<AnnotatedRange> annotatedRanges = new ArrayList<>();
@@ -305,8 +313,9 @@ public final class DiplomacyText extends TextFlow {
             Path underline = new Path();
             underline.getStyleClass().add("press-text-underline");
             underline.setUserData(note);
-            underline.setFill(Color.rgb(150, 150, 150, 0.5));
-            underline.setStroke(Color.rgb(150, 150, 150, 0.5));
+            Color ink = underlineColor(note.color());
+            underline.setFill(ink);
+            underline.setStroke(ink);
             underline.setStrokeWidth(0.8);
             Path hit = new Path();
             hit.setFill(Color.BLACK);
@@ -318,6 +327,10 @@ public final class DiplomacyText extends TextFlow {
                 .map(note -> text.substring(note.start(), note.end()) + ": " + note.text())
                 .collect(Collectors.joining("\n")));
         requestLayout();
+    }
+
+    static Color underlineColor(MoveNotes.PressColor color) {
+        return Color.web(color.hex(), 0.5);
     }
 
     private List<TextAnnotation> annotationsAt(Point2D point) {
