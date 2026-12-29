@@ -33,6 +33,7 @@ public final class MoveNotes {
         MISTAKE("?", "#f08080"),
         DUBIOUS("?!", "#ff8c00"),
         INTERESTING("!?", "#ffbf00"),
+        BOOK("\uD83D\uDCD6", "#a67c52"),
         GOOD("!", "#66a832"),
         BRILLIANT("!!", "#40e0d0"),
         DESCRIPTION("...", "#505050");
@@ -47,6 +48,10 @@ public final class MoveNotes {
 
         public String text() { return text; }
         public String color() { return color; }
+        public String label() {
+            return this == BOOK ? "Book (standard move)"
+                    : name().substring(0, 1) + name().substring(1).toLowerCase(Locale.ROOT);
+        }
 
         public static Symbol parse(String text) {
             for (Symbol symbol : values())

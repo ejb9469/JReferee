@@ -261,7 +261,7 @@ public final class MoveAnnotations extends VBox {
             button.setAlignment(Pos.CENTER);
             button.setStyle("-fx-base: #f8f8f8;");
             button.setTooltip(DiplomacyText.tooltip(new DiplomacyText.Content().symbol(symbol)
-                    .text(": " + symbol.name().toLowerCase(Locale.ROOT)
+                    .text(": " + symbol.label().toLowerCase(Locale.ROOT)
                             + ". Apply to selected orders; click again to clear.")));
             button.disableProperty().bind(noSelection.or(unavailable).or(busy));
             button.setOnAction(event -> setSymbol(button.isSelected() ? symbol : null));
@@ -281,8 +281,7 @@ public final class MoveAnnotations extends VBox {
         noOrder.visibleProperty().bind(noSelection);
         orderMenu.getItems().add(noOrder);
         for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values()) {
-            CheckMenuItem item = new CheckMenuItem(symbol.name().substring(0, 1)
-                    + symbol.name().substring(1).toLowerCase(Locale.ROOT));
+            CheckMenuItem item = new CheckMenuItem(symbol.label());
             item.setId("unit-symbol-" + symbol.name().toLowerCase(Locale.ROOT));
             item.setGraphic(DiplomacyText.compact(new DiplomacyText.Content().symbol(symbol), 24));
             item.setUserData(symbol);
@@ -598,8 +597,8 @@ public final class MoveAnnotations extends VBox {
                 + (book.unsaved() ? "Unsaved changes. " : "")
                 + (book.sandbox == null ? "" : "Included with Save sandbox. ")
                 + (book.file == null ? book.sandbox == null ? "No annotation file saved or loaded."
-                        : book.sandbox.file() == null ? "Sandbox has not been saved." : book.sandbox.file().toString()
-                        : book.file.toString()));
+                : book.sandbox.file() == null ? "Sandbox has not been saved." : book.sandbox.file().toString()
+                : book.file.toString()));
     }
 
     private DiplomacyText.Content describe(List<String> keys) {
