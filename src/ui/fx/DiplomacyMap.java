@@ -704,7 +704,7 @@ public final class DiplomacyMap extends Pane {
 
     public static Color color(Nation nation) {
         if (nation == null)
-            return Color.web("#faf7ed");
+            return LAND;
         return Color.web(switch (nation) {
             case AUSTRIA -> "#cf2525";
             case ENGLAND -> "#152d93";
