@@ -73,7 +73,6 @@ public final class MoveAnnotations extends VBox {
                 + "Hover over a map symbol to read the text notes attached to that order.");
         help.setWrapText(true);
         list.setId("move-note-list");
-        list.setStyle("-fx-selection-bar: #dce8f8; -fx-selection-bar-non-focused: #edf2f7;");
         list.setPlaceholder(new Label("No annotations for this turn."));
         list.setCellFactory(view -> new ListCell<>() {
             private final DiplomacyText text = DiplomacyText.inline(new DiplomacyText.Content());
@@ -151,7 +150,7 @@ public final class MoveAnnotations extends VBox {
         editor.setMinHeight(60);
         editor.disableProperty().bind(unavailable.or(busy));
         error.setId(id + "-error");
-        error.setStyle("-fx-text-fill: #a00000;");
+        error.getStyleClass().add("viewer-error");
         error.setWrapText(true);
         error.visibleProperty().bind(error.textProperty().isNotEmpty());
         error.managedProperty().bind(error.visibleProperty());
@@ -237,7 +236,7 @@ public final class MoveAnnotations extends VBox {
             button.setPrefSize(40, 28);
             button.setMaxSize(40, 28);
             button.setAlignment(Pos.CENTER);
-            button.setStyle("-fx-base: #f8f8f8;");
+            button.getStyleClass().add("symbol-button");
             button.setTooltip(DiplomacyText.tooltip(new DiplomacyText.Content().symbol(symbol)
                     .text(": " + symbol.label().toLowerCase(Locale.ROOT)
                             + ". Apply to selected orders; click again to clear.")));
@@ -390,7 +389,7 @@ public final class MoveAnnotations extends VBox {
         text.setWrapText(true);
         text.setPrefRowCount(7);
         Label error = new Label();
-        error.setStyle("-fx-text-fill: #a00000;");
+        error.getStyleClass().add("viewer-error");
         VBox content = new VBox(8, targets, text, error);
         content.setPrefWidth(520);
         dialog.getDialogPane().setContent(content);

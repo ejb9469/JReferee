@@ -320,7 +320,7 @@ public final class DiplomacyMap extends Pane {
             text.setAccessibleText(symbol.text());
             text.setTextOrigin(VPos.BOTTOM);
             text.setFont(Font.font("SansSerif", FontWeight.BOLD, 28 * anchor.scale()));
-            //text.setUnderline(true);
+            text.setUnderline(true);
             text.setFill(Color.web(symbol.color()));
             text.setStroke(Color.web("#202020"));
             text.setStrokeWidth(0.5);
@@ -344,14 +344,17 @@ public final class DiplomacyMap extends Pane {
                 if (tooltip.getGraphic() instanceof DiplomacyText content) {
                     Color noteColor = symbol == MoveNotes.Symbol.DESCRIPTION ? Color.BLACK : Color.web(symbol.color());
                     for (Node node : content.getChildren())
-                        if (node instanceof Text run)
+                        if (node instanceof Text run) {
                             run.setFill(noteColor);
+                            run.getStyleClass().setAll("annotation-note",
+                                    "symbol-" + symbol.name().toLowerCase(Locale.ROOT));
+                        }
                     if (content.prefHeight(-1) > 300) {
                         ScrollPane scroll = new ScrollPane(content);
                         scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
                         scroll.setPrefViewportWidth(content.prefWidth(-1));
                         scroll.setPrefViewportHeight(300);
-                        scroll.setStyle("-fx-background: #fffde7; -fx-background-color: #fffde7;");
+                        scroll.getStyleClass().add("annotation-scroll");
                         tooltip.setGraphic(scroll);
                     }
                 }

@@ -161,6 +161,7 @@ public final class DipToolViewer extends Application {
             pause();
     }));
     private Stage stage;
+    private ViewerTheme theme;
     private DiplomacyMap map;
     private MoveAnnotations annotations;
     private PressLedger press;
@@ -359,7 +360,6 @@ public final class DipToolViewer extends Application {
 
         orders.setId("orders");
         orders.setFixedCellSize(28);
-        orders.setStyle("-fx-selection-bar: #dce8f8; -fx-selection-bar-non-focused: #edf2f7;");
         TableColumn<GameHistory.Submission, String> power = new TableColumn<>("Power");
         power.setCellValueFactory(cell ->
                 new ReadOnlyStringWrapper(DiplomacyText.countryName(cell.getValue().owner())));
@@ -510,6 +510,10 @@ public final class DipToolViewer extends Application {
             item.setOnAction(event -> control.fire());
             turnMenu.getItems().add(item);
         }
+        CheckMenuItem darkMode = new CheckMenuItem("Dark mode");
+        darkMode.setId("viewer-dark-mode");
+        darkMode.selectedProperty().addListener((observable, old, selected) -> theme.setDark(selected));
+        Menu viewMenu = new Menu("View", null, darkMode);
         MenuItem about = new MenuItem("About");
         about.setOnAction(event -> {
             Alert alert = new Alert(Alert.AlertType.INFORMATION, "", ButtonType.OK);
@@ -597,12 +601,11 @@ public final class DipToolViewer extends Application {
         sandboxBar.visibleProperty().bind(sandboxAvailable);
         sandboxBar.managedProperty().bind(sandboxBar.visibleProperty());
         HBox.setHgrow(sandboxHint, Priority.ALWAYS);
-        window.setTop(new VBox(new MenuBar(file, packagesMenu, gameMenu, turnMenu,
+        window.setTop(new VBox(new MenuBar(file, packagesMenu, gameMenu, turnMenu, viewMenu,
                 new Menu("Help", null, about)), tools, sandboxBar));
         window.setBottom(status);
-        window.setStyle("-fx-font-family: 'SansSerif'; -fx-font-size: 12px;"
-                + " -fx-base: #d4d0c8; -fx-accent: #000080; -fx-focus-color: #000080;");
         stage.setScene(new Scene(window, 1180, 820));
+        theme = new ViewerTheme(stage);
         stage.setMinWidth(980);
         stage.setMinHeight(650);
         stage.setTitle("JReferee - Diplomacy viewer");
@@ -1202,7 +1205,7 @@ public final class DipToolViewer extends Application {
         help.setWrapText(true);
         Label error = new Label();
         error.setWrapText(true);
-        error.setStyle("-fx-text-fill: #a00000;");
+        error.getStyleClass().add("viewer-error");
         GridPane fields = new GridPane();
         fields.setHgap(10);
         fields.setVgap(8);
@@ -1464,7 +1467,7 @@ public final class DipToolViewer extends Application {
         map.setOrderInput(editing ? this::inputSandboxOrder : null);
         EditableGameDocument editor = editableSandbox();
         map.showInputSelection(editing ? editor.origin() : null);
-        sandboxHint.setStyle("");
+        sandboxHint.getStyleClass().remove("viewer-error");
         sandboxHint.setText(sandbox == null ? "" : !sandboxEditable.get()
                 ? "This phase cannot be edited; its board or dislodgements are unavailable."
                 : editing ? (currentIndex() < turnCount() - 1
@@ -1475,7 +1478,8 @@ public final class DipToolViewer extends Application {
     }
 
     private void sandboxInputError(IllegalArgumentException exception) {
-        sandboxHint.setStyle("-fx-text-fill: #a00000;");
+        if (!sandboxHint.getStyleClass().contains("viewer-error"))
+            sandboxHint.getStyleClass().add("viewer-error");
         EditableGameDocument editor = editableSandbox();
         sandboxHint.setText(exception.getMessage() + (editor == null ? "" : " " + editor.prompt()));
         map.showInputSelection(editor == null ? null : editor.origin());
@@ -2029,7 +2033,7 @@ public final class DipToolViewer extends Application {
                         + ": " + resultText(position, result).replace("\n", "\n\t") + "\n");
         }
         if (showResults && position.annotations().isEmpty())
-            text.text("No source outcome annotations supplied.");
+            text.text("No annotations supplied.");
         orderText.setContent(text);
     }
 
@@ -2160,13 +2164,7 @@ public final class DipToolViewer extends Application {
                     DiplomacyText.countryName(nation), units, partial ? ">=" : "", centers));
         }
         text.append("\nA = army; F = fleet. Dashed red tokens are dislodged units.\n")
-                .append("Click units to select their orders for annotations. Ctrl/Cmd-click toggles units; ")
-                .append("Shift-click selects a range in the Order list. Orange outlines show selected units.\n")
-                .append("Right-click a unit to toggle chess symbols or add a text note to the selected orders.\n")
-                .append("Arrows show submitted orders; dashed S/C arrows mark support/convoy destinations.\n")
-                .append("Pink arrows mark retreats; other arrows use their nation's color. A circled X marks a disband.\n")
-                .append("Retreat orders are shown without outcome messages.\n")
-                .append("Reported outcomes appear beneath their orders in Orders; an arrow does not imply success.\n");
+                .append("Pink arrows mark retreats; other arrows use their nation's color.\n");
         if (partial)
             text.append("Center ownership is partially reported; counts are lower bounds.\n");
         if (!position.dislodgementsKnown())
@@ -2178,10 +2176,6 @@ public final class DipToolViewer extends Application {
         if (position.status().equals("ARCHIVED"))
             text.append("Archive submissions and verified boards are shown. "
                     + "Implicit non-retreat actions appear under Other results / notes in Orders.\n");
-        if (position.status().contains(TrainingReplayLibrary.STATUS))
-            text.append("Bootstrap snapshots: provenance, manifest, request and history receipts checked.\n")
-                    .append("Replay was verified during collection. The viewer does not re-adjudicate these games.\n")
-                    .append("Implicit non-retreat actions appear under Other results / notes in Orders.\n");
         return text.toString();
     }
 
@@ -2352,6 +2346,8 @@ public final class DipToolViewer extends Application {
     @Override
     public void stop() {
         pause();
+        if (theme != null)
+            theme.close();
         if (map != null)
             map.showAnnotations(Map.of());
         if (loading != null)

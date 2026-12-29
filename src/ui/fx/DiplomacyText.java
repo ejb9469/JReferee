@@ -87,6 +87,7 @@ public final class DiplomacyText extends TextFlow {
     }
 
     private DiplomacyText(boolean selectable) {
+        getStyleClass().add("diplomacy-text");
         setMinWidth(0);
         setLineSpacing(2);
         setAccessibleRole(AccessibleRole.TEXT);
@@ -180,6 +181,10 @@ public final class DiplomacyText extends TextFlow {
             node.setFill(run.nation() != null ? DiplomacyMap.color(run.nation())
                     : run.symbol() != null ? Color.web(run.symbol().color()) : Color.web("#202020"));
             node.setUserData(run.nation() != null ? run.nation() : run.symbol());
+            if (run.nation() != null)
+                node.getStyleClass().add("nation-" + run.nation().name().toLowerCase(Locale.ROOT));
+            if (run.symbol() != null)
+                node.getStyleClass().add("symbol-" + run.symbol().name().toLowerCase(Locale.ROOT));
             if (run.symbol() != null) {
                 node.setStroke(Color.web("#202020"));
                 node.setStrokeWidth(0.25);
@@ -231,7 +236,7 @@ public final class DiplomacyText extends TextFlow {
         setPadding(new Insets(8));
         scroller = new ScrollPane(this);
         scroller.setFitToWidth(true);
-        scroller.setStyle("-fx-background: white; -fx-background-color: white;");
+        scroller.getStyleClass().add("diplomacy-scroll");
         return scroller;
     }
 
@@ -257,7 +262,7 @@ public final class DiplomacyText extends TextFlow {
         Tooltip tooltip = new Tooltip(content.text());
         tooltip.setGraphic(compact(content, 480));
         tooltip.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
-        tooltip.setStyle("-fx-background-color: #fffde7; -fx-padding: 6;");
+        tooltip.getStyleClass().add("diplomacy-tooltip");
         return tooltip;
     }
 

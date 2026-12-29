@@ -10,7 +10,6 @@ import javafx.geometry.Pos;
 import javafx.scene.control.*;
 import javafx.scene.input.MouseEvent;
 import javafx.scene.layout.*;
-import javafx.scene.paint.Color;
 import javafx.scene.shape.Polygon;
 
 import java.util.*;
@@ -20,8 +19,6 @@ import java.util.stream.Collectors;
 
 /** Per-phase conversation threads with an optional game-wide viewing perspective. */
 public final class PressLedger extends VBox {
-
-    private static final String PAPER = "#f5f0d9";
     private enum Addressing {
         FROM("FROM another nation"), TO("TO another nation"), FULL("Full addresses");
         private final String label;
@@ -63,7 +60,6 @@ public final class PressLedger extends VBox {
         this.changed = Objects.requireNonNull(changed);
         setId("press-ledger");
         setPadding(new Insets(8));
-        setStyle("-fx-background-color: " + PAPER + ";");
         protagonist.setAccessibleText("Protagonist nation for this game");
         protagonist.setTooltip(new Tooltip("Optional. Sent messages appear on the right, received messages on the left."
                 + "\nChanging the protagonist preserves every message's sender and recipients."));
@@ -94,10 +90,7 @@ public final class PressLedger extends VBox {
         controls.setRowValignment(javafx.geometry.VPos.CENTER);
         heading.setId("press-heading");
         heading.setWrapText(true);
-        heading.setStyle("-fx-font-weight: bold; -fx-text-fill: #403d2c;");
         messages.setId("press-messages");
-        messages.setStyle("-fx-control-inner-background: " + PAPER + ";"
-                + " -fx-control-inner-background-alt: " + PAPER + "; -fx-background-color: " + PAPER + ";");
         messages.setPlaceholder(new Label("Choose a thread, or record press to start a conversation."));
         messages.setCellFactory(list -> new PressCell());
         messages.disableProperty().bind(unavailable.or(busy));
@@ -107,7 +100,6 @@ public final class PressLedger extends VBox {
         });
         conversations.setId("press-threads");
         conversations.setAccessibleText("Conversation threads for this phase");
-        conversations.setStyle(messages.getStyle());
         conversations.setPlaceholder(new Label("No threads this phase."));
         conversations.setPrefWidth(210);
         conversations.setCellFactory(list -> new ListCell<>() {
@@ -142,7 +134,6 @@ public final class PressLedger extends VBox {
         SplitPane.setResizableWithParent(threadPane, false);
         summary.setId("press-summary");
         summary.setWrapText(true);
-        summary.setStyle("-fx-text-fill: #595441;");
         getChildren().addAll(controls, heading, ledger, summary);
         VBox.setVgrow(ledger, Priority.ALWAYS);
     }
@@ -228,8 +219,8 @@ public final class PressLedger extends VBox {
         summary.setText(threads.size() + " thread(s) this phase; " + visible.size() + " message(s)"
                 + (conversation == null ? "." : " in " + conversation.label() + ".")
                 + (document.annotations().protagonist() == null
-                ? " Full addresses; each exchange uses consistent sides. "
-                : " Protagonist's received press on the left; sent press on the right. ")
+                    ? " Full addresses; each exchange uses consistent sides. "
+                    : " Protagonist's received press on the left; sent press on the right. ")
                 + "Included in annotation, sandbox and project saves."
                 + (document.annotationsDirty() ? " Unsaved annotations." : ""));
     }
@@ -286,7 +277,7 @@ public final class PressLedger extends VBox {
         full.managedProperty().bind(full.visibleProperty());
         Label perspectiveHelp = new Label(perspective == null ? "Choose the sender and recipients."
                 : "Protagonist: " + DiplomacyText.countryName(perspective)
-                + ". FROM and TO fill in this nation's side of the exchange.");
+                    + ". FROM and TO fill in this nation's side of the exchange.");
         perspectiveHelp.setWrapText(true);
         TextArea text = new TextArea(existing == null ? "" : existing.text());
         text.setId("press-text");
@@ -297,7 +288,7 @@ public final class PressLedger extends VBox {
         count.textProperty().bind(Bindings.length(text.textProperty()).asString("%d / " + MoveNotes.MAX_TEXT));
         Label error = new Label();
         error.setId("press-error");
-        error.setStyle("-fx-text-fill: #a00000;");
+        error.getStyleClass().add("viewer-error");
         error.setWrapText(true);
         error.visibleProperty().bind(error.textProperty().isNotEmpty());
         error.managedProperty().bind(error.visibleProperty());
@@ -388,11 +379,11 @@ public final class PressLedger extends VBox {
 
         PressCell() {
             setPrefWidth(0);
-            setStyle("-fx-background-color: " + PAPER + "; -fx-padding: 6 8;");
+            getStyleClass().add("press-cell");
             address.setWrapText(true);
-            address.setStyle("-fx-font-weight: bold; -fx-text-fill: #24313c;");
             address.getStyleClass().add("press-address");
             bubble.getStyleClass().add("press-bubble");
+            tail.getStyleClass().add("press-tail");
             bubble.setPadding(new Insets(9, 12, 9, 12));
             bubble.setMinWidth(0);
             bubble.prefWidthProperty().bind(Bindings.max(100, widthProperty().subtract(44).multiply(0.8)));
@@ -400,7 +391,6 @@ public final class PressLedger extends VBox {
             HBox.setMargin(tail, new Insets(12, 0, 0, 0));
             row.prefWidthProperty().bind(Bindings.max(0, widthProperty().subtract(20)));
             row.setMinWidth(0);
-            selectedProperty().addListener((observable, old, selected) -> paint());
             addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
                 if (!isEmpty()) {
                     pause.run();
@@ -411,6 +401,7 @@ public final class PressLedger extends VBox {
 
         @Override protected void updateItem(MoveNotes.Press message, boolean empty) {
             super.updateItem(message, empty);
+            row.getStyleClass().removeIf(name -> name.startsWith("press-nation-"));
             setText(null);
             setGraphic(empty || message == null ? null : row);
             if (empty || message == null) {
@@ -425,19 +416,7 @@ public final class PressLedger extends VBox {
             address.setText(address(message));
             text.setText(message.text());
             setAccessibleText(address.getText() + "\n" + message.text());
-            paint();
-        }
-
-        private void paint() {
-            if (getItem() == null)
-                return;
-            Color nation = DiplomacyMap.color(getItem().sender());
-            Color pastel = nation.interpolate(Color.WHITE, 0.8);
-            bubble.setBackground(new Background(new BackgroundFill(pastel, new CornerRadii(12), Insets.EMPTY)));
-            bubble.setBorder(new Border(new BorderStroke(isSelected() ? Color.web("#486e98")
-                    : nation.interpolate(Color.WHITE, 0.5), BorderStrokeStyle.SOLID, new CornerRadii(12),
-                    new BorderWidths(isSelected() ? 2 : 1))));
-            tail.setFill(pastel);
+            row.getStyleClass().add("press-nation-" + message.sender().name().toLowerCase(Locale.ROOT));
         }
     }
 
@@ -469,5 +448,4 @@ public final class PressLedger extends VBox {
         button.setOnAction(event -> action.run());
         return button;
     }
-
 }
