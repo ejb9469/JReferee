@@ -11,6 +11,7 @@ import java.nio.file.*;
 import java.util.*;
 
 import static io.training.SelfPlayFiles.json;
+import static io.training.SelfPlayFiles.object;
 
 /** Project round trips preserve independent documents, edits, branches and source-save baselines. */
 public final class ViewerProjectSelfCheck {
@@ -69,26 +70,20 @@ public final class ViewerProjectSelfCheck {
         recorded.save(notes);
         String notesBefore = Files.readString(notes);
         recorded.annotations().setGameNote("Unsaved notes");
-        var states = List.of(new ViewerProject.Document(sandbox, 2), new ViewerProject.Document(branch, 0),
-                new ViewerProject.Document(duplicate, 0), new ViewerProject.Document(recorded, 1));
+        var states = List.of(new ViewerProject.Document(sandbox), new ViewerProject.Document(branch),
+                new ViewerProject.Document(duplicate), new ViewerProject.Document(recorded));
         var sourcePhases = new ArrayList<>(game(sandbox).children());
-        sourcePhases.set(0, new ViewerProject.Phase(0, true, List.of(game(branch))));
+        sourcePhases.set(0, new ViewerProject.Phase(0, List.of(game(branch))));
         var pending = new ViewerProject.Pending(new ReplayArchive.SnapshotSource(new ReplayArchive.Item(
                 "Unopened archive game", root.resolve("missing-archive/game"), "receipt"),
                 recorded.history()));
         var archive = new ViewerProject.Archive(root.resolve("missing-archive"), 7, Long.MAX_VALUE,
-                "Training archive", recorded.annotations().gameId(), false, List.of(game(recorded), pending));
-        List<ViewerProject.Node> packages = List.of(new ViewerProject.Folder("Analysis", true,
-                List.of(new ViewerProject.Game(sandbox.id(), true, sourcePhases), game(duplicate), archive)),
-                new ViewerProject.Folder("Aliases", false, List.of(game(recorded))));
-        var view = new ViewerProject.View(List.of(0), List.of(0, 0, 0, 0, 0), 0,
-                List.of(order), Province.Par, 1.7, false, true, false, 5,
-                0.35, 0.65, 0.45, 1200, 850, false, 0.2, 0.3);
-        var query = new GameLibrary.Query("Tournament", List.of("Alice", "Bob"),
-                io.catalog.CatalogSearch.MatchMode.ANY);
-        var catalog = new ViewerProject.Catalog(root.resolve("missing.sqlite"), query, 50,
-                GameLibrary.Query.textOnly("Unapplied text"), "selected-id");
-        var project = new ViewerProject(states, packages, view, catalog);
+                "Training archive", List.of(game(recorded), pending));
+        List<ViewerProject.Node> packages = List.of(new ViewerProject.Folder("Analysis",
+                List.of(new ViewerProject.Game(sandbox.id(), sourcePhases), game(duplicate), archive)),
+                new ViewerProject.Folder("Aliases", List.of(game(recorded))));
+        var catalog = new ViewerProject.Catalog(root.resolve("missing.sqlite"));
+        var project = new ViewerProject(states, packages, catalog);
         Path target = root.resolve("analysis.project.json");
         String before = project.stateKey();
         project.write(target);
@@ -100,8 +95,8 @@ public final class ViewerProjectSelfCheck {
         var loaded = ViewerProject.read(target);
         check(loaded.documents().size() == 4 && loaded.project().packages().size() == 2,
                 "Project restore duplicated alias documents or lost packages");
-        check(loaded.project().view().equals(view) && loaded.project().catalog().equals(catalog),
-                "Project restore lost view, selected phase or catalog state");
+        check(loaded.project().catalog().equals(catalog), "Project restore lost the catalog source");
+        checkDataOnly(JSON.object(JsonReader.read(Files.readString(target)), "project"));
         for (GameDocument original : List.of(sandbox, branch, duplicate, recorded)) {
             GameDocument restored = loaded.documents().get(original.id());
             check(restored.history().equals(original.history())
@@ -142,11 +137,35 @@ public final class ViewerProjectSelfCheck {
                 "Resaving an embedded archive required the source or changed project content");
 
         String valid = Files.readString(target);
+        var legacy = JSON.object(JsonReader.read(valid), "project");
+        legacy.put("schema", "jreferee-viewer-project-v1");
+        legacy.put("view", object("selection", List.of(99), "displayed", List.of(99),
+                "activePackage", 99, "selectedOrders", List.of("missing order"), "province", "unknown",
+                "zoom", -1, "tab", 999, "width", -1, "height", -1));
+        for (Object value : JSON.array(legacy.get("documents"), "documents"))
+            JSON.object(value, "document").put("turn", 999);
+        for (Object value : JSON.array(legacy.get("packages"), "packages"))
+            legacyInterfaceNodes(value);
+        var legacyCatalog = JSON.object(legacy.get("catalog"), "catalog");
+        legacyCatalog.put("applied", "unused filter");
+        legacyCatalog.put("draft", "unused draft");
+        legacyCatalog.put("offset", "-1");
+        legacyCatalog.put("selected", "missing catalog game");
+        Path migrated = root.resolve("legacy-interface.project.json");
+        Files.writeString(migrated, json(legacy));
+        var legacyLoaded = ViewerProject.read(migrated);
+        check(legacyLoaded.project().stateKey().equals(project.stateKey()),
+                "Legacy interface fields changed data or prevented a project from loading");
+        legacyLoaded.project().write(migrated);
+        checkDataOnly(JSON.object(JsonReader.read(Files.readString(migrated)), "project"));
+        check(ViewerProject.read(migrated).project().stateKey().equals(project.stateKey()),
+                "Upgrading a legacy project in place changed its data");
+
         var malformed = JSON.object(JsonReader.read(valid), "project");
-        JSON.object(malformed.get("view"), "view").put("displayed", List.of(99));
+        malformed.put("packages", List.of());
         rejectsRead(root, malformed);
         malformed = JSON.object(JsonReader.read(valid), "project");
-        JSON.object(JSON.array(malformed.get("documents"), "documents").getFirst(), "document").put("turn", 999);
+        JSON.object(JSON.array(malformed.get("documents"), "documents").getFirst(), "document").put("id", "wrong");
         rejectsRead(root, malformed);
         malformed = JSON.object(JsonReader.read(valid), "project");
         JSON.array(malformed.get("documents"), "documents").add(
@@ -156,7 +175,7 @@ public final class ViewerProjectSelfCheck {
         JSON.object(JSON.array(malformed.get("packages"), "packages").get(1), "folder").put("name", "analysis");
         rejectsRead(root, malformed);
         malformed = JSON.object(JsonReader.read(valid), "project");
-        JSON.object(malformed.get("view"), "view").put("zoom", -1);
+        JSON.object(malformed.get("catalog"), "catalog").put("path", "relative.sqlite");
         rejectsRead(root, malformed);
         malformed = JSON.object(JsonReader.read(valid), "project");
         malformed.put("schema", "future-schema");
@@ -174,10 +193,8 @@ public final class ViewerProjectSelfCheck {
         check(Files.readString(target).equals(valid), "Failed save changed the existing project");
 
         var clean = new SandboxDocument(Sandbox.createBlank("Clean"));
-        var cleanProject = new ViewerProject(List.of(new ViewerProject.Document(clean, 0)),
-                List.of(new ViewerProject.Folder("Games", true, List.of(game(clean)))),
-                new ViewerProject.View(List.of(0, 0, 0), List.of(0, 0, 0), 0, List.of(),
-                        null, 1, true, true, true, 0, 0.29, 0.7, 0.44, 1180, 820, false, 0, 0), null);
+        var cleanProject = new ViewerProject(List.of(new ViewerProject.Document(clean)),
+                List.of(new ViewerProject.Folder("Games", List.of(game(clean)))), null);
         clean.click(Province.Par);
         clean.click(Province.Bur);
         cleanProject.write(second);
@@ -209,8 +226,8 @@ public final class ViewerProjectSelfCheck {
         String mar = MoveNotes.key(clean.orderAt(Province.Mar));
         clean.annotations().setSymbol(0, List.of(paris, mar), MoveNotes.Symbol.GOOD);
         clean.save(root.resolve("marked.sandbox.json"));
-        var markedProject = new ViewerProject(List.of(new ViewerProject.Document(clean, 0)),
-                cleanProject.packages(), cleanProject.view(), null);
+        var markedProject = new ViewerProject(List.of(new ViewerProject.Document(clean)),
+                cleanProject.packages(), null);
         markedProject.write(second);
         GameDocument marked = ViewerProject.read(second).documents().get(clean.id());
         marked.annotations().setSymbol(0, List.of(paris), null);
@@ -220,10 +237,8 @@ public final class ViewerProjectSelfCheck {
         winterEngine.adjudicate();
         winterEngine.adjudicate();
         var winter = new SandboxDocument(winterEngine);
-        var winterProject = new ViewerProject(List.of(new ViewerProject.Document(winter, 2)),
-                List.of(new ViewerProject.Folder("Games", true, List.of(game(winter)))),
-                new ViewerProject.View(List.of(0, 0, 2), List.of(0, 0, 2), 0, List.of(),
-                        null, 1, true, true, true, 0, 0.29, 0.7, 0.44, 1180, 820, false, 0, 0), null);
+        var winterProject = new ViewerProject(List.of(new ViewerProject.Document(winter)),
+                List.of(new ViewerProject.Folder("Games", List.of(game(winter)))), null);
         winterProject.write(second);
         var restoredWinter = (EditableGameDocument) ViewerProject.read(second).documents().get(winter.id());
         check(restoredWinter.isAdjustment(), "Winter phase was restored without its adjustment rules");
@@ -231,12 +246,9 @@ public final class ViewerProjectSelfCheck {
         check(restoredWinter.position().moment().year() == 1902,
                 "Restored winter sandbox could not advance");
         var empty = new ViewerProject(List.of(),
-                List.of(new ViewerProject.Folder("Empty", false, List.of())),
-                new ViewerProject.View(List.of(0), List.of(), 0, List.of(),
-                        null, 1, true, true, false, 0, 0.29, 0.7, 0.44, 1180, 820, false, 0, 0), null);
+                List.of(new ViewerProject.Folder("Empty", List.of())), null);
         empty.write(second);
-        check(ViewerProject.read(second).documents().isEmpty()
-                        && ViewerProject.read(second).project().view().displayed().isEmpty(),
+        check(ViewerProject.read(second).documents().isEmpty(),
                 "An empty workspace could not round-trip without a selected game");
     }
 
@@ -249,23 +261,20 @@ public final class ViewerProjectSelfCheck {
         branch.annotations().setPhaseNote(3, "Opening of this alternative");
         branch.adjudicate();
         var nested = branch.branch("Fall 1902", 4);
-        var states = List.of(new ViewerProject.Document(source, 3),
-                new ViewerProject.Document(branch, 4), new ViewerProject.Document(nested, 4));
+        var states = List.of(new ViewerProject.Document(source),
+                new ViewerProject.Document(branch), new ViewerProject.Document(nested));
         var branchPhases = new ArrayList<>(game(branch).children());
-        branchPhases.set(1, new ViewerProject.Phase(4, true, List.of(game(nested))));
+        branchPhases.set(1, new ViewerProject.Phase(4, List.of(game(nested))));
         var sourcePhases = new ArrayList<>(game(source).children());
-        sourcePhases.set(3, new ViewerProject.Phase(3, true,
-                List.of(new ViewerProject.Game(branch.id(), true, branchPhases))));
-        var view = new ViewerProject.View(List.of(0, 0, 3, 0, 1, 0, 0),
-                List.of(0, 0, 3, 0, 1, 0, 0), 0, List.of(), null,
-                1, true, true, true, 0, 0.29, 0.7, 0.44, 1180, 820, false, 0, 0);
-        var project = new ViewerProject(states, List.of(new ViewerProject.Folder("Games", true,
-                List.of(new ViewerProject.Game(source.id(), true, sourcePhases)))), view, null);
+        sourcePhases.set(3, new ViewerProject.Phase(3,
+                List.of(new ViewerProject.Game(branch.id(), branchPhases))));
+        var project = new ViewerProject(states, List.of(new ViewerProject.Folder("Games",
+                List.of(new ViewerProject.Game(source.id(), sourcePhases)))), null);
         Path file = root.resolve("branches.project.json");
         project.write(file);
         var loaded = ViewerProject.read(file);
         check(loaded.project().stateKey().equals(project.stateKey())
-                        && ((ViewerProject.Phase) loaded.project().at(view.displayed())).index() == 4,
+                        && ((ViewerProject.Phase) loaded.project().at(List.of(0, 0, 3, 0, 1, 0, 0))).index() == 4,
                 "Project round trip confused branch-relative tree positions with absolute phase indices");
         var session = new ViewerSession();
         loaded.documents().values().forEach(session::open);
@@ -289,16 +298,17 @@ public final class ViewerProjectSelfCheck {
         rejectsRead(root, invalid);
 
         var legacyBranch = new ArrayList<>(game(branch, 0).children());
-        legacyBranch.set(4, new ViewerProject.Phase(4, true, List.of(game(nested, 0))));
-        sourcePhases.set(3, new ViewerProject.Phase(3, true,
-                List.of(new ViewerProject.Game(branch.id(), true, legacyBranch))));
-        var legacyView = new ViewerProject.View(List.of(0, 0, 3, 0, 4, 0, 4),
-                List.of(0, 0, 3, 0, 4, 0, 4), 0, List.of(), null,
-                1, true, true, true, 0, 0.29, 0.7, 0.44, 1180, 820, false, 0, 0);
-        var legacy = new ViewerProject(states, List.of(new ViewerProject.Folder("Games", true,
-                List.of(new ViewerProject.Game(source.id(), true, sourcePhases)))), legacyView, null);
+        legacyBranch.set(4, new ViewerProject.Phase(4, List.of(game(nested, 0))));
+        sourcePhases.set(3, new ViewerProject.Phase(3,
+                List.of(new ViewerProject.Game(branch.id(), legacyBranch))));
+        var legacy = new ViewerProject(states, List.of(new ViewerProject.Folder("Games",
+                List.of(new ViewerProject.Game(source.id(), sourcePhases)))), null);
         legacy.write(file);
-        check(ViewerProject.read(file).project().view().equals(legacyView),
+        var legacyState = JSON.object(JsonReader.read(Files.readString(file)), "project");
+        legacyState.put("schema", "jreferee-viewer-project-v1");
+        Files.writeString(file, json(legacyState));
+        check(((ViewerProject.Game) ViewerProject.read(file).project().at(List.of(0, 0, 3, 0)))
+                        .children().size() == branch.history().positions().size(),
                 "Legacy project trees with copied branch prefixes are no longer readable");
     }
 
@@ -308,10 +318,8 @@ public final class ViewerProjectSelfCheck {
         sandbox.save(standalone);
         String original = Files.readString(standalone);
         sandbox.rename("Project title");
-        var view = new ViewerProject.View(List.of(0, 0, 0), List.of(0, 0, 0), 0,
-                List.of(), null, 1, true, true, true, 0, 0.29, 0.7, 0.44, 1180, 820, false, 0, 0);
-        var project = new ViewerProject(List.of(new ViewerProject.Document(sandbox, 0)),
-                List.of(new ViewerProject.Folder("Games", true, List.of(game(sandbox)))), view, null);
+        var project = new ViewerProject(List.of(new ViewerProject.Document(sandbox)),
+                List.of(new ViewerProject.Folder("Games", List.of(game(sandbox)))), null);
         Path file = root.resolve("renamed.project.json");
         project.write(file);
         var restored = (EditableGameDocument) ViewerProject.read(file).documents().get(sandbox.id());
@@ -347,8 +355,46 @@ public final class ViewerProjectSelfCheck {
     private static ViewerProject.Game game(GameDocument document, int firstTurn) {
         List<ViewerProject.Node> phases = new ArrayList<>();
         for (int index = firstTurn; index < document.history().positions().size(); index++)
-            phases.add(new ViewerProject.Phase(index, false, List.of()));
-        return new ViewerProject.Game(document.id(), true, phases);
+            phases.add(new ViewerProject.Phase(index, List.of()));
+        return new ViewerProject.Game(document.id(), phases);
+    }
+
+    private static void checkDataOnly(Map<String, Object> project) {
+        check(project.keySet().equals(Set.of("schema", "documents", "packages", "catalog"))
+                        && project.get("schema").equals("jreferee-viewer-project-v2"),
+                "A project persisted interface state or used the old schema");
+        for (Object value : JSON.array(project.get("documents"), "documents"))
+            check(JSON.object(value, "document").keySet().equals(Set.of("id", "state")),
+                    "A document persisted its navigation phase");
+        for (Object value : JSON.array(project.get("packages"), "packages"))
+            checkDataNode(value);
+        if (project.get("catalog") != null)
+            check(JSON.object(project.get("catalog"), "catalog").keySet().equals(Set.of("path")),
+                    "Catalog filters, paging or selection were saved");
+    }
+
+    private static void checkDataNode(Object value) {
+        var row = JSON.object(value, "node");
+        Set<String> fields = switch (JSON.string(row.get("kind"), "kind")) {
+            case "package" -> Set.of("kind", "name", "children");
+            case "archive" -> Set.of("kind", "directory", "round", "seed", "label", "children");
+            case "game" -> Set.of("kind", "document", "children");
+            case "phase" -> Set.of("kind", "index", "children");
+            case "pending" -> Set.of("kind", "title", "directory", "fingerprint", "children", "history");
+            default -> throw new AssertionError("Unknown project node");
+        };
+        check(row.keySet().equals(fields), "A project node persisted interface state");
+        for (Object child : JSON.array(row.get("children"), "children"))
+            checkDataNode(child);
+    }
+
+    private static void legacyInterfaceNodes(Object value) {
+        var row = JSON.object(value, "node");
+        row.put("expanded", true);
+        if ("archive".equals(row.get("kind")))
+            row.put("selectedSource", "missing source");
+        for (Object child : JSON.array(row.get("children"), "children"))
+            legacyInterfaceNodes(child);
     }
 
     private static void rejectsRead(Path root, Map<String, Object> value) throws Exception {

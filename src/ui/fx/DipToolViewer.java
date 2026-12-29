@@ -1677,7 +1677,7 @@ public final class DipToolViewer extends Application {
                 "Save this workspace before " + (exiting ? "exiting" : "opening another project") + "?\n\n"
                         + changes
                         + "A project includes packages, open games and archives, sandbox orders, all annotations, "
-                        + "and viewer settings. Original game files are unchanged.\n\n"
+                        + "and press. Interface settings remain local to the viewer. Original game files are unchanged.\n\n"
                         + "Save game files only writes unsaved sandboxes and annotation files; workspace changes "
                         + "will be discarded.", save, individual, discard, ButtonType.CANCEL);
         alert.initOwner(stage);
@@ -1768,7 +1768,7 @@ public final class DipToolViewer extends Application {
             if (catalog != null) {
                 try {
                     GameLibrary library = new GameLibrary(catalog.path());
-                    database = new GameLibrary.Database(library, library.page(catalog.applied(), catalog.offset()));
+                    database = new GameLibrary.Database(library, library.page("", 0));
                 } catch (IOException | java.sql.SQLException exception) {
                     warning = "The saved catalog is unavailable: " + catalog.path() + "\n"
                             + exception.getMessage() + "\nEmbedded games and archives remain available.";
@@ -1785,64 +1785,31 @@ public final class DipToolViewer extends Application {
 
     private ViewerProject captureProject() {
         List<ViewerProject.Document> documents = session.documents().stream()
-                .map(document -> new ViewerProject.Document(document, session.turn(document))).toList();
+                .map(ViewerProject.Document::new).toList();
         List<ViewerProject.Node> packages = rootItem.getChildren().stream().map(this::captureNode).toList();
-        ViewerProject.View view = new ViewerProject.View(treePath(tree.getSelectionModel().getSelectedItem()),
-                treePath(current), rootItem.getChildren().indexOf(activePackage),
-                orders.getSelectionModel().getSelectedItems().stream().map(MoveNotes::key).toList(),
-                selectedProvince, zoom.getValue(), arrows.isSelected(), labels.isSelected(),
-                enterOrders.isSelected(), details.getSelectionModel().getSelectedIndex(),
-                horizontal.getDividerPositions()[0], vertical.getDividerPositions()[0],
-                sidebar.getDividers().isEmpty() ? 0.44 : sidebar.getDividerPositions()[0],
-                stage.getScene().getWidth(), stage.getScene().getHeight(), stage.isMaximized(),
-                mapScroll.getHvalue(), mapScroll.getVvalue());
-        ViewerProject.Catalog catalog = library == null ? unavailableCatalog : new ViewerProject.Catalog(
-                library.path(), appliedQuery, page.get().offset(), searchQuery(),
-                games.getSelectionModel().getSelectedItem() == null ? null
-                        : games.getSelectionModel().getSelectedItem().id());
-        return new ViewerProject(documents, packages, view, catalog);
+        ViewerProject.Catalog catalog = library == null ? unavailableCatalog : new ViewerProject.Catalog(library.path());
+        return new ViewerProject(documents, packages, catalog);
     }
 
     private ViewerProject.Node captureNode(TreeItem<Entry> item) {
         List<ViewerProject.Node> children = item.getChildren().stream().map(this::captureNode).toList();
         return switch (item.getValue()) {
-            case PackageEntry folder -> new ViewerProject.Folder(folder.label(), item.isExpanded(), children);
+            case PackageEntry folder -> new ViewerProject.Folder(folder.label(), children);
             case ArchiveEntry archive -> new ViewerProject.Archive(archive.key.directory(),
-                    archive.key.filter().round(), archive.key.filter().seed(), archive.label,
-                    archive.selectedSource, item.isExpanded(), children);
-            case GameEntry game -> new ViewerProject.Game(game.document().id(), item.isExpanded(), children);
-            case PhaseEntry phase -> new ViewerProject.Phase(phase.index(), item.isExpanded(), children);
+                    archive.key.filter().round(), archive.key.filter().seed(), archive.label, children);
+            case GameEntry game -> new ViewerProject.Game(game.document().id(), children);
+            case PhaseEntry phase -> new ViewerProject.Phase(phase.index(), children);
             case PendingGameEntry pending -> new ViewerProject.Pending(pending.source());
             case RootEntry ignored -> throw new IllegalArgumentException("The hidden root is not a package.");
         };
-    }
-
-    private List<Integer> treePath(TreeItem<Entry> item) {
-        List<Integer> path = new ArrayList<>();
-        for (var node = item; node != null && node != rootItem; node = node.getParent())
-            path.addFirst(node.getParent().getChildren().indexOf(node));
-        return path;
-    }
-
-    private TreeItem<Entry> treeAt(List<Integer> path) {
-        if (path.isEmpty())
-            return null;
-        TreeItem<Entry> item = rootItem;
-        for (int index : path)
-            item = item.getChildren().get(index);
-        return item;
     }
 
     private TreeItem<Entry> restoreNode(ViewerProject.Node node, GameDocument owner,
                                         Map<String, GameDocument> documents) {
         Entry entry = switch (node) {
             case ViewerProject.Folder folder -> new PackageEntry(folder.name());
-            case ViewerProject.Archive archive -> {
-                ArchiveEntry restored = new ArchiveEntry(new ArchiveKey(archive.directory(),
-                        new TrainingFilter(archive.round(), archive.seed())), archive.label());
-                restored.selectedSource = archive.selectedSource();
-                yield restored;
-            }
+            case ViewerProject.Archive archive -> new ArchiveEntry(new ArchiveKey(archive.directory(),
+                    new TrainingFilter(archive.round(), archive.seed())), archive.label());
             case ViewerProject.Game game -> new GameEntry(documents.get(game.document()));
             case ViewerProject.Phase phase -> new PhaseEntry(Objects.requireNonNull(owner), phase.index());
             case ViewerProject.Pending pending -> new PendingGameEntry(pending.source());
@@ -1858,14 +1825,13 @@ public final class DipToolViewer extends Application {
         GameDocument document = entry instanceof GameEntry game ? game.document() : owner;
         for (ViewerProject.Node child : node.children())
             item.getChildren().add(restoreNode(child, document, documents));
-        item.setExpanded(node.expanded());
+        item.setExpanded(node instanceof ViewerProject.Folder);
         return item;
     }
 
     private void restoreProject(Path path, PreparedProject prepared) {
         var loaded = prepared.loaded();
         var project = loaded.project();
-        var view = project.view();
         List<TreeItem<Entry>> folders = project.packages().stream()
                 .map(node -> restoreNode(node, null, loaded.documents())).toList();
         pause();
@@ -1875,16 +1841,11 @@ public final class DipToolViewer extends Application {
             clearDisplay();
             for (GameDocument document : session.documents())
                 session.close(document);
-            for (ViewerProject.Document state : project.documents()) {
-                GameDocument document = session.open(loaded.documents().get(state.id()));
-                session.select(document, Math.max(document.firstTurn(), state.turn()));
-            }
+            for (ViewerProject.Document state : project.documents())
+                session.open(loaded.documents().get(state.id()));
             session.clearSelection();
             rootItem.getChildren().setAll(folders);
-            activePackage = folders.get(view.activePackage());
-            TreeItem<Entry> savedDisplay = treeAt(view.displayed());
-            TreeItem<Entry> displayed = savedDisplay;
-            TreeItem<Entry> selected = treeAt(view.selection());
+            activePackage = folders.getFirst();
             // Older projects include the copied prefix in each branch's tree.
             for (GameDocument document : session.documents()) {
                 for (TreeItem<Entry> game : documentItems(document)) {
@@ -1893,82 +1854,42 @@ public final class DipToolViewer extends Application {
                     if (hidden <= 0)
                         continue;
                     var prefix = game.getChildren().subList(0, hidden);
-                    if (prefix.contains(displayed))
-                        displayed = game.getChildren().get(hidden);
-                    if (prefix.contains(selected))
-                        selected = game.getChildren().get(hidden);
                     releaseBranches(prefix);
                     game.getChildren().remove(0, hidden);
                 }
             }
             placeBranches();
-            sidebar.getItems().setAll(tree);
             library = null;
             page.set(null);
             games.getItems().clear();
             unavailableCatalog = project.catalog();
             if (prepared.database() != null) {
-                var catalog = project.catalog();
-                showPage(prepared.database().library(), prepared.database().page(), catalog.applied());
-                search.setText(catalog.draft().text());
-                participantSearch.setText(String.join("; ", catalog.draft().participants()));
-                participantMode.setValue(catalog.draft().mode());
-                games.getItems().stream().filter(game -> game.id().equals(catalog.selected()))
-                        .findFirst().ifPresent(game -> games.getSelectionModel().select(game));
+                showPage(prepared.database().library(), prepared.database().page(), GameLibrary.Query.textOnly(""));
+            } else {
+                sidebar.getItems().setAll(tree);
             }
-            zoom.setValue(view.zoom());
-            arrows.setSelected(view.arrows());
-            labels.setSelected(view.labels());
-            enterOrders.setSelected(view.enterOrders());
-            if (displayed != null) {
+            TreeItem<Entry> game = loadedGame(rootItem);
+            if (game != null) {
+                TreeItem<Entry> displayed = game.getChildren().getFirst();
+                for (var ancestor = game; ancestor != null; ancestor = ancestor.getParent())
+                    ancestor.setExpanded(true);
+                activePackage = packageOf(game);
                 display(displayed);
-                if (view.province() != null) {
-                    map.select(view.province());
-                    inspect(view.province());
-                }
-                if (displayed == savedDisplay)
-                    for (int index = 0; index < orders.getItems().size(); index++)
-                        if (view.selectedOrders().contains(MoveNotes.key(orders.getItems().get(index))))
-                            orders.getSelectionModel().select(index);
+                tree.getSelectionModel().select(displayed);
+            } else {
+                tree.getSelectionModel().select(activePackage);
             }
-            if (selected == null)
-                tree.getSelectionModel().clearSelection();
-            else
-                tree.getSelectionModel().select(selected);
-            details.getSelectionModel().select(view.tab());
-            double frameWidth = Math.max(0, stage.getWidth() - stage.getScene().getWidth());
-            double frameHeight = Math.max(0, stage.getHeight() - stage.getScene().getHeight());
-            stage.setMaximized(false);
-            stage.setWidth(view.width() + frameWidth);
-            stage.setHeight(view.height() + frameHeight);
-            stage.setMaximized(view.maximized());
             projectFile = path.toAbsolutePath().normalize();
+            savedProjectState = captureProject().stateKey();
+            status.setText("Opened project: " + projectFile
+                    + (prepared.warning() == null ? "" : " (catalog unavailable)"));
         } finally {
             updatingTree = false;
+            busy.set(false);
         }
-        // Native window resizing must finish before restoring divider and scroll positions.
-        Scene scene = stage.getScene();
-        scene.addPostLayoutPulseListener(new Runnable() {
-            @Override public void run() {
-                scene.removePostLayoutPulseListener(this);
-                busy.set(false);
-                horizontal.setDividerPositions(view.horizontal());
-                vertical.setDividerPositions(view.vertical());
-                if (!sidebar.getDividers().isEmpty())
-                    sidebar.setDividerPositions(view.sidebar());
-                scene.getRoot().applyCss();
-                scene.getRoot().layout();
-                mapScroll.setHvalue(view.scrollX());
-                mapScroll.setVvalue(view.scrollY());
-                savedProjectState = captureProject().stateKey();
-                status.setText("Opened project: " + projectFile
-                        + (prepared.warning() == null ? "" : " (catalog unavailable)"));
-                if (prepared.warning() != null)
-                    Platform.runLater(() -> failure("Project opened with an unavailable catalog",
-                            new IOException(prepared.warning())));
-            }
-        });
-        Platform.requestNextPulse();
+        if (prepared.warning() != null)
+            Platform.runLater(() -> failure("Project opened with an unavailable catalog",
+                    new IOException(prepared.warning())));
     }
 
     private void display(TreeItem<Entry> item) {
@@ -2177,7 +2098,13 @@ public final class DipToolViewer extends Application {
                     DiplomacyText.countryName(nation), units, partial ? ">=" : "", centers));
         }
         text.append("\nA = army; F = fleet. Dashed red tokens are dislodged units.\n")
-            .append("Pink arrows mark retreats.\n");
+                .append("Click units to select their orders for annotations. Ctrl/Cmd-click toggles units; ")
+                .append("Shift-click selects a range in the Order list. Orange outlines show selected units.\n")
+                .append("Right-click a unit to toggle chess symbols or add a text note to the selected orders.\n")
+                .append("Arrows show submitted orders; dashed S/C arrows mark support/convoy destinations.\n")
+                .append("Pink arrows mark retreats; other arrows use their nation's color. A circled X marks a disband.\n")
+                .append("Retreat orders are shown without outcome messages.\n")
+                .append("Reported outcomes appear beneath their orders in Orders; an arrow does not imply success.\n");
         if (partial)
             text.append("Center ownership is partially reported; counts are lower bounds.\n");
         if (!position.dislodgementsKnown())
@@ -2189,6 +2116,10 @@ public final class DipToolViewer extends Application {
         if (position.status().equals("ARCHIVED"))
             text.append("Archive submissions and verified boards are shown. "
                     + "Implicit non-retreat actions appear under Other results / notes in Orders.\n");
+        if (position.status().contains(TrainingReplayLibrary.STATUS))
+            text.append("Bootstrap snapshots: provenance, manifest, request and history receipts checked.\n")
+                    .append("Replay was verified during collection. The viewer does not re-adjudicate these games.\n")
+                    .append("Implicit non-retreat actions appear under Other results / notes in Orders.\n");
         return text.toString();
     }
 
