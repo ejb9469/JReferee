@@ -48,6 +48,7 @@ public final class PressLedger extends VBox {
     private final StringProperty tabTitle = new SimpleStringProperty("Press");
     private final Runnable pause;
     private final Consumer<GameDocument> changed;
+    private final ObservableBooleanValue busy;
     private GameDocument document;
     private int turn;
     private String phaseLabel;
@@ -58,6 +59,7 @@ public final class PressLedger extends VBox {
         super(6);
         this.pause = Objects.requireNonNull(pause);
         this.changed = Objects.requireNonNull(changed);
+        this.busy = Objects.requireNonNull(busy);
         setId("press-ledger");
         setPadding(new Insets(8));
         protagonist.setAccessibleText("Protagonist nation for this game");
@@ -222,6 +224,7 @@ public final class PressLedger extends VBox {
                     ? " Full addresses; each exchange uses consistent sides. "
                     : " Protagonist's received press on the left; sent press on the right. ")
                 + "Included in annotation, sandbox and project saves."
+                + " Select message text and right-click to annotate; hover underlined text to read a note."
                 + (document.annotationsDirty() ? " Unsaved annotations." : ""));
     }
 
@@ -312,11 +315,23 @@ public final class PressLedger extends VBox {
             }
             if (author == null)
                 throw new IllegalArgumentException("Choose the sender.");
-            return new MoveNotes.Press(id, phase, author, addressees, text.getText());
+            return existing == null ? new MoveNotes.Press(id, phase, author, addressees, text.getText())
+                    : existing.revised(author, addressees, text.getText());
         };
         dialog.getDialogPane().lookupButton(ButtonType.OK).addEventFilter(ActionEvent.ACTION, event -> {
             try {
-                value.get();
+                MoveNotes.Press revised = value.get();
+                int removed = existing == null ? 0 : existing.annotations().size() - revised.annotations().size();
+                if (removed > 0) {
+                    Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                            "This edit would remove " + removed + " annotation(s) whose text ranges cannot be preserved."
+                                    + " Other annotations are retained.",
+                            ButtonType.OK, ButtonType.CANCEL);
+                    confirm.initOwner(dialog.getDialogPane().getScene().getWindow());
+                    confirm.setHeaderText("Remove annotations affected by the text edit?");
+                    if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK)
+                        event.consume();
+                }
             } catch (IllegalArgumentException exception) {
                 error.setText(exception.getMessage());
                 event.consume();
@@ -347,6 +362,114 @@ public final class PressLedger extends VBox {
             changed.accept(document);
             refresh();
         }
+    }
+
+    private void editAnnotation(MoveNotes.Press message, int start, int end, MoveNotes.PressAnnotation existing) {
+        if (document == null || busy.get())
+            return;
+        pause.run();
+        GameDocument target = document;
+        Dialog<String> dialog = new Dialog<>();
+        dialog.initOwner(getScene().getWindow());
+        dialog.setTitle(existing == null ? "Add press annotation" : "Edit press annotation");
+        dialog.setHeaderText("Annotation for selected press text");
+        TextArea quote = new TextArea(message.text().substring(start, end));
+        quote.setId("press-annotation-quote");
+        quote.setEditable(false);
+        quote.setWrapText(true);
+        quote.setPrefRowCount(3);
+        TextArea note = new TextArea(existing == null ? "" : existing.text());
+        note.setId("press-annotation-text");
+        note.setWrapText(true);
+        note.setPrefRowCount(6);
+        Label error = new Label();
+        error.setId("press-annotation-error");
+        error.getStyleClass().add("viewer-error");
+        error.setWrapText(true);
+        VBox content = new VBox(8, new Label("Selected text:"), quote, new Label("Annotation:"), note, error);
+        content.setPrefWidth(520);
+        dialog.getDialogPane().setContent(content);
+        dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
+        dialog.getDialogPane().lookupButton(ButtonType.OK).addEventFilter(ActionEvent.ACTION, event -> {
+            if (note.getText().isBlank() || note.getText().strip().length() > MoveNotes.MAX_TEXT) {
+                error.setText("Enter 1-" + MoveNotes.MAX_TEXT + " characters for the annotation.");
+                event.consume();
+            }
+        });
+        dialog.setResultConverter(button -> button == ButtonType.OK ? note.getText().strip() : null);
+        dialog.setOnShown(event -> note.requestFocus());
+        dialog.showAndWait().ifPresent(value -> {
+            var annotation = new MoveNotes.PressAnnotation(existing == null ? UUID.randomUUID() : existing.id(),
+                    start, end, quote.getText(), value);
+            var notes = new ArrayList<>(message.annotations());
+            if (existing == null)
+                notes.add(annotation);
+            else
+                notes.set(notes.indexOf(existing), annotation);
+            replaceAnnotatedMessage(target, message, message.withAnnotations(notes));
+        });
+    }
+
+    private void deleteAnnotation(MoveNotes.Press message, MoveNotes.PressAnnotation note) {
+        if (document == null || busy.get())
+            return;
+        pause.run();
+        GameDocument target = document;
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION, "Remove the annotation for:\n" + note.quote(),
+                ButtonType.YES, ButtonType.NO);
+        confirm.initOwner(getScene().getWindow());
+        confirm.setHeaderText("Delete press annotation?");
+        if (confirm.showAndWait().orElse(ButtonType.NO) == ButtonType.YES) {
+            var notes = new ArrayList<>(message.annotations());
+            notes.remove(note);
+            replaceAnnotatedMessage(target, message, message.withAnnotations(notes));
+        }
+    }
+
+    private void replaceAnnotatedMessage(GameDocument target, MoveNotes.Press before, MoveNotes.Press after) {
+        if (before.equals(after))
+            return;
+        target.annotations().putPress(after);
+        changed.accept(target);
+        refresh();
+        messages.getSelectionModel().select(after);
+    }
+
+    private List<MenuItem> annotationActions(PressCell cell, int index) {
+        MoveNotes.Press message = cell.getItem();
+        if (message == null || document == null)
+            return List.of();
+        pause.run();
+        int start = cell.text.selectionStart(), end = cell.text.selectionEnd();
+        MenuItem add = new MenuItem("Annotate selected text...");
+        add.setId("press-annotation-add");
+        add.setDisable(start == end || busy.get());
+        var exact = message.annotations().stream().filter(note -> note.start() == start && note.end() == end)
+                .findFirst().orElse(null);
+        if (exact != null)
+            add.setText("Edit selected annotation...");
+        add.setOnAction(event -> editAnnotation(message, start, end, exact));
+        List<MenuItem> actions = new ArrayList<>(List.of(add));
+        for (var note : message.annotations()) {
+            if (!(start < end && start < note.end() && end > note.start())
+                    && !(index >= note.start() && index < note.end()))
+                continue;
+            String preview = note.text().replace('\n', ' ');
+            if (preview.length() > 60)
+                preview = preview.substring(0, 60) + "...";
+            Menu annotation = new Menu(preview);
+            annotation.setId("press-annotation");
+            MenuItem edit = new MenuItem("Edit annotation...");
+            edit.setId("press-annotation-edit");
+            edit.setOnAction(event -> editAnnotation(message, note.start(), note.end(), note));
+            MenuItem delete = new MenuItem("Delete annotation");
+            delete.setId("press-annotation-delete");
+            delete.setOnAction(event -> deleteAnnotation(message, note));
+            annotation.getItems().addAll(edit, delete);
+            annotation.setDisable(busy.get());
+            actions.add(annotation);
+        }
+        return actions;
     }
 
     private String address(MoveNotes.Press message) {
@@ -391,6 +514,7 @@ public final class PressLedger extends VBox {
             HBox.setMargin(tail, new Insets(12, 0, 0, 0));
             row.prefWidthProperty().bind(Bindings.max(0, widthProperty().subtract(20)));
             row.setMinWidth(0);
+            text.setContextActions(index -> annotationActions(this, index));
             addEventFilter(MouseEvent.MOUSE_PRESSED, event -> {
                 if (!isEmpty()) {
                     pause.run();
@@ -400,11 +524,14 @@ public final class PressLedger extends VBox {
         }
 
         @Override protected void updateItem(MoveNotes.Press message, boolean empty) {
+            MoveNotes.Press previous = getItem();
             super.updateItem(message, empty);
             row.getStyleClass().removeIf(name -> name.startsWith("press-nation-"));
             setText(null);
             setGraphic(empty || message == null ? null : row);
             if (empty || message == null) {
+                text.setText("");
+                text.setTextAnnotations(List.of());
                 setAccessibleText(null);
                 return;
             }
@@ -415,6 +542,10 @@ public final class PressLedger extends VBox {
                     : List.of(0d, 0d, 10d, 0d, 10d, 12d));
             address.setText(address(message));
             text.setText(message.text());
+            if (previous == null || !previous.id().equals(message.id()))
+                text.selectRange(0, 0);
+            text.setTextAnnotations(message.annotations().stream().map(note ->
+                    new DiplomacyText.TextAnnotation(note.start(), note.end(), note.text())).toList());
             setAccessibleText(address.getText() + "\n" + message.text());
             row.getStyleClass().add("press-nation-" + message.sender().name().toLowerCase(Locale.ROOT));
         }

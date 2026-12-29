@@ -4,8 +4,11 @@ import contracts.OrderForm;
 import domain.Nation;
 import domain.Province;
 import game.record.GameHistory;
+import javafx.animation.PauseTransition;
 import javafx.beans.binding.Bindings;
 import javafx.geometry.Insets;
+import javafx.geometry.Point2D;
+import javafx.scene.Group;
 import javafx.scene.AccessibleRole;
 import javafx.scene.control.*;
 import javafx.scene.input.Clipboard;
@@ -19,6 +22,7 @@ import javafx.scene.text.Font;
 import javafx.scene.text.FontWeight;
 import javafx.scene.text.Text;
 import javafx.scene.text.TextFlow;
+import javafx.util.Duration;
 
 import java.util.*;
 import java.util.function.Function;
@@ -76,6 +80,17 @@ public final class DiplomacyText extends TextFlow {
     }
 
     private final Path selection = new Path();
+    public record TextAnnotation(int start, int end, String text) {}
+    private record AnnotatedRange(TextAnnotation note, Path underline, Path hit) {}
+    private final Group underlines = new Group();
+    private final List<AnnotatedRange> annotatedRanges = new ArrayList<>();
+    private final PauseTransition hoverDelay = new PauseTransition(Duration.millis(450));
+    private final PauseTransition hideDelay = new PauseTransition(Duration.millis(180));
+    private Tooltip annotationTooltip;
+    private List<TextAnnotation> hovered = List.of();
+    private double hoverX, hoverY;
+    private Function<Integer, List<MenuItem>> contextActions = index -> List.of();
+    private ContextMenu contextMenu;
     private List<Run> displayed = List.of();
     private String text = "";
     private int anchor;
@@ -95,7 +110,52 @@ public final class DiplomacyText extends TextFlow {
         selection.setMouseTransparent(true);
         selection.setFill(Color.web("#8ab4ed", 0.45));
         selection.setStroke(null);
-        getChildren().add(selection);
+        underlines.setManaged(false);
+        underlines.setMouseTransparent(true);
+        getChildren().addAll(selection, underlines);
+        hideDelay.setOnFinished(event -> hideAnnotation());
+        hoverDelay.setOnFinished(event -> {
+            if (!hovered.isEmpty() && getScene() != null && getScene().getWindow() != null
+                    && getScene().getWindow().isShowing()) {
+                String notes = hovered.stream().map(TextAnnotation::text).collect(Collectors.joining("\n\n"));
+                annotationTooltip = tooltip(new Content().text(notes));
+                annotationTooltip.setId("press-annotation-tooltip");
+                if (annotationTooltip.getGraphic() instanceof DiplomacyText content && content.prefHeight(-1) > 300) {
+                    ScrollPane scroll = new ScrollPane(content);
+                    scroll.setFitToWidth(true);
+                    scroll.setPrefViewportWidth(480);
+                    scroll.setPrefViewportHeight(300);
+                    scroll.getStyleClass().add("annotation-scroll");
+                    annotationTooltip.setGraphic(scroll);
+                }
+                annotationTooltip.show(this, hoverX + 12, hoverY + 16);
+                annotationTooltip.getScene().getRoot().setOnMouseEntered(entered -> hideDelay.stop());
+                annotationTooltip.getScene().getRoot().setOnMouseExited(exited -> hideDelay.playFromStart());
+            }
+        });
+        setOnMouseMoved(event -> {
+            hideDelay.stop();
+            List<TextAnnotation> notes = annotationsAt(sceneToLocal(event.getSceneX(), event.getSceneY()));
+            if (!notes.equals(hovered)) {
+                hideAnnotation();
+                hovered = notes;
+                hoverX = event.getScreenX();
+                hoverY = event.getScreenY();
+                if (!notes.isEmpty())
+                    hoverDelay.playFromStart();
+            }
+        });
+        setOnMouseExited(event -> {
+            if (annotationTooltip == null)
+                hideAnnotation();
+            else
+                hideDelay.playFromStart();
+        });
+        sceneProperty().addListener((observable, old, scene) -> hideAnnotation());
+        parentProperty().addListener((observable, old, parent) -> hideAnnotation());
+        visibleProperty().addListener((observable, old, visible) -> {
+            if (!visible) hideAnnotation();
+        });
         setFocusTraversable(selectable);
         if (!selectable) {
             setMouseTransparent(true);
@@ -104,6 +164,7 @@ public final class DiplomacyText extends TextFlow {
         setOnMousePressed(event -> {
             if (event.getButton() != MouseButton.PRIMARY)
                 return;
+            hideAnnotation();
             requestFocus();
             int index = getHitInfo(sceneToLocal(event.getSceneX(), event.getSceneY())).getInsertionIndex();
             if (event.getClickCount() >= 3) {
@@ -122,6 +183,7 @@ public final class DiplomacyText extends TextFlow {
         });
         setOnMouseDragged(event -> {
             if (event.isPrimaryButtonDown()) {
+                hideAnnotation();
                 selectRange(anchor, getHitInfo(sceneToLocal(event.getSceneX(), event.getSceneY())).getInsertionIndex());
                 event.consume();
             }
@@ -148,6 +210,14 @@ public final class DiplomacyText extends TextFlow {
             event.consume();
         });
         setOnContextMenuRequested(event -> {
+            hideAnnotation();
+            if (contextMenu != null)
+                contextMenu.hide();
+            int index = event.isKeyboardTrigger() ? selectionStart()
+                    : getHitInfo(sceneToLocal(event.getSceneX(), event.getSceneY())).getCharIndex();
+            List<MenuItem> items = new ArrayList<>(contextActions.apply(index));
+            if (!items.isEmpty())
+                items.add(new SeparatorMenuItem());
             MenuItem copy = new MenuItem("Copy");
             copy.setDisable(anchor == caret);
             copy.setOnAction(action -> copySelection());
@@ -155,7 +225,10 @@ public final class DiplomacyText extends TextFlow {
             all.setOnAction(action -> selectRange(0, text.length()));
             MenuItem copyAll = new MenuItem("Copy all");
             copyAll.setOnAction(action -> copy(text));
-            new ContextMenu(copy, all, copyAll).show(this, event.getScreenX(), event.getScreenY());
+            items.addAll(List.of(copy, all, copyAll));
+            contextMenu = new ContextMenu();
+            contextMenu.getItems().setAll(items);
+            contextMenu.show(this, event.getScreenX(), event.getScreenY());
             event.consume();
         });
     }
@@ -173,7 +246,8 @@ public final class DiplomacyText extends TextFlow {
         displayed = runs;
         text = content.text();
         anchor = caret = 0;
-        getChildren().setAll(selection);
+        setTextAnnotations(List.of());
+        getChildren().setAll(selection, underlines);
         for (Run run : runs) {
             Text node = new Text(run.text());
             boolean bold = run.nation() != null || run.symbol() != null;
@@ -210,6 +284,57 @@ public final class DiplomacyText extends TextFlow {
         return text.substring(Math.min(anchor, caret), Math.max(anchor, caret));
     }
 
+    public int selectionStart() { return Math.min(anchor, caret); }
+    public int selectionEnd() { return Math.max(anchor, caret); }
+
+    public void setContextActions(Function<Integer, List<MenuItem>> actions) {
+        contextActions = Objects.requireNonNull(actions);
+    }
+
+    public void setTextAnnotations(List<TextAnnotation> notes) {
+        for (TextAnnotation note : notes)
+            if (note.start() < 0 || note.end() <= note.start() || note.end() > text.length()
+                    || note.text() == null || note.text().isBlank())
+                throw new IllegalArgumentException("Invalid displayed text annotation.");
+        hideAnnotation();
+        if (contextMenu != null)
+            contextMenu.hide();
+        annotatedRanges.clear();
+        underlines.getChildren().clear();
+        for (TextAnnotation note : notes) {
+            Path underline = new Path();
+            underline.getStyleClass().add("press-text-underline");
+            underline.setUserData(note);
+            underline.setFill(Color.rgb(150, 150, 150, 0.5));
+            underline.setStroke(Color.rgb(150, 150, 150, 0.5));
+            underline.setStrokeWidth(0.8);
+            Path hit = new Path();
+            hit.setFill(Color.BLACK);
+            hit.setStroke(null);
+            annotatedRanges.add(new AnnotatedRange(note, underline, hit));
+            underlines.getChildren().add(underline);
+        }
+        setAccessibleHelp(notes.isEmpty() ? null : notes.stream()
+                .map(note -> text.substring(note.start(), note.end()) + ": " + note.text())
+                .collect(Collectors.joining("\n")));
+        requestLayout();
+    }
+
+    private List<TextAnnotation> annotationsAt(Point2D point) {
+        return annotatedRanges.stream().filter(range -> range.hit().contains(point))
+                .map(AnnotatedRange::note).toList();
+    }
+
+    private void hideAnnotation() {
+        hoverDelay.stop();
+        hideDelay.stop();
+        hovered = List.of();
+        if (annotationTooltip != null) {
+            annotationTooltip.hide();
+            annotationTooltip = null;
+        }
+    }
+
     public void copySelection() {
         if (anchor != caret)
             copy(getSelectedText());
@@ -228,6 +353,10 @@ public final class DiplomacyText extends TextFlow {
     @Override protected void layoutChildren() {
         super.layoutChildren();
         updateSelection();
+        for (AnnotatedRange range : annotatedRanges) {
+            range.underline().getElements().setAll(getUnderlineShape(range.note().start(), range.note().end()));
+            range.hit().getElements().setAll(getRangeShape(range.note().start(), range.note().end(), true));
+        }
     }
 
     public ScrollPane scrollPane() {
