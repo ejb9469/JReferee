@@ -1,5 +1,6 @@
 package ui.fx;
 
+import domain.Nation;
 import domain.Province;
 import game.record.GameHistory;
 import io.Fingerprints;
@@ -16,10 +17,11 @@ import java.util.*;
 import static io.training.SelfPlayFiles.json;
 import static io.training.SelfPlayFiles.object;
 
-/** Game, phase, move and chess annotations for one game. */
+/** Game, phase, move and chess annotations, including recorded press, for one game. */
 public final class MoveNotes {
 
-    private static final String SCHEMA = "jreferee-move-notes-v4";
+    private static final String SCHEMA = "jreferee-move-notes-v5";
+    private static final String IDENTITY_SCHEMA = "jreferee-move-notes-v4";
     private static final String GENERAL_SCHEMA = "jreferee-move-notes-v3";
     private static final String SYMBOL_SCHEMA = "jreferee-move-notes-v2";
     private static final String LEGACY_SCHEMA = "jreferee-move-notes-v1";
@@ -70,9 +72,14 @@ public final class MoveNotes {
         }
     }
 
-    public record Content(List<Note> notes, List<Mark> marks, String gameNote, Map<Integer, String> phaseNotes) {
+    public record Content(List<Note> notes, List<Mark> marks, String gameNote, Map<Integer, String> phaseNotes,
+                          Nation protagonist, List<Press> press) {
         public Content(List<Note> notes, List<Mark> marks) {
             this(notes, marks, "", Map.of());
+        }
+
+        public Content(List<Note> notes, List<Mark> marks, String gameNote, Map<Integer, String> phaseNotes) {
+            this(notes, marks, gameNote, phaseNotes, null, List.of());
         }
 
         public Content {
@@ -81,6 +88,23 @@ public final class MoveNotes {
             gameNote = checkedText(gameNote);
             phaseNotes = Map.copyOf(phaseNotes);
             phaseNotes.values().forEach(MoveNotes::checkedText);
+            press = List.copyOf(press);
+        }
+    }
+
+    /** Parties are explicit so changing the viewing perspective preserves the recorded exchange. */
+    public record Press(UUID id, int turn, Nation sender, List<Nation> recipients, String text) {
+        public Press {
+            Objects.requireNonNull(id);
+            Objects.requireNonNull(sender);
+            recipients = List.copyOf(recipients);
+            text = Objects.requireNonNull(text).strip();
+            if (turn < 0 || recipients.isEmpty() || recipients.contains(sender)
+                    || new HashSet<>(recipients).size() != recipients.size())
+                throw new IllegalArgumentException("Press needs a phase, a sender and distinct other recipients.");
+            if (text.isBlank() || text.length() > MAX_TEXT)
+                throw new IllegalArgumentException("Enter 1-" + MAX_TEXT + " characters for the message.");
+            recipients = recipients.stream().sorted().toList();
         }
     }
 
@@ -105,6 +129,8 @@ public final class MoveNotes {
     private final Map<Target, Symbol> marks = new LinkedHashMap<>();
     private String gameNote = "";
     private final Map<Integer, String> phaseNotes = new TreeMap<>();
+    private Nation protagonist;
+    private final List<Press> press = new ArrayList<>();
 
     public MoveNotes(GameHistory history) {
         this(history, "");
@@ -142,7 +168,7 @@ public final class MoveNotes {
     public Content content() {
         return new Content(entries(), marks().stream()
                 .sorted(Comparator.comparingInt(Mark::turn).thenComparing(Mark::order)).toList(),
-                gameNote, phaseNotes());
+                gameNote, phaseNotes(), protagonist, press());
     }
 
     public String fileName(String title) {
@@ -158,6 +184,36 @@ public final class MoveNotes {
     public List<Note> entries() { return List.copyOf(notes); }
     public String gameNote() { return gameNote; }
     public Map<Integer, String> phaseNotes() { return Map.copyOf(phaseNotes); }
+    public Nation protagonist() { return protagonist; }
+    public List<Press> press() { return List.copyOf(press); }
+
+    public List<Press> press(int turn) {
+        validateTurn(turn);
+        return press.stream().filter(message -> message.turn() == turn).toList();
+    }
+
+    public boolean setProtagonist(Nation nation) {
+        if (protagonist == nation)
+            return false;
+        protagonist = nation;
+        return true;
+    }
+
+    public void putPress(Press message) {
+        validateTurn(message.turn());
+        for (int index = 0; index < press.size(); index++) {
+            if (press.get(index).id().equals(message.id())) {
+                press.set(index, message);
+                return;
+            }
+        }
+        press.add(message);
+    }
+
+    public void removePress(Press message) {
+        if (!press.remove(message))
+            throw new IllegalArgumentException("The selected press message no longer exists.");
+    }
 
     public String phaseNote(int turn) {
         validateTurn(turn);
@@ -237,6 +293,12 @@ public final class MoveNotes {
 
     public void replace(Content replacement) {
         replacement.phaseNotes().keySet().forEach(this::validateTurn);
+        Set<UUID> pressIds = new HashSet<>();
+        for (Press message : replacement.press()) {
+            validateTurn(message.turn());
+            if (!pressIds.add(message.id()))
+                throw new IllegalArgumentException("Duplicate press message ID.");
+        }
         Set<UUID> ids = new HashSet<>();
         for (Note note : replacement.notes()) {
             validate(note);
@@ -259,6 +321,9 @@ public final class MoveNotes {
             if (!text.isEmpty())
                 phaseNotes.put(phase, text);
         });
+        protagonist = replacement.protagonist();
+        press.clear();
+        press.addAll(replacement.press());
     }
 
     private void validate(Note note) {
@@ -308,7 +373,8 @@ public final class MoveNotes {
             if (turn < next.positions().size())
                 retainedPhases.put(turn, text);
         });
-        revised.replace(new Content(revisedNotes, revisedMarks, gameNote, retainedPhases));
+        revised.replace(new Content(revisedNotes, revisedMarks, gameNote, retainedPhases, protagonist,
+                press.stream().filter(message -> message.turn() < next.positions().size()).toList()));
         return revised;
     }
 
@@ -331,7 +397,8 @@ public final class MoveNotes {
         var root = JSON.object(document, "$");
         checkGame(root);
         boolean legacy = LEGACY_SCHEMA.equals(root.get("schema"));
-        boolean general = SCHEMA.equals(root.get("schema")) || GENERAL_SCHEMA.equals(root.get("schema"));
+        boolean general = SCHEMA.equals(root.get("schema")) || IDENTITY_SCHEMA.equals(root.get("schema"))
+                || GENERAL_SCHEMA.equals(root.get("schema"));
         if (!fingerprint.equals(root.get("historySha256")))
             throw new IllegalArgumentException("These annotations belong to a different or changed game history.");
         List<Note> loaded = new ArrayList<>();
@@ -375,11 +442,32 @@ public final class MoveNotes {
                     throw new IllegalArgumentException("Duplicate note for one recorded phase.");
             }
         }
-        return new Content(loaded, loadedMarks, loadedGameNote, loadedPhaseNotes);
+        Nation loadedProtagonist = null;
+        List<Press> loadedPress = new ArrayList<>();
+        if (SCHEMA.equals(root.get("schema"))) {
+            Object perspective = JSON.required(root, "protagonist", "$");
+            if (perspective != null)
+                loadedProtagonist = Nation.valueOf(JSON.string(perspective, "$.protagonist"));
+            Set<UUID> pressIds = new HashSet<>();
+            for (Object value : JSON.array(root.get("press"), "$.press")) {
+                var row = JSON.object(value, "$.press[]");
+                Press message = new Press(UUID.fromString(JSON.string(row.get("id"), "press.id")),
+                        JSON.integer(row.get("turn"), "press.turn"),
+                        Nation.valueOf(JSON.string(row.get("sender"), "press.sender")),
+                        JSON.array(row.get("recipients"), "press.recipients").stream()
+                                .map(nation -> Nation.valueOf(JSON.string(nation, "press.recipients[]"))).toList(),
+                        JSON.string(row.get("text"), "press.text"));
+                validateTurn(message.turn());
+                if (!pressIds.add(message.id()))
+                    throw new IllegalArgumentException("Duplicate press message ID.");
+                loadedPress.add(message);
+            }
+        }
+        return new Content(loaded, loadedMarks, loadedGameNote, loadedPhaseNotes, loadedProtagonist, loadedPress);
     }
 
     private void checkGame(Map<String, Object> root) {
-        if (SCHEMA.equals(root.get("schema"))) {
+        if (SCHEMA.equals(root.get("schema")) || IDENTITY_SCHEMA.equals(root.get("schema"))) {
             if (!gameId.equals(JSON.string(root.get("gameId"), "$.gameId")))
                 throw new IllegalArgumentException("These annotations belong to another game.");
         } else if (!GENERAL_SCHEMA.equals(root.get("schema")) && !SYMBOL_SCHEMA.equals(root.get("schema"))
@@ -391,7 +479,8 @@ public final class MoveNotes {
     }
 
     Map<String, Object> encode() {
-        var result = object("schema", SCHEMA, "gameId", gameId, "historySha256", fingerprint);
+        var result = object("schema", SCHEMA, "gameId", gameId, "historySha256", fingerprint,
+                "protagonist", protagonist == null ? null : protagonist.name(), "press", pressState());
         result.putAll(contentState());
         return result;
     }
@@ -399,13 +488,25 @@ public final class MoveNotes {
     String contentKey() { return json(contentState()); }
 
     private Map<String, Object> contentState() {
-        return object("gameNote", gameNote,
+        var result = object("gameNote", gameNote,
                 "phaseNotes", phaseNotes.entrySet().stream().map(entry ->
                         object("turn", entry.getKey(), "text", entry.getValue())).toList(),
                 "notes", notes.stream().map(note -> object("id", note.id().toString(),
                         "turn", note.turn(), "orders", note.orders(), "text", note.text())).toList(),
                 "marks", content().marks().stream().map(mark -> object("turn", mark.turn(),
                         "order", mark.order(), "symbol", mark.symbol().text())).toList());
+        // Empty press fields are omitted to preserve older project save baselines.
+        if (protagonist != null)
+            result.put("protagonist", protagonist.name());
+        if (!press.isEmpty())
+            result.put("press", pressState());
+        return result;
+    }
+
+    private List<Map<String, Object>> pressState() {
+        return press.stream().map(message -> object("id", message.id().toString(), "turn", message.turn(),
+                "sender", message.sender().name(),
+                "recipients", message.recipients().stream().map(Enum::name).toList(), "text", message.text())).toList();
     }
 
     public void write(Path path) throws IOException {

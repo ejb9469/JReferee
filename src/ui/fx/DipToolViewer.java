@@ -163,6 +163,7 @@ public final class DipToolViewer extends Application {
     private Stage stage;
     private DiplomacyMap map;
     private MoveAnnotations annotations;
+    private PressLedger press;
     private DocumentDialogs documentFiles;
     private TreeItem<Entry> current;
     private Province selectedProvince;
@@ -208,6 +209,7 @@ public final class DipToolViewer extends Application {
             if (selectedProvince != null)
                 inspect(selectedProvince);
         });
+        press = new PressLedger(busy, this::pause, documentFiles, this::documentChanged);
         map.setOnOrderContextMenu((submitted, event) -> {
             if (current == null || busy.get())
                 return;
@@ -526,10 +528,14 @@ public final class DipToolViewer extends Application {
         Tab annotationsTab = new Tab("My annotations", annotations);
         annotationsTab.textProperty().bind(annotations.tabTitleProperty());
         annotationsTab.disableProperty().bind(busy);
+        Tab pressTab = new Tab("Press", press);
+        pressTab.setId("press-tab");
+        pressTab.textProperty().bind(press.tabTitleProperty());
+        pressTab.disableProperty().bind(busy);
         details = new TabPane(new Tab("Orders", orderText.scrollPane()), new Tab("Order list", orderList),
                 annotationsTab,
                 new Tab("Position", positionText.scrollPane()),
-                new Tab("Province", inspector.scrollPane()));
+                new Tab("Province", inspector.scrollPane()), pressTab);
         details.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         vertical = new SplitPane(mapHost, details);
         vertical.setOrientation(Orientation.VERTICAL);
@@ -1034,6 +1040,7 @@ public final class DipToolViewer extends Application {
         orders.getItems().clear();
         orders.setPlaceholder(new Label("No game open."));
         annotations.clear();
+        press.clear();
         map.clear();
         orderText.setText("");
         positionText.setText("");
@@ -1369,6 +1376,7 @@ public final class DipToolViewer extends Application {
     private void documentChanged(GameDocument document) {
         tree.refresh();
         annotations.documentSaved(document);
+        press.documentChanged(document);
         if (activeDocument() == document) {
             stage.setTitle("JReferee - " + new GameEntry(document).label() + "  /  " + turnLabel(position()));
             refreshMoveText();
@@ -1616,14 +1624,11 @@ public final class DipToolViewer extends Application {
         long sandboxes = unsaved.stream()
                 .filter(document -> document.saveKind() == GameDocument.SaveKind.SANDBOX).count();
         long notes = unsaved.size() - sandboxes;
-        String changes = (sandboxes == 0 ? "" : sandboxes + " sandbox(es) have unsaved phases, orders or annotations.\n")
-                + (notes == 0 ? "" : notes + " game(s) have unsaved annotations or notes.\n");
+        String changes = (sandboxes == 0 ? "" : sandboxes + " sandbox(es) have unsaved phases, orders, annotations or press.\n")
+                + (notes == 0 ? "" : notes + " game(s) have unsaved annotations, notes or press.\n");
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION,
                 "Save this workspace before " + (exiting ? "exiting" : "opening another project") + "?\n\n"
-                        + changes
-                        + "A project includes packages, open games and archives, sandbox orders, all annotations, "
-                        + "and viewer settings. Original game files are unchanged.\n\n"
-                        + "Save game files only writes unsaved sandboxes and annotation files; workspace changes "
+                        + changes + "Save game files only writes unsaved sandboxes and annotation files; workspace changes "
                         + "will be discarded.", save, individual, discard, ButtonType.CANCEL);
         alert.initOwner(stage);
         alert.setTitle(exiting ? "Exit viewer" : "Open project");
@@ -1934,6 +1939,7 @@ public final class DipToolViewer extends Application {
         orders.getItems().setAll(position.orders());
         map.show(position);
         annotations.show(phase.document(), phase.index());
+        press.show(phase.document(), phase.index(), turnLabel(position));
         refreshSandboxInput();
         orders.setPlaceholder(new Label(position.ordersKnown()
                 ? "No submitted orders." : "Orders are unavailable for this position."));
@@ -2121,13 +2127,7 @@ public final class DipToolViewer extends Application {
                     DiplomacyText.countryName(nation), units, partial ? ">=" : "", centers));
         }
         text.append("\nA = army; F = fleet. Dashed red tokens are dislodged units.\n")
-                .append("Click units to select their orders for annotations. Ctrl/Cmd-click toggles units; ")
-                .append("Shift-click selects a range in the Order list. Orange outlines show selected units.\n")
-                .append("Right-click a unit to toggle chess symbols or add a text note to the selected orders.\n")
-                .append("Arrows show submitted orders; dashed S/C arrows mark support/convoy destinations.\n")
-                .append("Pink arrows mark retreats; other arrows use their nation's color. A circled X marks a disband.\n")
-                .append("Retreat orders are shown without outcome messages.\n")
-                .append("Reported outcomes appear beneath their orders in Orders; an arrow does not imply success.\n");
+            .append("Pink arrows mark retreats.\n");
         if (partial)
             text.append("Center ownership is partially reported; counts are lower bounds.\n");
         if (!position.dislodgementsKnown())
@@ -2139,10 +2139,6 @@ public final class DipToolViewer extends Application {
         if (position.status().equals("ARCHIVED"))
             text.append("Archive submissions and verified boards are shown. "
                     + "Implicit non-retreat actions appear under Other results / notes in Orders.\n");
-        if (position.status().contains(TrainingReplayLibrary.STATUS))
-            text.append("Bootstrap snapshots: provenance, manifest, request and history receipts checked.\n")
-                    .append("Replay was verified during collection. The viewer does not re-adjudicate these games.\n")
-                    .append("Implicit non-retreat actions appear under Other results / notes in Orders.\n");
         return text.toString();
     }
 

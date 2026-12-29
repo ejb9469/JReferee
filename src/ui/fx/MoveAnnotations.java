@@ -66,7 +66,7 @@ public final class MoveAnnotations extends VBox {
                 + "on each selected order; click it again or use Clear symbols to remove it. "
                 + "Mixed selections leave all symbol buttons unselected. Save annotations stores "
                 + "this game's notes and symbols in its own .notes.json file. Sandbox saves also include "
-                + "all of their annotations. "
+                + "all of their annotations. Annotation files also include press and the protagonist nation. "
                 + "Hover over a map symbol to read the text notes attached to that order.");
         help.setWrapText(true);
         list.setId("move-note-list");
@@ -451,7 +451,8 @@ public final class MoveAnnotations extends VBox {
         summary.setText(notes + " text note(s), " + symbols.size() + " symbol(s) this turn; "
                 + annotations.entries().size() + " text note(s), " + annotations.marks().size()
                 + " symbol(s) in this game. Game notes: " + (annotations.gameNote().isEmpty() ? "none" : "present")
-                + "; phase notes: " + annotations.phaseNotes().size() + " phase(s). "
+                + "; phase notes: " + annotations.phaseNotes().size() + " phase(s); press: "
+                + annotations.press().size() + " message(s). "
                 + (document.annotationsDirty() ? "Unsaved changes. " : "")
                 + (sandbox ? "Included with Save sandbox. " : "")
                 + (file == null ? !sandbox ? "No annotation file saved or loaded."

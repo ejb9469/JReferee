@@ -1,6 +1,9 @@
 package testing.selfcheck;
 
+import domain.Nation;
 import domain.Province;
+import io.json.JsonAccess;
+import io.json.JsonReader;
 import ui.fx.*;
 
 import java.io.IOException;
@@ -15,6 +18,7 @@ public final class ViewerDocumentSelfCheck {
         Path root = Files.createTempDirectory("viewer-documents-");
         try {
             checkDocuments(root);
+            checkPress(root);
             System.out.println("ViewerDocumentSelfCheck passed: " + assertions + " assertions.");
         } finally {
             try (var files = Files.walk(root)) {
@@ -134,6 +138,136 @@ public final class ViewerDocumentSelfCheck {
                 "Editing a duplicate changed the source annotations");
         rejects(() -> copy.save(savedSandbox));
         check(copy.dirty() && copy.file() == null, "Failed sandbox save changed its baseline");
+    }
+
+    private static void checkPress(Path root) throws Exception {
+        var sandbox = new SandboxDocument(Sandbox.createBlank("Press"));
+        var history = sandbox.history();
+        MoveNotes.Press incoming = new MoveNotes.Press(UUID.randomUUID(), 0, Nation.RUSSIA,
+                List.of(Nation.FRANCE), "Would you agree to a DMZ?");
+        MoveNotes.Press outgoing = new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE,
+                List.of(Nation.RUSSIA), "Yes, for this spring.");
+        sandbox.annotations().putPress(incoming);
+        sandbox.annotations().putPress(outgoing);
+        check(sandbox.dirty() && sandbox.annotationsDirty()
+                        && sandbox.annotations().protagonist() == null && sandbox.history().equals(history),
+                "Press without a protagonist did not track unsaved annotations or changed the game history");
+        sandbox.annotations().setProtagonist(Nation.FRANCE);
+        Path file = root.resolve("press.sandbox.json");
+        sandbox.save(file);
+        check(!sandbox.dirty(), "Saving sandbox press did not establish its saved baseline");
+        sandbox.annotations().setProtagonist(Nation.RUSSIA);
+        check(sandbox.dirty() && sandbox.annotations().press(0).equals(List.of(incoming, outgoing)),
+                "Changing perspective rewrote the exchange or was omitted from dirty tracking");
+        sandbox.annotations().setProtagonist(Nation.FRANCE);
+        check(!sandbox.dirty(), "Restoring the protagonist did not restore the saved baseline");
+        MoveNotes.Press edited = new MoveNotes.Press(incoming.id(), 0, Nation.RUSSIA,
+                List.of(Nation.FRANCE, Nation.ENGLAND), "A group proposal.");
+        sandbox.annotations().putPress(edited);
+        check(sandbox.annotations().press(0).equals(List.of(edited, outgoing))
+                        && edited.recipients().equals(List.of(Nation.ENGLAND, Nation.FRANCE)),
+                "Editing press reordered the exchange or failed to canonicalize recipient order");
+        sandbox.annotations().putPress(incoming);
+        check(!sandbox.dirty(), "Undoing a press edit did not restore its saved baseline");
+        var before = sandbox.annotations().content();
+        rejects(() -> new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE, List.of(), "Message"));
+        rejects(() -> new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE, List.of(Nation.FRANCE), "Message"));
+        rejects(() -> new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE,
+                List.of(Nation.RUSSIA, Nation.RUSSIA), "Message"));
+        rejects(() -> new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE, List.of(Nation.RUSSIA), " \n "));
+        rejects(() -> new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE,
+                List.of(Nation.RUSSIA), "x".repeat(MoveNotes.MAX_TEXT + 1)));
+        var longest = new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE,
+                List.of(Nation.RUSSIA), "x".repeat(MoveNotes.MAX_TEXT));
+        sandbox.annotations().putPress(longest);
+        check(sandbox.annotations().press(0).getLast().text().length() == MoveNotes.MAX_TEXT,
+                "Press rejected a message at its documented length limit");
+        sandbox.annotations().removePress(longest);
+        rejects(() -> sandbox.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 1, Nation.FRANCE,
+                List.of(Nation.RUSSIA), "Missing phase")));
+        rejects(() -> sandbox.annotations().replace(new MoveNotes.Content(List.of(), List.of(), "", Map.of(),
+                Nation.TURKEY, List.of(incoming, incoming))));
+        check(sandbox.annotations().content().equals(before) && !sandbox.dirty(),
+                "Invalid press partially replaced the saved content");
+        sandbox.adjudicate();
+        MoveNotes.Press autumn = new MoveNotes.Press(UUID.randomUUID(), 1, Nation.ITALY,
+                List.of(Nation.FRANCE), "Autumn proposal.");
+        sandbox.annotations().putPress(autumn);
+        sandbox.click(Province.Par);
+        sandbox.click(Province.Bur);
+        check(sandbox.annotations().press(0).equals(List.of(incoming, outgoing))
+                        && sandbox.annotations().press(1).equals(List.of(autumn))
+                        && sandbox.annotations().protagonist() == Nation.FRANCE,
+                "Adjudication or order editing lost phase-specific press or perspective");
+        sandbox.save(file);
+        var reopened = new SandboxDocument(Sandbox.read(file));
+        check(reopened.annotations().content().equals(sandbox.annotations().content()) && !reopened.dirty(),
+                "Sandbox round trip lost press, recipients or perspective");
+        var branch = sandbox.branch("Opening alternative", 0);
+        check(branch.annotations().press().equals(List.of(incoming, outgoing))
+                        && branch.annotations().protagonist() == Nation.FRANCE,
+                "Branch retained future press or lost the source phase's exchange");
+        branch.annotations().removePress(incoming);
+        branch.annotations().setProtagonist(null);
+        check(sandbox.annotations().press().equals(List.of(incoming, outgoing, autumn))
+                        && sandbox.annotations().protagonist() == Nation.FRANCE && !sandbox.dirty(),
+                "Editing a branch's press modified the original game");
+        branch.adjudicate();
+        check(branch.annotations().press(0).equals(List.of(outgoing)) && branch.annotations().press(1).isEmpty(),
+                "Advancing a branch resurrected source press or lost an earlier message");
+        var duplicate = new SandboxDocument(Sandbox.duplicate("Press copy",
+                sandbox.history(), sandbox.annotations().content()));
+        check(duplicate.annotations().press().equals(sandbox.annotations().press())
+                        && duplicate.annotations().protagonist() == Nation.FRANCE,
+                "Duplicating a game dropped press or its viewing perspective");
+
+        var recorded = new RecordedGameDocument("Recorded press", sandbox.history(), "catalog:press");
+        recorded.annotations().replace(sandbox.annotations().content());
+        Path sidecar = root.resolve("press.notes.json");
+        recorded.save(sidecar);
+        var loaded = new RecordedGameDocument("Recorded press", sandbox.history(), "catalog:press");
+        loaded.annotationFile().load(sidecar, loaded.annotations().read(sidecar));
+        check(loaded.annotations().content().equals(recorded.annotations().content()) && !loaded.dirty()
+                        && loaded.history().equals(sandbox.history()),
+                "Recorded-game sidecar did not round-trip press independently of its history");
+        loaded.annotations().removePress(autumn);
+        check(loaded.dirty() && loaded.annotations().press(1).isEmpty(),
+                "Deleting a message did not update its phase or dirty baseline");
+        rejects(() -> loaded.annotations().removePress(autumn));
+        var json = new JsonAccess((path, message) -> new IllegalArgumentException(path + ": " + message));
+        Map<String, Object> state = json.object(JsonReader.read(Files.readString(sidecar)), "$");
+        var entries = json.array(state.get("press"), "press");
+        entries.add(entries.getFirst());
+        Path invalid = root.resolve("invalid-press.notes.json");
+        Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
+        rejects(() -> loaded.annotations().read(invalid));
+        entries.removeLast();
+        json.object(entries.getFirst(), "press").put("turn", 90);
+        Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
+        rejects(() -> loaded.annotations().read(invalid));
+        state = json.object(JsonReader.read(Files.readString(sidecar)), "$");
+        state.remove("protagonist");
+        Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
+        rejects(() -> loaded.annotations().read(invalid));
+        state.put("protagonist", "UNKNOWN");
+        Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
+        rejects(() -> loaded.annotations().read(invalid));
+        check(loaded.annotations().press().equals(List.of(incoming, outgoing)),
+                "Reading invalid press changed the live ledger");
+        for (int version = 1; version <= 4; version++) {
+            state = json.object(JsonReader.read(Files.readString(sidecar)), "$");
+            state.put("schema", "jreferee-move-notes-v" + version);
+            state.remove("protagonist");
+            state.remove("press");
+            Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
+            var legacy = loaded.annotations().read(invalid);
+            check(legacy.protagonist() == null && legacy.press().isEmpty(),
+                    "Legacy annotation files did not open with an empty press ledger");
+        }
+        state.put("gameId", "catalog:another-game");
+        Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
+        rejects(() -> loaded.annotations().read(invalid));
+        rejects(() -> loaded.save(invalid));
     }
 
     private static void check(boolean value, String message) {

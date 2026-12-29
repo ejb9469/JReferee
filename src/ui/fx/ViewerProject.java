@@ -207,7 +207,7 @@ public record ViewerProject(List<Document> documents, List<Node> packages, View 
 
     private void validate(Map<String, GameDocument> documents) {
         if (packages.isEmpty() || view.activePackage() < 0 || view.activePackage() >= packages.size()
-                || view.tab() < 0 || view.tab() > 4)
+                || view.tab() < 0 || view.tab() > 5)
             throw new IllegalArgumentException("Invalid project package or view selection.");
         Set<String> names = new TreeSet<>(String.CASE_INSENSITIVE_ORDER);
         Set<String> used = new HashSet<>();

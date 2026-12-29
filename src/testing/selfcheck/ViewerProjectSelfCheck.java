@@ -1,5 +1,6 @@
 package testing.selfcheck;
 
+import domain.Nation;
 import domain.Province;
 import io.json.JsonAccess;
 import io.json.JsonReader;
@@ -44,16 +45,26 @@ public final class ViewerProjectSelfCheck {
         sandbox.annotations().setSymbol(0, List.of(order), MoveNotes.Symbol.BOOK);
         UUID noteId = UUID.randomUUID();
         sandbox.annotations().put(new MoveNotes.Note(noteId, 0, List.of(order), "Plan"));
+        sandbox.annotations().setProtagonist(Nation.FRANCE);
+        sandbox.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 0, Nation.RUSSIA,
+                List.of(Nation.FRANCE), "An opening proposal."));
         sandbox.annotationFile().save(root.resolve("source.notes.json"));
         sandbox.adjudicate();
         sandbox.adjudicate();
+        sandbox.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 2, Nation.FRANCE,
+                List.of(Nation.RUSSIA, Nation.ENGLAND), "Winter discussion."));
         var branch = sandbox.branch("Alternative", 0);
         branch.annotations().setGameNote("Independent notes");
+        branch.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE,
+                List.of(Nation.RUSSIA), "Alternative reply."));
         var duplicate = new SandboxDocument(Sandbox.duplicate("Uneditable copy",
                 sandbox.history(), sandbox.annotations().content()));
         var recorded = new RecordedGameDocument("Database game", sandbox.history(), "catalog:fixture#1");
         Path notes = root.resolve("recorded.notes.json");
         recorded.annotations().setGameNote("Saved notes");
+        recorded.annotations().setProtagonist(Nation.RUSSIA);
+        recorded.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 1, Nation.ENGLAND,
+                List.of(Nation.RUSSIA), "A recorded autumn exchange."));
         recorded.save(notes);
         String notesBefore = Files.readString(notes);
         recorded.annotations().setGameNote("Unsaved notes");
@@ -70,7 +81,7 @@ public final class ViewerProjectSelfCheck {
                 List.of(new ViewerProject.Game(sandbox.id(), true, sourcePhases), game(duplicate), archive)),
                 new ViewerProject.Folder("Aliases", false, List.of(game(recorded))));
         var view = new ViewerProject.View(List.of(0), List.of(0, 0, 0, 0, 0), 0,
-                List.of(order), Province.Par, 1.7, false, true, false, 2,
+                List.of(order), Province.Par, 1.7, false, true, false, 5,
                 0.35, 0.65, 0.45, 1200, 850, false, 0.2, 0.3);
         var query = new GameLibrary.Query("Tournament", List.of("Alice", "Bob"),
                 io.catalog.CatalogSearch.MatchMode.ANY);
@@ -171,6 +182,26 @@ public final class ViewerProjectSelfCheck {
         cleanProject.write(second);
         check(!ViewerProject.read(second).documents().get(clean.id()).dirty(),
                 "Snapshot captured later live edits or changed a clean unnamed sandbox's baseline");
+        var legacyProject = JSON.object(JsonReader.read(Files.readString(second)), "project");
+        var legacyState = JSON.object(JSON.object(JSON.array(legacyProject.get("documents"), "documents")
+                .getFirst(), "document").get("state"), "state");
+        var legacySandbox = JSON.object(JSON.object(legacyState.get("sandbox"), "sandbox")
+                .get("content"), "content");
+        var legacyAnnotations = JSON.object(legacySandbox.get("annotations"), "annotations");
+        var legacySidecar = JSON.object(JSON.object(legacyState.get("annotationFile"), "annotationFile")
+                .get("notes"), "notes");
+        for (var content : List.of(legacyAnnotations, legacySidecar)) {
+            content.put("schema", "jreferee-move-notes-v4");
+            content.remove("protagonist");
+            content.remove("press");
+        }
+        Path legacyPath = root.resolve("legacy-annotations.project.json");
+        Files.writeString(legacyPath, json(legacyProject));
+        GameDocument legacyDocument = ViewerProject.read(legacyPath).documents().get(clean.id());
+        check(!legacyDocument.dirty() && !legacyDocument.annotationFile().dirty()
+                        && legacyDocument.annotations().protagonist() == null
+                        && legacyDocument.annotations().press().isEmpty(),
+                "Adding press changed older project save baselines or invented messages");
         clean.click(Province.Mar);
         clean.click(Province.Mar);
         String paris = MoveNotes.key(clean.orderAt(Province.Par));

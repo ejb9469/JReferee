@@ -14,7 +14,6 @@ import java.util.function.Supplier;
 
 /** JavaFX file selection and a single save/discard/cancel flow for documents. */
 public final class DocumentDialogs {
-
     private final Supplier<Window> owner;
     private final Runnable pause;
     private final BiConsumer<String, Throwable> failure;
@@ -81,7 +80,7 @@ public final class DocumentDialogs {
         try {
             MoveNotes.Content content = document.annotations().read(file.toPath());
             if (document.annotationsDirty() && confirm("Replace unsaved annotations?",
-                    "Loading will replace this game's move annotations, game notes and phase notes.",
+                    "Loading will replace this game's move annotations, game notes, phase notes, press and protagonist.",
                     ButtonType.YES, ButtonType.CANCEL) != ButtonType.YES)
                 return false;
             document.annotationFile().load(file.toPath(), content);
@@ -108,9 +107,9 @@ public final class DocumentDialogs {
         ButtonType discard = new ButtonType("Discard", ButtonBar.ButtonData.NO);
         List<String> changes = new ArrayList<>();
         if (sandboxes > 0)
-            changes.add(sandboxes + " sandbox(es) have unsaved phases, orders or annotations.");
+            changes.add(sandboxes + " sandbox(es) have unsaved phases, orders, annotations or press.");
         if (annotations > 0)
-            changes.add(annotations + " game(s) have unsaved annotations or notes.");
+            changes.add(annotations + " game(s) have unsaved annotations, notes or press.");
         Alert alert = new Alert(Alert.AlertType.CONFIRMATION,
                 (exiting ? "Save changes before exiting?\n\n" : unsaved.getFirst().title() + "\n\n")
                         + String.join("\n", changes), save, discard, ButtonType.CANCEL);
@@ -144,5 +143,4 @@ public final class DocumentDialogs {
                 sandbox ? "*.sandbox.json" : "*.notes.json"));
         return chooser;
     }
-
 }
