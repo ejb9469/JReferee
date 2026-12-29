@@ -11,48 +11,20 @@ import javafx.geometry.Pos;
 import javafx.scene.Node;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
-import javafx.stage.FileChooser;
 import javafx.stage.Window;
 
-import java.io.File;
-import java.io.IOException;
-import java.nio.file.*;
 import java.util.*;
-import java.util.function.BiConsumer;
 import java.util.function.Consumer;
 
 /** Optional per-game annotation editor; source histories remain unchanged. */
 public final class MoveAnnotations extends VBox {
 
-    private static final class Book {
-        final String title;
-        MoveNotes notes;
-        final Sandbox sandbox;
-        Path file;
-        MoveNotes.Content savedContent;
-
-        Book(String title, MoveNotes notes) {
-            this(title, notes, null);
-        }
-
-        Book(String title, MoveNotes notes, Sandbox sandbox) {
-            this.title = title;
-            this.notes = notes;
-            this.sandbox = sandbox;
-            savedContent = notes.content();
-        }
-
-        boolean unsaved() {
-            return sandbox == null ? !notes.content().equals(savedContent) : sandbox.annotationsDirty();
-        }
-    }
-
     private final TableView<GameHistory.Submission> orders;
     private final ObservableBooleanValue busy;
     private final Runnable pause;
-    private final BiConsumer<String, Throwable> failure;
+    private final DocumentDialogs files;
+    private final Consumer<GameDocument> documentChanged;
     private final Consumer<Map<String, MoveNotes.Symbol>> symbolsChanged;
-    private final Map<String, Book> books = new LinkedHashMap<>();
     private final ListView<MoveNotes.Note> list = new ListView<>();
     private final Label summary = new Label();
     private final TextArea gameNotes = new TextArea();
@@ -67,23 +39,21 @@ public final class MoveAnnotations extends VBox {
     private final List<ToggleGroup> symbolGroups = new ArrayList<>();
     private final ContextMenu orderMenu = new ContextMenu();
     private final StringProperty tabTitle = new SimpleStringProperty("My annotations");
-    private GameHistory history;
-    private Book book;
-    private Book editorBook;
+    private GameDocument document;
+    private GameDocument editorDocument;
     private int turn;
     private int editorTurn = -1;
     private boolean refreshingNotes;
-    private String context = "";
-    private Consumer<Sandbox> sandboxChanged = sandbox -> {};
 
     public MoveAnnotations(TableView<GameHistory.Submission> orders, ObservableBooleanValue busy,
-                           Runnable pause, BiConsumer<String, Throwable> failure,
+                           Runnable pause, DocumentDialogs files, Consumer<GameDocument> documentChanged,
                            Consumer<Map<String, MoveNotes.Symbol>> symbolsChanged) {
         super(6);
         this.orders = orders;
         this.busy = busy;
         this.pause = pause;
-        this.failure = failure;
+        this.files = Objects.requireNonNull(files);
+        this.documentChanged = Objects.requireNonNull(documentChanged);
         this.symbolsChanged = Objects.requireNonNull(symbolsChanged);
         setId("move-annotations");
         setPadding(new Insets(8));
@@ -132,7 +102,10 @@ public final class MoveAnnotations extends VBox {
         edit.disableProperty().bind(list.getSelectionModel().selectedItemProperty().isNull().or(busy));
         delete.disableProperty().bind(edit.disableProperty());
         Button load = button("Load annotations...", "move-note-load", this::load);
-        Button save = button("Save annotations...", "move-note-save", () -> save(book));
+        Button save = button("Save annotations...", "move-note-save", () -> {
+            files.saveAnnotations(document);
+            refreshSummary();
+        });
         load.disableProperty().bind(unavailable.or(busy));
         save.disableProperty().bind(unavailable.or(busy));
         summary.setId("move-note-summary");
@@ -188,10 +161,11 @@ public final class MoveAnnotations extends VBox {
                 pause.run();
         });
         editor.textProperty().addListener((observable, old, text) -> {
-            if (refreshingNotes || book == null)
+            if (refreshingNotes || document == null)
                 return;
             pause.run();
-            boolean changed = phase ? book.notes.setPhaseNote(turn, text) : book.notes.setGameNote(text);
+            boolean changed = phase ? document.annotations().setPhaseNote(turn, text)
+                    : document.annotations().setGameNote(text);
             if (changed) {
                 changed();
                 refreshSummary();
@@ -209,33 +183,28 @@ public final class MoveAnnotations extends VBox {
     public ReadOnlyStringProperty tabTitleProperty() { return tabTitle; }
 
     public MoveNotes.Content content() {
-        if (book == null)
+        if (document == null)
             throw new IllegalStateException("Select a game before copying its annotations.");
-        return book.notes.content();
+        return document.annotations().content();
     }
 
-    public void setOnSandboxChanged(Consumer<Sandbox> listener) {
-        sandboxChanged = Objects.requireNonNull(listener);
-    }
-
-    public void sandboxSaved(Sandbox sandbox) {
-        if (book != null && book.sandbox == sandbox)
+    public void documentSaved(GameDocument saved) {
+        if (document == saved)
             refreshSummary();
     }
 
     private void changed() {
-        if (book.sandbox != null)
-            sandboxChanged.accept(book.sandbox);
+        documentChanged.accept(document);
     }
 
     public MoveNotes.Symbol symbol(GameHistory.Submission order) {
-        return book == null ? null : book.notes.symbols(turn).get(MoveNotes.key(order));
+        return document == null ? null : document.annotations().symbols(turn).get(MoveNotes.key(order));
     }
 
     public Map<String, String> textAnnotations() {
         Map<String, String> result = new LinkedHashMap<>();
-        if (book != null)
-            for (MoveNotes.Note note : book.notes.entries())
+        if (document != null)
+            for (MoveNotes.Note note : document.annotations().entries())
                 if (note.turn() == turn)
                     for (String order : note.orders())
                         result.merge(order, note.text(), (first, next) -> first + "\n\n" + next);
@@ -309,9 +278,9 @@ public final class MoveAnnotations extends VBox {
 
     private MoveNotes.Symbol commonSymbol() {
         var selected = orders.getSelectionModel().getSelectedItems();
-        if (selected.isEmpty() || book == null)
+        if (selected.isEmpty() || document == null)
             return null;
-        Map<String, MoveNotes.Symbol> symbols = book.notes.symbols(turn);
+        Map<String, MoveNotes.Symbol> symbols = document.annotations().symbols(turn);
         MoveNotes.Symbol common = symbols.get(MoveNotes.key(selected.getFirst()));
         return selected.stream().allMatch(order -> symbols.get(MoveNotes.key(order)) == common) ? common : null;
     }
@@ -320,7 +289,7 @@ public final class MoveAnnotations extends VBox {
         pause.run();
         List<String> selected = orders.getSelectionModel().getSelectedItems().stream()
                 .map(MoveNotes::key).distinct().toList();
-        if (book.notes.setSymbol(turn, selected, symbol))
+        if (document.annotations().setSymbol(turn, selected, symbol))
             changed();
         refreshStatus();
     }
@@ -328,7 +297,7 @@ public final class MoveAnnotations extends VBox {
     private void refreshSymbolButtons() {
         List<String> selected = orders.getSelectionModel().getSelectedItems().stream()
                 .map(MoveNotes::key).toList();
-        Map<String, MoveNotes.Symbol> symbols = book == null ? Map.of() : book.notes.symbols(turn);
+        Map<String, MoveNotes.Symbol> symbols = document == null ? Map.of() : document.annotations().symbols(turn);
         noSelection.set(selected.isEmpty());
         nothingToClear.set(selected.stream().noneMatch(symbols::containsKey));
         MoveNotes.Symbol common = commonSymbol();
@@ -347,31 +316,10 @@ public final class MoveAnnotations extends VBox {
         return add;
     }
 
-    public void show(String title, GameHistory history, int turn) {
-        show(title, history, turn, "");
-    }
-
-    public void show(String title, GameHistory history, int turn, String context) {
+    public void show(GameDocument document, int turn) {
         orderMenu.hide();
-        if (this.history != history || !this.context.equals(context)) {
-            MoveNotes candidate = new MoveNotes(history, context);
-            book = books.computeIfAbsent(candidate.gameId() + "/" + candidate.fingerprint(),
-                    key -> new Book(title, candidate));
-            this.history = history;
-            this.context = context;
-        }
-        this.turn = turn;
-        unavailable.set(false);
-        refresh();
-    }
-
-    public void showSandbox(Sandbox sandbox, int turn) {
-        orderMenu.hide();
-        context = sandbox.annotations().gameId();
-        book = books.computeIfAbsent(context,
-                key -> new Book(sandbox.title(), sandbox.annotations(), sandbox));
-        book.notes = sandbox.annotations();
-        history = sandbox.history();
+        Objects.checkIndex(turn, document.history().positions().size());
+        this.document = Objects.requireNonNull(document);
         this.turn = turn;
         unavailable.set(false);
         refresh();
@@ -410,7 +358,7 @@ public final class MoveAnnotations extends VBox {
             MoveNotes.Note note = new MoveNotes.Note(existing == null ? UUID.randomUUID() : existing.id(),
                     turn, selected, value);
             if (!note.equals(existing)) {
-                book.notes.put(note);
+                document.annotations().put(note);
                 changed();
                 refresh();
                 list.getSelectionModel().select(note);
@@ -423,118 +371,24 @@ public final class MoveAnnotations extends VBox {
         var note = list.getSelectionModel().getSelectedItem();
         if (confirm("Delete annotation?", note.text(), ButtonType.YES, ButtonType.NO) != ButtonType.YES)
             return;
-        book.notes.remove(note);
+        document.annotations().remove(note);
         changed();
         refresh();
     }
 
     private void load() {
-        pause.run();
-        FileChooser chooser = chooser("Load annotations for " + book.title);
-        File file = chooser.showOpenDialog(owner());
-        if (file == null) return;
-        try {
-            MoveNotes.Content loaded = book.notes.read(file.toPath());
-            if (book.unsaved() && confirm("Replace unsaved annotations?",
-                    "Loading will replace this game's move annotations, game notes and phase notes.",
-                    ButtonType.YES, ButtonType.CANCEL)
-                    != ButtonType.YES)
-                return;
-            book.notes.replace(loaded);
-            book.file = file.toPath().toAbsolutePath();
-            book.savedContent = book.notes.content();
-            if (book.sandbox != null)
-                sandboxChanged.accept(book.sandbox);
-            editorBook = null;
+        if (files.loadAnnotations(document)) {
+            editorDocument = null;
             refresh();
-        } catch (IOException | IllegalArgumentException exception) {
-            failure.accept("Unable to load annotations", exception);
         }
-    }
-
-    private boolean save(Book target) {
-        pause.run();
-        FileChooser chooser = chooser("Save annotations for " + target.title);
-        chooser.setInitialFileName(target.file == null ? target.notes.fileName(target.title)
-                : target.file.getFileName().toString());
-        if (target.file != null && Files.isDirectory(target.file.getParent()))
-            chooser.setInitialDirectory(target.file.getParent().toFile());
-        File file = chooser.showSaveDialog(owner());
-        if (file == null) return false;
-        Path path = file.toPath().toAbsolutePath();
-        if (!path.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".notes.json")) {
-            path = path.resolveSibling(path.getFileName() + ".notes.json");
-            if (Files.exists(path) && confirm("Replace annotation file?", path.toString(),
-                    ButtonType.YES, ButtonType.NO) != ButtonType.YES)
-                return false;
-        }
-        try {
-            target.notes.write(path);
-            target.file = path;
-            target.savedContent = target.notes.content();
-            refresh();
-            return true;
-        } catch (IOException | IllegalArgumentException exception) {
-            failure.accept("Unable to save annotations", exception);
-            return false;
-        }
-    }
-
-    private List<Book> unsavedGames() {
-        return books.values().stream().filter(value -> value.sandbox == null && value.unsaved()).toList();
-    }
-
-    public int unsavedGameCount() {
-        return unsavedGames().size();
-    }
-
-    public boolean saveUnsavedGames() {
-        pause.run();
-        for (Book target : unsavedGames())
-            if (!save(target)) return false;
-        return true;
-    }
-
-    public boolean confirmClose() {
-        pause.run();
-        int count = unsavedGameCount();
-        if (count == 0) return true;
-        ButtonType saveAll = new ButtonType("Save all", ButtonBar.ButtonData.YES);
-        ButtonType discard = new ButtonType("Discard", ButtonBar.ButtonData.NO);
-        ButtonType result = confirm("Unsaved annotations and notes",
-                count + " game(s) have unsaved annotations or notes.", saveAll, discard, ButtonType.CANCEL);
-        if (result == discard) return true;
-        return result == saveAll && saveUnsavedGames();
-    }
-
-    public boolean closeGame(String gameId) {
-        pause.run();
-        List<Book> closing = books.values().stream()
-                .filter(value -> value.notes.gameId().equals(gameId)).toList();
-        for (Book target : closing) {
-            if (target.sandbox != null || !target.unsaved())
-                continue;
-            ButtonType save = new ButtonType("Save annotations", ButtonBar.ButtonData.YES);
-            ButtonType discard = new ButtonType("Discard", ButtonBar.ButtonData.NO);
-            ButtonType answer = confirm("Close game with unsaved annotations?",
-                    target.title + " has unsaved annotations or notes.", save, discard, ButtonType.CANCEL);
-            if (answer != discard && (answer != save || !save(target)))
-                return false;
-        }
-        books.values().removeAll(closing);
-        if (closing.contains(book))
-            clear();
-        return true;
     }
 
     public void clear() {
         orderMenu.hide();
-        book = null;
-        history = null;
-        editorBook = null;
+        document = null;
+        editorDocument = null;
         editorTurn = -1;
         turn = 0;
-        context = "";
         unavailable.set(true);
         list.getItems().clear();
         gameNotes.clear();
@@ -550,17 +404,17 @@ public final class MoveAnnotations extends VBox {
     }
 
     private void refresh() {
-        list.getItems().setAll(book.notes.entries().stream().filter(note -> note.turn() == turn).toList());
+        list.getItems().setAll(document.annotations().entries().stream().filter(note -> note.turn() == turn).toList());
         refreshingNotes = true;
         try {
-            gameHeading.setText("Game notes - " + book.title);
-            var position = history.positions().get(turn);
+            gameHeading.setText("Game notes - " + document.title());
+            var position = document.history().positions().get(turn);
             phaseHeading.setText("Phase notes - " + position.moment().year() + " "
                     + position.moment().gamePhase().name().replace('_', ' ')
                     + (position.terminal() ? " [final]" : ""));
-            showNote(gameNotes, book.notes.gameNote(), editorBook != book);
-            showNote(phaseNotes, book.notes.phaseNote(turn), editorBook != book || editorTurn != turn);
-            editorBook = book;
+            showNote(gameNotes, document.annotations().gameNote(), editorDocument != document);
+            showNote(phaseNotes, document.annotations().phaseNote(turn), editorDocument != document || editorTurn != turn);
+            editorDocument = document;
             editorTurn = turn;
             gameError.setText("");
             phaseError.setText("");
@@ -582,28 +436,32 @@ public final class MoveAnnotations extends VBox {
         refreshSummary();
         refreshSymbolButtons();
         list.refresh();
-        symbolsChanged.accept(book.notes.symbols(turn));
+        symbolsChanged.accept(document.annotations().symbols(turn));
     }
 
     private void refreshSummary() {
         int notes = list.getItems().size();
-        Map<String, MoveNotes.Symbol> symbols = book.notes.symbols(turn);
-        int generalNotes = (book.notes.gameNote().isEmpty() ? 0 : 1) + (book.notes.phaseNote(turn).isEmpty() ? 0 : 1);
-        tabTitle.set("My annotations (" + (notes + symbols.size() + generalNotes) + ")" + (book.unsaved() ? " *" : ""));
+        MoveNotes annotations = document.annotations();
+        Map<String, MoveNotes.Symbol> symbols = annotations.symbols(turn);
+        int generalNotes = (annotations.gameNote().isEmpty() ? 0 : 1) + (annotations.phaseNote(turn).isEmpty() ? 0 : 1);
+        boolean sandbox = document.saveKind() == GameDocument.SaveKind.SANDBOX;
+        var file = document.annotationFile().path();
+        tabTitle.set("My annotations (" + (notes + symbols.size() + generalNotes) + ")"
+                + (document.annotationsDirty() ? " *" : ""));
         summary.setText(notes + " text note(s), " + symbols.size() + " symbol(s) this turn; "
-                + book.notes.entries().size() + " text note(s), " + book.notes.marks().size()
-                + " symbol(s) in this game. Game notes: " + (book.notes.gameNote().isEmpty() ? "none" : "present")
-                + "; phase notes: " + book.notes.phaseNotes().size() + " phase(s). "
-                + (book.unsaved() ? "Unsaved changes. " : "")
-                + (book.sandbox == null ? "" : "Included with Save sandbox. ")
-                + (book.file == null ? book.sandbox == null ? "No annotation file saved or loaded."
-                : book.sandbox.file() == null ? "Sandbox has not been saved." : book.sandbox.file().toString()
-                : book.file.toString()));
+                + annotations.entries().size() + " text note(s), " + annotations.marks().size()
+                + " symbol(s) in this game. Game notes: " + (annotations.gameNote().isEmpty() ? "none" : "present")
+                + "; phase notes: " + annotations.phaseNotes().size() + " phase(s). "
+                + (document.annotationsDirty() ? "Unsaved changes. " : "")
+                + (sandbox ? "Included with Save sandbox. " : "")
+                + (file == null ? !sandbox ? "No annotation file saved or loaded."
+                : document.file() == null ? "Sandbox has not been saved." : document.file().toString()
+                : file.toString()));
     }
 
     private DiplomacyText.Content describe(List<String> keys) {
         DiplomacyText.Content content = new DiplomacyText.Content();
-        for (var order : history.positions().get(turn).orders().stream()
+        for (var order : document.history().positions().get(turn).orders().stream()
                 .filter(order -> keys.contains(MoveNotes.key(order)))
                 .distinct().toList()) {
             if (!content.text().isEmpty())
@@ -621,14 +479,6 @@ public final class MoveAnnotations extends VBox {
         alert.initOwner(owner());
         alert.setHeaderText(title);
         return alert.showAndWait().orElse(ButtonType.CANCEL);
-    }
-
-    private static FileChooser chooser(String title) {
-        FileChooser chooser = new FileChooser();
-        chooser.setTitle(title);
-        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter(
-                "JReferee annotations and notes", "*.notes.json"));
-        return chooser;
     }
 
     private static Button button(String text, String id, Runnable action) {

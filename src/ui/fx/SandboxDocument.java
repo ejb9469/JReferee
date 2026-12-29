@@ -1,0 +1,55 @@
+package ui.fx;
+
+import domain.OrderType;
+import domain.Province;
+import game.record.GameHistory;
+import phase.UnitId;
+
+import java.io.IOException;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.util.List;
+import java.util.Objects;
+
+/** Adapts the existing sandbox engine and file format to an open document. */
+public final class SandboxDocument implements EditableGameDocument {
+
+    private final Sandbox sandbox;
+    private final AnnotationFile annotations;
+
+    public SandboxDocument(Sandbox sandbox) {
+        this.sandbox = Objects.requireNonNull(sandbox);
+        annotations = new AnnotationFile(sandbox::annotations);
+    }
+
+    @Override public String id() { return "sandbox:" + sandbox.id(); }
+    @Override public String title() { return sandbox.title(); }
+    @Override public GameHistory history() { return sandbox.history(); }
+    @Override public AnnotationFile annotationFile() { return annotations; }
+    @Override public boolean annotationsDirty() { return sandbox.annotationsDirty(); }
+    @Override public boolean dirty() { return sandbox.dirty(); }
+    @Override public Path file() { return sandbox.file(); }
+    @Override public SaveKind saveKind() { return SaveKind.SANDBOX; }
+    @Override public void save(Path path) throws IOException { sandbox.write(path); }
+    @Override public boolean editable() { return sandbox.editable(); }
+    @Override public boolean isRetreat() { return sandbox.isRetreat(); }
+    @Override public boolean isAdjustment() { return sandbox.isAdjustment(); }
+    @Override public Province origin() { return sandbox.origin(); }
+    @Override public String prompt() { return sandbox.prompt(); }
+    @Override public void cancel() { sandbox.cancel(); }
+    @Override public void mode(OrderType type) { sandbox.mode(type); }
+    @Override public List<Province> destinations(Province clicked) { return sandbox.destinations(clicked); }
+    @Override public boolean click(Province clicked) { return sandbox.click(clicked); }
+    @Override public UnitId unitAt(Province province) { return sandbox.unitAt(province); }
+    @Override public GameHistory.Submission orderAt(Province province) { return sandbox.orderAt(province); }
+    @Override public boolean removeOrder(GameHistory.Submission order) { return sandbox.removeOrder(order); }
+    @Override public List<GameHistory.Submission> buildOptions(Province province) {
+        return sandbox.buildOptions(province);
+    }
+    @Override public boolean submit(GameHistory.Submission order) { return sandbox.submit(order); }
+    @Override public void editFrom(int turn) { sandbox.editFrom(turn); }
+    @Override public String adjudicationSummary() { return sandbox.adjudicationSummary(); }
+    @Override public void adjudicate() { sandbox.adjudicate(); }
+    @Override public String export(Path database) throws IOException, SQLException { return sandbox.export(database); }
+
+}

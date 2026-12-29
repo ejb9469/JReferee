@@ -144,6 +144,7 @@ The program's core is a DATC-compliant* Diplomacy adjudicator, written in base* 
     - `GameBrowserServer` — read-only browser for DiploBN, webDiplomacy Classic, Backstabbr, and internal snapshot archives in one catalog; recorded-game mode also works without a database
     - `ProposalViewerServer` — local browser interface for candidate orders, policy scores, & optional search diagnostics
     - `BoardSnapshotMapper` / `BoardSnapshotJsonWriter` — dependency-free DTO mapping and JSON serialization for viewer clients
+    - `fx.DipToolViewer` — JavaFX desktop viewer for catalogs, replay archives and editable sandboxes.
 
 - ### `misc.*`
     - `scoring.ScoringSystem` — enum of tournament scoring rules: e.g. Draw-Size, Sum-of-Squares, C-Diplo 100, Open Mind the Gap, & Duct Tape V2; calculates points from final supply-center counts & provides fixed-scale rewards for agent evaluation

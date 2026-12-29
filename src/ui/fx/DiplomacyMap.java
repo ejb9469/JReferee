@@ -68,6 +68,7 @@ public final class DiplomacyMap extends Pane {
     private final Group arrows = new Group();
     private final Group units = new Group();
     private final Group disbands = new Group();
+    private final Group builds = new Group();
     private final Group annotations = new Group();
     private final Map<Rectangle, List<GameHistory.Submission>> selectionOutlines = new LinkedHashMap<>();
     private final Map<Province, Rectangle> inputOutlines = new EnumMap<>(Province.class);
@@ -182,10 +183,13 @@ public final class DiplomacyMap extends Pane {
         disbands.setId("map-disbands");
         disbands.setMouseTransparent(true);
         disbands.visibleProperty().bind(arrows.visibleProperty());
+        builds.setId("map-builds");
+        builds.setMouseTransparent(true);
+        builds.visibleProperty().bind(arrows.visibleProperty());
         annotations.setId("map-move-symbols");
         annotations.setPickOnBounds(false);
         drawing.getChildren().addAll(new Rectangle(WIDTH, HEIGHT, SEA),
-                geography, centers, labels, arrows, units, disbands, annotations);
+                geography, centers, labels, arrows, units, disbands, builds, annotations);
         drawing.setClip(new Rectangle(WIDTH, HEIGHT));
         viewport.setManaged(false);
         getChildren().add(viewport);
@@ -258,6 +262,15 @@ public final class DiplomacyMap extends Pane {
         }
         position.board().locations().forEach((unit, province) -> token(unit, province, false));
         position.dislodged().forEach((unit, province) -> token(unit, province, true));
+        if (position.moment().gamePhase().isAdjustment()) {
+            Set<Province> occupied = EnumSet.noneOf(Province.class);
+            position.board().locations().values().forEach(province -> occupied.add(Province.canonical(province)));
+            position.dislodged().values().forEach(province -> occupied.add(Province.canonical(province)));
+            for (var order : position.orders())
+                if (order.orderType() == OrderType.BUILD && occupied.add(Province.canonical(order.origin())))
+                    token(UnitId.newlyBuilt(position.moment().year(), order.owner(), order.unitType(), order.origin()),
+                            order.origin(), false, true);
+        }
     }
 
     public void clear() {
@@ -279,6 +292,7 @@ public final class DiplomacyMap extends Pane {
         selectionOutlines.clear();
         inputOutlines.clear();
         disbands.getChildren().clear();
+        builds.getChildren().clear();
         clearAnnotations();
         annotationAnchors.clear();
     }
@@ -451,6 +465,10 @@ public final class DiplomacyMap extends Pane {
     }
 
     private void token(UnitId unit, Province province, boolean dislodged) {
+        token(unit, province, dislodged, false);
+    }
+
+    private void token(UnitId unit, Province province, boolean dislodged, boolean built) {
         Point2D point = tokenPoint(province, dislodged);
         Shape body = unit.unitType() == UnitType.ARMY
                 ? new Rectangle(-20, -15, 40, 30)
@@ -534,8 +552,29 @@ public final class DiplomacyMap extends Pane {
             }
         });
         units.getChildren().add(token);
-        if (disbanding(unit, province, dislodged))
+        if (built)
+            build(unit, province, point);
+        else if (disbanding(unit, province, dislodged))
             disband(unit, province, point, scale);
+    }
+
+    private void build(UnitId unit, Province province, Point2D point) {
+        Circle ring = new Circle(point.getX(), point.getY(), 30, Color.TRANSPARENT);
+        ring.setStroke(Color.LIGHTYELLOW);
+        ring.setStrokeWidth(3.5);
+        Text asterisk = new Text("*");
+        asterisk.setFont(Font.font("SansSerif", FontWeight.BOLD, 36));
+        asterisk.setFill(Color.LIGHTYELLOW);
+        asterisk.setStroke(Color.web("#514b28"));
+        asterisk.setStrokeWidth(0.8);
+        asterisk.setStrokeType(StrokeType.OUTSIDE);
+        var bounds = asterisk.getLayoutBounds();
+        asterisk.setX(point.getX() - 22 - (bounds.getMinX() + bounds.getMaxX()) / 2);
+        asterisk.setY(point.getY() - 16 - (bounds.getMinY() + bounds.getMaxY()) / 2);
+        Group marker = new Group(ring, asterisk);
+        marker.setUserData(unit);
+        marker.setAccessibleText("Build order: " + DiplomacyText.unitText(unit, province));
+        builds.getChildren().add(marker);
     }
 
     private void selectUnit(Group token, Province province, List<GameHistory.Submission> orders,
