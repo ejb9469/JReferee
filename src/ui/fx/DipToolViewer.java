@@ -559,10 +559,6 @@ public final class DipToolViewer extends Application {
                             + "Browses JReferee SQLite catalogs without modifying them.\n");
             for (MoveNotes.Symbol symbol : MoveNotes.Symbol.values())
                 help.symbol(symbol).text("  ");
-            help.text("\nClear symbols removes them. Read-only text supports selection, Ctrl+A and Ctrl+C."
-                    + "\n\nUndo: Ctrl+Z. Redo: Ctrl+Shift+Z or Ctrl+Y."
-                    + "\nEdit history retains up to 100 workspace actions for this session."
-                    + "\nOpening a project starts a fresh history. Saved files are preserved when undoing edits.");
             alert.getDialogPane().setContent(DiplomacyText.inline(help));
             alert.getDialogPane().setPrefWidth(640);
             alert.initOwner(stage);
