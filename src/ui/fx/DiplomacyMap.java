@@ -406,7 +406,7 @@ public final class DiplomacyMap extends Pane {
         select(input.province());
     }
 
-    /** Captures the full board at its native resolution with the current display options. */
+    /** Captures the full board with its display options and annotations, excluding selection highlights. */
     public WritableImage snapshotBoard() {
         if (!Platform.isFxApplicationThread())
             throw new IllegalStateException("snapshotBoard must run on the JavaFX application thread");
@@ -415,7 +415,26 @@ public final class DiplomacyMap extends Pane {
         SnapshotParameters parameters = new SnapshotParameters();
         parameters.setFill(SEA);
         parameters.setViewport(new Rectangle2D(0, 0, WIDTH, HEIGHT));
-        return drawing.snapshot(parameters, new WritableImage((int) WIDTH, (int) HEIGHT));
+        var outlines = new ArrayList<>(selectionOutlines.keySet());
+        outlines.addAll(inputOutlines.values());
+        outlines.removeIf(outline -> !outline.isVisible());
+        SVGPath territory = territories.get(selected);
+        var stroke = territory == null ? null : territory.getStroke();
+        double strokeWidth = territory == null ? 0 : territory.getStrokeWidth();
+        try {
+            outlines.forEach(outline -> outline.setVisible(false));
+            if (territory != null) {
+                territory.setStroke(Color.web("#677177"));
+                territory.setStrokeWidth(1.5);
+            }
+            return drawing.snapshot(parameters, new WritableImage((int) WIDTH, (int) HEIGHT));
+        } finally {
+            outlines.forEach(outline -> outline.setVisible(true));
+            if (territory != null) {
+                territory.setStroke(stroke);
+                territory.setStrokeWidth(strokeWidth);
+            }
+        }
     }
 
     public void select(Province province) {
@@ -558,9 +577,9 @@ public final class DiplomacyMap extends Pane {
                         && Province.equalsIgnoreCoast(result.origin(), province)
                         && result.retreatOrder() == retreating
                         && (retreating && (position.ordersKnown()
-                                && submissions.stream().noneMatch(order -> order.orderType() == OrderType.RETREAT)
-                                || Objects.toString(result.reason(), "").startsWith("DESTROYED_")
-                                || Objects.toString(result.reason(), "").startsWith("Implicit disband:"))
+                        && submissions.stream().noneMatch(order -> order.orderType() == OrderType.RETREAT)
+                        || Objects.toString(result.reason(), "").startsWith("DESTROYED_")
+                        || Objects.toString(result.reason(), "").startsWith("Implicit disband:"))
                         || !retreating && "AUTOMATIC_DISBAND".equals(result.reason())));
     }
 
