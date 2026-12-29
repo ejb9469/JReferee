@@ -25,6 +25,7 @@ public final class ViewerProjectSelfCheck {
             roundTrip(root);
             branchRanges(root);
             renamedSandboxes(root);
+            phaseDrafts(root);
             System.out.println("ViewerProjectSelfCheck passed: " + assertions + " assertions.");
         } finally {
             try (var files = Files.walk(root)) {
@@ -350,6 +351,56 @@ public final class ViewerProjectSelfCheck {
 
     private static ViewerProject.Game game(GameDocument document) {
         return game(document, document.firstTurn());
+    }
+
+    private static void phaseDrafts(Path root) throws Exception {
+        EditableGameDocument source = new SandboxDocument(Sandbox.createBlank("Phase drafts"));
+        source.adjudicate();
+        source.adjudicate();
+        source.adjudicate();
+        Path standalone = root.resolve("phase-drafts.sandbox.json");
+        source.save(standalone);
+        var first = source.editPhase(0);
+        first.click(Province.Par); first.click(Province.Bur);
+        first.annotations().setPhaseNote(0, "Changed opening");
+        var second = source.editPhase(1);
+        second.click(Province.Par); second.click(Province.Gas);
+        second.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 1, Nation.FRANCE,
+                List.of(Nation.RUSSIA), "Alternative autumn"));
+        source.save(standalone);
+        first.annotations().setGameNote("Unsaved draft notes");
+        var project = new ViewerProject(List.of(new ViewerProject.Document(source)),
+                List.of(new ViewerProject.Folder("Games", List.of(game(source)))), null);
+        Path file = root.resolve("phase-drafts.project.json");
+        project.write(file);
+        var loaded = ViewerProject.read(file);
+        var restored = (EditableGameDocument) loaded.documents().get(source.id());
+        check(loaded.project().stateKey().equals(project.stateKey()) && restored.dirty()
+                        && restored.history().equals(source.history()) && restored.phaseView(0) != restored
+                        && restored.phaseView(1) != restored
+                        && restored.phaseView(0).annotations().content().equals(first.annotations().content())
+                        && restored.phaseView(1).annotations().content().equals(second.annotations().content()),
+                "Project round trip lost independently edited phases or their source-save baseline");
+        check(loaded.documents().size() == 1 && restored.canAdjudicate(0) && restored.canAdjudicate(1),
+                "Saving drafts created open branches before adjudication or disabled historical continuation");
+        restored.phaseView(0).annotations().setGameNote("");
+        check(!restored.dirty(), "Project restore lost the saved draft baseline");
+        var futureDraft = restored.phaseView(1);
+        var alternative = restored.adjudicatePhase(0);
+        check(alternative.branchOrigin().orElseThrow().matches(restored)
+                        && restored.phaseView(1) == futureDraft && restored.canAdjudicate(1),
+                "Adjudicating one historical draft discarded another phase's edits");
+        var invalid = JSON.object(JsonReader.read(Files.readString(file)), "project");
+        var document = JSON.object(JSON.array(invalid.get("documents"), "documents").getFirst(), "document");
+        var content = JSON.object(JSON.object(JSON.object(document.get("state"), "state")
+                .get("sandbox"), "sandbox").get("content"), "content");
+        var draft = JSON.object(JSON.array(content.get("drafts"), "drafts").getFirst(), "draft");
+        draft.put("turn", 999);
+        rejectsRead(root, invalid);
+        draft.put("turn", 0);
+        var nested = JSON.object(JSON.object(draft.get("sandbox"), "sandbox").get("content"), "content");
+        nested.put("drafts", List.of(Map.of()));
+        rejectsRead(root, invalid);
     }
 
     private static ViewerProject.Game game(GameDocument document, int firstTurn) {

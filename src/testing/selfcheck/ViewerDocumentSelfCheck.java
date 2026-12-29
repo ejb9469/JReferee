@@ -105,7 +105,8 @@ public final class ViewerDocumentSelfCheck {
         var currentNotes = sandbox.annotations();
         check(currentNotes != previousNotes && currentNotes == engine.annotations(),
                 "Annotation file lost the current sandbox notes");
-        check(!sandbox.canEdit(0) && sandbox.canBranch(0) && sandbox.canEdit(session.turn(sandbox)),
+        check(sandbox.canEdit(0) && !sandbox.canAdjudicate(0) && sandbox.canBranch(0)
+                        && sandbox.canEdit(session.turn(sandbox)) && sandbox.canAdjudicate(session.turn(sandbox)),
                 "Editing capabilities ignored the selected phase");
         session.select(first, 0);
         check(session.turn(sandbox) == 2 && session.selected().orElseThrow() == first,

@@ -25,6 +25,7 @@ public final class SandboxBranchSelfCheck {
         Path root = Files.createTempDirectory("sandbox-branches-");
         try {
             verify(root);
+            verifyPhaseDrafts(root);
             System.out.println("SandboxBranchSelfCheck passed: " + assertions + " assertions.");
         } finally {
             try (var files = Files.walk(root)) {
@@ -176,6 +177,17 @@ public final class SandboxBranchSelfCheck {
         fresh.open(parent);
         check(fresh.branchSource(loaded).orElseThrow() == parent, "Opening parent later failed to restore link");
 
+        var versionFive = JSON.object(JsonReader.read(Files.readString(linked)), "$");
+        versionFive.put("schema", "jreferee-sandbox-v5");
+        versionFive.remove("drafts");
+        Path olderBranch = root.resolve("version-five.sandbox.json");
+        Files.writeString(olderBranch, json(versionFive));
+        var restoredBranch = new SandboxDocument(Sandbox.read(olderBranch));
+        check(restoredBranch.history().equals(loaded.history())
+                        && restoredBranch.branchOrigin().equals(loaded.branchOrigin())
+                        && restoredBranch.firstTurn() == loaded.firstTurn() && !restoredBranch.dirty(),
+                "Version-five branches lost their history, source link or save baseline");
+
         var unlinked = Sandbox.duplicate("Legacy copy", history, notes);
         unlinked.editFrom(2);
         Path legacy = root.resolve("legacy.sandbox.json");
@@ -250,6 +262,152 @@ public final class SandboxBranchSelfCheck {
         sandbox.adjudicate();
         sandbox.annotations().setPhaseNote(3, "Spring");
         return sandbox;
+    }
+
+    private static void verifyPhaseDrafts(Path root) throws Exception {
+        for (int turn = 0; turn < 3; turn++) {
+            EditableGameDocument source = new SandboxDocument(fixture());
+            Path file = root.resolve("draft-source-" + turn + ".sandbox.json");
+            source.save(file);
+            String originalFile = Files.readString(file);
+            var original = source.history();
+            var originalNotes = source.annotations().content();
+            String baseline = source.projectState().toString();
+            check(source.canEdit(turn) && !source.canAdjudicate(turn),
+                    "Historical phases must accept edits and require changed orders before adjudication");
+            EditableGameDocument draft = source.editPhase(turn);
+            check(draft != source && source.phaseView(turn) == draft && !source.dirty()
+                            && source.projectState().toString().equals(baseline),
+                    "Preparing a historical editor changed persisted data or document identity");
+            int phase = turn;
+            rejects(() -> source.adjudicatePhase(phase));
+            if (turn == 0) {
+                draft.click(Province.Par);
+                draft.click(Province.Par);
+            } else if (turn == 1) {
+                draft.click(Province.Bur);
+                rejects(() -> draft.click(Province.Par));
+                draft.click(Province.Ruh);
+            } else {
+                draft.removeOrder(draft.orderAt(Province.Par));
+                draft.submit(draft.buildOptions(Province.Bre).stream()
+                        .filter(order -> order.unitType() == UnitType.FLEET).findFirst().orElseThrow());
+            }
+            draft.annotations().setPhaseNote(turn, "Draft note");
+            draft.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), turn, Nation.FRANCE,
+                    List.of(Nation.GERMANY), "Draft press"));
+            check(source.canAdjudicate(turn) && source.dirty() && source.history().equals(original)
+                            && source.annotations().content().equals(originalNotes),
+                    "Historical edits overwrote the source timeline or its annotations");
+            var selectedDraft = draft.history();
+            var explicit = source.branch("Explicit draft branch", turn);
+            check(explicit.position().orders().equals(draft.position().orders())
+                            && explicit.annotations().content().equals(draft.annotations().content())
+                            && explicit.branchOrigin().orElseThrow().matches(source),
+                    "Explicit branching ignored the selected phase's pending edits");
+            source.save(file);
+            check(!source.dirty() && Files.readString(file).contains("\"drafts\""),
+                    "Saving a sandbox did not establish its phase-draft baseline");
+            var reopened = new SandboxDocument(Sandbox.read(file));
+            var restoredDraft = (EditableGameDocument) reopened.phaseView(turn);
+            check(restoredDraft != reopened && !reopened.dirty()
+                            && restoredDraft.history().equals(selectedDraft)
+                            && restoredDraft.annotations().content().equals(draft.annotations().content())
+                            && reopened.canAdjudicate(turn),
+                    "Sandbox reopen lost draft orders, annotations or adjudication capability");
+            var alternative = reopened.adjudicatePhase(turn);
+            check(alternative != reopened && alternative.id().equals(restoredDraft.id())
+                            && alternative.firstTurn() == turn
+                            && alternative.history().positions().size() == turn + 2
+                            && alternative.branchOrigin().orElseThrow().matches(reopened)
+                            && reopened.phaseView(turn) == reopened
+                            && reopened.history().equals(original) && reopened.annotations().content().equals(originalNotes),
+                    "Historical adjudication failed to promote an independent, linked continuation");
+            check(alternative.annotations().phaseNote(turn).equals("Draft note")
+                            && alternative.annotations().press(turn).size() == 1
+                            && alternative.dirty() && alternative.file() == null,
+                    "Adjudication lost draft content or saved an unnamed branch");
+            Path branch = root.resolve("adjudicated-draft-" + turn + ".sandbox.json");
+            alternative.save(branch);
+            check(Sandbox.read(branch).history().equals(alternative.history()),
+                    "A branch adjudicated from a draft did not replay after saving");
+            int end = alternative.history().positions().size() - 1;
+            String identity = alternative.id();
+            var link = alternative.branchOrigin();
+            check(alternative.adjudicatePhase(end) == alternative && alternative.id().equals(identity)
+                            && alternative.branchOrigin().equals(link)
+                            && alternative.history().positions().size() == end + 2,
+                    "Adjudicating a branch's final phase spawned another branch");
+            source.discardPhaseEdits(turn);
+            check(source.history().equals(original) && source.annotations().content().equals(originalNotes),
+                    "Discarding a phase draft changed its source");
+            source.save(file);
+            check(!source.dirty() && Files.readString(file).equals(originalFile),
+                    "Discarding and saving a draft failed to restore the original sandbox data");
+        }
+
+        EditableGameDocument source = new SandboxDocument(fixture());
+        Path file = root.resolve("continue-source.sandbox.json");
+        source.save(file);
+        String before = Files.readString(file);
+        var draft = source.editPhase(0);
+        draft.click(Province.Par); draft.click(Province.Par);
+        check(source.canAdjudicate(0) && source.dirty(), "Changed order was ignored");
+        draft.click(Province.Par); draft.click(Province.Bur);
+        check(!source.canAdjudicate(0) && !source.dirty(), "Reverted draft orders still required a branch or save");
+        draft.click(Province.Par);
+        check(!source.dirty(), "Pending clicks were persisted as draft data");
+        draft.cancel();
+        source.discardPhaseEdits(0);
+        var latest = source.editPhase(3);
+        check(latest == source, "Final live phase was copied into a draft");
+        latest.click(Province.Par); latest.click(Province.Gas);
+        var history = source.history();
+        check(source.adjudicatePhase(3) == source && source.history().positions().size() == 5
+                        && source.history().positions().subList(0, 3).equals(history.positions().subList(0, 3))
+                        && source.file().equals(file) && source.branchOrigin().isEmpty()
+                        && Files.readString(file).equals(before),
+                "Final-phase adjudication changed identity, source prefix, file association or created a branch");
+        source.save(file);
+        check(Sandbox.read(file).history().equals(source.history()), "Final continuation did not replay");
+
+        var recorded = new RecordedGameDocument("Database", source.history(), "catalog:draft-fixture");
+        EditableGameDocument copy = new SandboxDocument(Sandbox.duplicate("Copy", recorded.history(),
+                recorded.annotations().content()));
+        Path copyFile = root.resolve("continue-copy.sandbox.json");
+        copy.save(copyFile);
+        var copied = copy.history();
+        int end = copied.positions().size() - 1;
+        var copyEditor = copy.editPhase(end);
+        check(copyEditor != copy && !copy.dirty() && copy.canAdjudicate(end),
+                "A copied final phase could not prepare an unchanged continuation");
+        copyEditor.click(Province.Bur); copyEditor.click(Province.Bur);
+        copy.save(copyFile);
+        copy = new SandboxDocument(Sandbox.read(copyFile));
+        check(!copy.dirty() && copy.phaseView(end) != copy, "Copied final-phase draft did not save");
+        String id = copy.id();
+        check(copy.adjudicatePhase(end) == copy && copy.id().equals(id)
+                        && copy.branchOrigin().isEmpty() && copy.file().equals(copyFile)
+                        && copy.history().positions().size() == copied.positions().size() + 1
+                        && recorded.history().equals(copied) && !recorded.canBranch(end),
+                "Adjudicating a copied final phase created an alternative or changed the recorded game");
+        copy.save(copyFile);
+        check(Sandbox.read(copyFile).history().equals(copy.history()), "Copied continuation failed to reopen");
+
+        var limited = new SandboxDocument(Sandbox.duplicate("Unknown ownership",
+                new GameHistory(null, List.of(new GameHistory.Position(null, "ARCHIVED",
+                        source.history().positions().getFirst().moment(),
+                        source.history().positions().getFirst().board(), List.of(), List.of(), Map.of(),
+                        true, true, false, Set.of(Province.Par, Province.Mar, Province.Bre, Province.Mun), null))),
+                new MoveNotes.Content(List.of(), List.of())));
+        limited.editPhase(0).click(Province.Par);
+        rejects(() -> limited.adjudicatePhase(0));
+        var pending = limited.phaseView(0);
+        ((EditableGameDocument) pending).cancel();
+        String preserved = limited.projectState().toString();
+        rejects(() -> limited.adjudicatePhase(0));
+        check(limited.phaseView(0) == pending && limited.projectState().toString().equals(preserved),
+                "Failed adjudication discarded a draft or partially adopted the continuation");
     }
 
     private static void check(boolean value, String message) {

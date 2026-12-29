@@ -24,6 +24,8 @@ public interface GameDocument {
     default MoveNotes annotations() { return annotationFile().notes(); }
     default boolean annotationsDirty() { return annotationFile().dirty(); }
 
+    default GameDocument phaseView(int turn) { return this; }
+
     default Optional<BranchOrigin> branchOrigin() { return Optional.empty(); }
 
     /** Absolute history index where this document's browsable phases begin. */

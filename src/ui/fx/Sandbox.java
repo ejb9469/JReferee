@@ -29,9 +29,10 @@ import java.util.*;
 import static io.training.SelfPlayFiles.json;
 import static io.training.SelfPlayFiles.object;
 
-/** An editable current phase with a replayable history of adjudicated orders. */
+/** A replayable sandbox with independent drafts for historical order changes. */
 public final class Sandbox {
-    private static final String SCHEMA = "jreferee-sandbox-v5";
+    private static final String SCHEMA = "jreferee-sandbox-v6";
+    private static final String BRANCH_SCHEMA = "jreferee-sandbox-v5";
     private static final String SOURCE_SCHEMA = "jreferee-sandbox-v4";
     private static final String ANNOTATION_SCHEMA = "jreferee-sandbox-v3";
     private static final String HISTORY_SCHEMA = "jreferee-sandbox-v2";
@@ -49,6 +50,8 @@ public final class Sandbox {
     private GameHistory sourceHistory;
     private int branchTurn = -1;
     private BranchOrigin branchOrigin;
+    private final Map<Integer, Sandbox> drafts = new TreeMap<>();
+    private String savedDrafts = "[]";
     private MoveNotes annotations;
     private String savedAnnotations;
     private GameHistory savedHistory;
@@ -126,6 +129,7 @@ public final class Sandbox {
         savedSourceHistory = sourceHistory;
         savedBranchTurn = branchTurn;
         savedAnnotations = annotations.contentKey();
+        savedDrafts = json(draftStates());
     }
 
     public UUID id() { return id; }
@@ -138,13 +142,80 @@ public final class Sandbox {
     public boolean annotationsDirty() { return !annotations.contentKey().equals(savedAnnotations); }
     public boolean dirty() {
         return !title.equals(savedTitle) || !history.equals(savedHistory) || !Objects.equals(sourceHistory, savedSourceHistory)
-                || branchTurn != savedBranchTurn || annotationsDirty();
+                || branchTurn != savedBranchTurn || annotationsDirty() || !json(draftStates()).equals(savedDrafts);
     }
     public Province origin() { return origin; }
     public GameHistory.Position position() { return history.positions().getLast(); }
     public boolean editable() { return state != null; }
     public boolean isRetreat() { return state instanceof GameState_Retreats; }
     public boolean isAdjustment() { return state instanceof GameState_Adjustments; }
+
+    Sandbox phaseView(int turn) { return drafts.getOrDefault(turn, this); }
+
+    void discardPhaseEdits(int turn) {
+        if (drafts.remove(turn) == null)
+            throw new IllegalArgumentException("This phase has no order draft.");
+    }
+
+    Sandbox branchFrom(String title, int turn, BranchOrigin origin) {
+        Sandbox result = branch(title, history, annotations.content(), origin);
+        Sandbox draft = drafts.get(turn);
+        if (draft != null) {
+            result.replaceOrders(draft.position().orders());
+            result.annotations.replace(draft.annotations.content());
+        }
+        return result;
+    }
+
+    Sandbox editPhase(int turn, BranchOrigin origin) {
+        Objects.checkIndex(turn, history.positions().size());
+        if (turn == history.positions().size() - 1 && editable())
+            return this;
+        return drafts.computeIfAbsent(turn, index -> {
+            String name = title.substring(0, Math.min(title.length(), 160)) + " - alternative";
+            Sandbox draft = branch(name, history, annotations.content(), origin);
+            draft.rememberSavedContent();
+            return draft;
+        });
+    }
+
+    boolean ordersChanged(int turn) {
+        Sandbox draft = drafts.get(turn);
+        if (draft == null)
+            return false;
+        var before = history.positions().get(turn).orders();
+        var after = draft.position().orders();
+        return before.size() != after.size()
+                || before.stream().anyMatch(order -> Collections.frequency(before, order) != Collections.frequency(after, order));
+    }
+
+    Sandbox adjudicatePhase(int turn) {
+        Objects.checkIndex(turn, history.positions().size());
+        if (turn == history.positions().size() - 1 && editable()) {
+            adjudicate();
+            return this;
+        }
+        Sandbox draft = drafts.get(turn);
+        if (draft == null || turn < history.positions().size() - 1 && !ordersChanged(turn))
+            throw new IllegalArgumentException("Change orders in this historical phase before adjudicating a new branch.");
+        draft.adjudicate();
+        drafts.remove(turn);
+        if (turn < history.positions().size() - 1)
+            return draft;
+        state = draft.state;
+        sourceHistory = draft.sourceHistory;
+        branchTurn = draft.branchTurn;
+        history = draft.history;
+        annotations = new MoveNotes(history, "sandbox:" + id);
+        annotations.replace(draft.annotations.content());
+        cancel();
+        return this;
+    }
+
+    private List<Map<String, Object>> draftStates() {
+        return drafts.entrySet().stream().filter(entry -> entry.getValue().dirty())
+                .map(entry -> object("turn", entry.getKey(), "sandbox", entry.getValue().projectState())).toList();
+    }
 
     /** Starts a new continuation, retaining the prefix and its annotations. */
     public void editFrom(int turn) {
@@ -266,7 +337,7 @@ public final class Sandbox {
 
     public String prompt() {
         if (!editable())
-            return "Select a phase, then choose New branch from this phase to start a continuation.";
+            return "Select a phase to edit its orders and adjudicate a continuation.";
         if (isRetreat())
             return origin == null ? "Click a dislodged unit, then its destination; click it again to disband."
                     : DiplomacyText.unitText(unitAt(origin), origin)
@@ -601,6 +672,10 @@ public final class Sandbox {
     }
 
     private static Sandbox decode(Map<String, Object> root) {
+        return decode(root, true);
+    }
+
+    private static Sandbox decode(Map<String, Object> root, boolean allowDrafts) {
         checkSchema(root);
         var saved = GameHistoryJson.read(json(JSON.object(root.get("history"), "$.history")));
         boolean legacy = LEGACY_SCHEMA.equals(root.get("schema"));
@@ -612,7 +687,8 @@ public final class Sandbox {
         String title = JSON.string(root.get("title"), "$.title");
         Sandbox sandbox;
         int firstReplay = 0;
-        boolean hasSource = SCHEMA.equals(root.get("schema")) || SOURCE_SCHEMA.equals(root.get("schema"));
+        boolean hasSource = SCHEMA.equals(root.get("schema")) || BRANCH_SCHEMA.equals(root.get("schema"))
+                || SOURCE_SCHEMA.equals(root.get("schema"));
         if (hasSource && root.get("sourceHistory") != null) {
             GameHistory source = GameHistoryJson.read(json(JSON.object(root.get("sourceHistory"), "$.sourceHistory")));
             sandbox = new Sandbox(id, title, source);
@@ -655,7 +731,8 @@ public final class Sandbox {
         }
         if (hasSource || ANNOTATION_SCHEMA.equals(root.get("schema")))
             sandbox.annotations.replace(sandbox.annotations.decode(root.get("annotations")));
-        if (SCHEMA.equals(root.get("schema")) && JSON.required(root, "branchOrigin", "$") != null) {
+        if ((SCHEMA.equals(root.get("schema")) || BRANCH_SCHEMA.equals(root.get("schema")))
+                && JSON.required(root, "branchOrigin", "$") != null) {
             var link = JSON.object(root.get("branchOrigin"), "$.branchOrigin");
             BranchOrigin origin = new BranchOrigin(
                     JSON.string(link.get("documentId"), "$.branchOrigin.documentId"),
@@ -668,6 +745,24 @@ public final class Sandbox {
                     || sandbox.sourceHistory == null || !origin.matches(sandbox.sourceHistory))
                 throw new IllegalArgumentException("The branch link does not match its saved source phase.");
             sandbox.branchOrigin = origin;
+        }
+        if (SCHEMA.equals(root.get("schema"))) {
+            var drafts = JSON.array(JSON.required(root, "drafts", "$"), "$.drafts");
+            if (!allowDrafts && !drafts.isEmpty())
+                throw new IllegalArgumentException("A phase draft cannot contain other drafts.");
+            for (Object value : drafts) {
+                var row = JSON.object(value, "draft");
+                int turn = JSON.integer(row.get("turn"), "draft.turn");
+                Sandbox draft = restoreProject(row.get("sandbox"), false);
+                if (turn < (sandbox.branchOrigin == null ? 0 : sandbox.branchOrigin.turn())
+                        || turn >= sandbox.history.positions().size() || draft.history.positions().size() != turn + 1
+                        || draft.branchOrigin == null || draft.branchOrigin.turn() != turn
+                        || !draft.branchOrigin.documentId().equals("sandbox:" + sandbox.id)
+                        || !draft.branchOrigin.matches(sandbox.history)
+                        || turn == sandbox.history.positions().size() - 1 && sandbox.editable()
+                        || sandbox.drafts.putIfAbsent(turn, draft) != null)
+                    throw new IllegalArgumentException("Invalid sandbox phase draft.");
+            }
         }
         sandbox.rememberSavedContent();
         return sandbox;
@@ -687,7 +782,8 @@ public final class Sandbox {
     }
 
     private static void checkSchema(Map<String, Object> root) {
-        if (!SCHEMA.equals(root.get("schema")) && !SOURCE_SCHEMA.equals(root.get("schema"))
+        if (!SCHEMA.equals(root.get("schema")) && !BRANCH_SCHEMA.equals(root.get("schema"))
+                && !SOURCE_SCHEMA.equals(root.get("schema"))
                 && !ANNOTATION_SCHEMA.equals(root.get("schema"))
                 && !HISTORY_SCHEMA.equals(root.get("schema"))
                 && !LEGACY_SCHEMA.equals(root.get("schema")))
@@ -703,7 +799,7 @@ public final class Sandbox {
                         "documentId", branchOrigin.documentId(), "title", branchOrigin.title(),
                         "turn", branchOrigin.turn(), "year", branchOrigin.moment().year(),
                         "phase", branchOrigin.moment().gamePhase().name(), "fingerprint", branchOrigin.fingerprint()),
-                "annotations", annotations.encode());
+                "annotations", annotations.encode(), "drafts", draftStates());
     }
 
     Map<String, Object> projectState() {
@@ -711,12 +807,17 @@ public final class Sandbox {
                 "savedHistory", savedHistory == null ? null : JsonReader.read(GameHistoryJson.write(savedHistory)),
                 "savedSourceHistory", savedSourceHistory == null ? null
                         : JsonReader.read(GameHistoryJson.write(savedSourceHistory)),
-                "savedBranchTurn", savedBranchTurn, "savedAnnotations", savedAnnotations, "savedTitle", savedTitle);
+                "savedBranchTurn", savedBranchTurn, "savedAnnotations", savedAnnotations, "savedTitle", savedTitle,
+                "savedDrafts", savedDrafts);
     }
 
     static Sandbox restoreProject(Object value) {
+        return restoreProject(value, true);
+    }
+
+    private static Sandbox restoreProject(Object value, boolean allowDrafts) {
         var state = JSON.object(value, "sandbox");
-        Sandbox sandbox = decode(JSON.object(state.get("content"), "sandbox.content"));
+        Sandbox sandbox = decode(JSON.object(state.get("content"), "sandbox.content"), allowDrafts);
         sandbox.savedTitle = state.containsKey("savedTitle")
                 ? checkedTitle(JSON.string(state.get("savedTitle"), "sandbox.savedTitle")) : sandbox.title;
         sandbox.file = ViewerProject.path(state.get("file"));
@@ -727,6 +828,9 @@ public final class Sandbox {
         sandbox.savedBranchTurn = JSON.integer(state.get("savedBranchTurn"), "sandbox.savedBranchTurn");
         sandbox.savedAnnotations = JSON.string(state.get("savedAnnotations"), "sandbox.savedAnnotations");
         JSON.object(JsonReader.read(sandbox.savedAnnotations), "sandbox.savedAnnotations");
+        sandbox.savedDrafts = state.containsKey("savedDrafts")
+                ? JSON.string(state.get("savedDrafts"), "sandbox.savedDrafts") : "[]";
+        JSON.array(JsonReader.read(sandbox.savedDrafts), "sandbox.savedDrafts");
         return sandbox;
     }
 

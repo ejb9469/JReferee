@@ -12,11 +12,13 @@ import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Map;
+import java.util.HashMap;
 
 /** Adapts the existing sandbox engine and file format to an open document. */
 public final class SandboxDocument implements EditableGameDocument {
     private final Sandbox sandbox;
     private final AnnotationFile annotations;
+    private final Map<Integer, SandboxDocument> editors = new HashMap<>();
 
     public SandboxDocument(Sandbox sandbox) {
         this.sandbox = Objects.requireNonNull(sandbox);
@@ -46,6 +48,44 @@ public final class SandboxDocument implements EditableGameDocument {
         if (!notes.equals(document.annotations().content()))
             throw new IllegalArgumentException("Project sandbox and annotation content disagree.");
         return document;
+    }
+
+    @Override public boolean canEdit(int turn) { return canBranch(turn); }
+
+    @Override public EditableGameDocument phaseView(int turn) {
+        Sandbox draft = sandbox.phaseView(turn);
+        return draft == sandbox ? this : editors.computeIfAbsent(turn, key -> new SandboxDocument(draft));
+    }
+
+    @Override public EditableGameDocument editPhase(int turn) {
+        if (!canEdit(turn))
+            throw new IllegalArgumentException("Choose a phase with an available board and known dislodgements.");
+        sandbox.editPhase(turn, BranchOrigin.capture(this, turn));
+        return phaseView(turn);
+    }
+
+    @Override public boolean canAdjudicate(int turn) {
+        return canEdit(turn) && (turn == history().positions().size() - 1 || sandbox.ordersChanged(turn));
+    }
+
+    @Override public void discardPhaseEdits(int turn) {
+        sandbox.discardPhaseEdits(turn);
+        editors.remove(turn);
+    }
+
+    @Override public EditableGameDocument branch(String title, int turn) {
+        if (!canBranch(turn))
+            throw new IllegalArgumentException("Choose a phase with an available board and known dislodgements.");
+        return new SandboxDocument(sandbox.branchFrom(title, turn, BranchOrigin.capture(this, turn)));
+    }
+
+    @Override public EditableGameDocument adjudicatePhase(int turn) {
+        if (!canAdjudicate(turn))
+            throw new IllegalArgumentException("Change historical orders before adjudicating a new branch.");
+        editPhase(turn);
+        Sandbox result = sandbox.adjudicatePhase(turn);
+        SandboxDocument draft = editors.remove(turn);
+        return result == sandbox ? this : Objects.requireNonNull(draft);
     }
     @Override public boolean editable() { return sandbox.editable(); }
     @Override public boolean isRetreat() { return sandbox.isRetreat(); }

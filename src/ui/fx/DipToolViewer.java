@@ -175,6 +175,8 @@ public final class DipToolViewer extends Application {
     private boolean selectingMapOrders;
     private final BooleanProperty sandboxAvailable = new SimpleBooleanProperty();
     private final BooleanProperty sandboxEditable = new SimpleBooleanProperty();
+    private final BooleanProperty sandboxAdjudicable = new SimpleBooleanProperty();
+    private final BooleanProperty sandboxDraft = new SimpleBooleanProperty();
     private final BooleanProperty canBranch = new SimpleBooleanProperty();
     private final BooleanProperty hasBranchSource = new SimpleBooleanProperty();
     private final BooleanProperty canDuplicate = new SimpleBooleanProperty();
@@ -234,12 +236,14 @@ public final class DipToolViewer extends Application {
         map.setOnKeyPressed(event -> {
             EditableGameDocument sandbox = editableSandbox();
             if (sandbox == null || busy.get() || !enterOrders.isSelected()
-                    || event.isControlDown() || event.isMetaDown() || event.isAltDown())
+                    || event.isControlDown() || event.isMetaDown() || event.isAltDown()
+                    || !Set.of(KeyCode.S, KeyCode.C, KeyCode.ESCAPE, KeyCode.DELETE, KeyCode.BACK_SPACE)
+                        .contains(event.getCode()))
                 return;
             try {
                 switch (event.getCode()) {
-                    case S -> sandbox.mode(OrderType.SUPPORT);
-                    case C -> sandbox.mode(OrderType.CONVOY);
+                    case S -> prepareSandboxEdit().mode(OrderType.SUPPORT);
+                    case C -> prepareSandboxEdit().mode(OrderType.CONVOY);
                     case ESCAPE -> sandbox.cancel();
                     case DELETE, BACK_SPACE -> {
                         clearSandboxOrder();
@@ -496,7 +500,7 @@ public final class DipToolViewer extends Application {
         packagesMenu.setOnShowing(event -> packagesMenu.getItems().setAll(packageActions(activePackage)));
         MenuItem adjudicate = new MenuItem("Adjudicate & next phase");
         adjudicate.setId("sandbox-adjudicate-menu");
-        adjudicate.disableProperty().bind(sandboxEditable.not().or(busy));
+        adjudicate.disableProperty().bind(sandboxAdjudicable.not().or(busy));
         adjudicate.setOnAction(event -> adjudicateSandbox());
         gameMenu.getItems().addAll(new SeparatorMenuItem(), adjudicate);
         Menu turnMenu = new Menu("Turn");
@@ -565,12 +569,12 @@ public final class DipToolViewer extends Application {
         enterOrders.setSelected(true);
         enterOrders.disableProperty().bind(busy.or(sandboxEditable.not()));
         enterOrders.selectedProperty().addListener((observable, old, value) -> {
-            if (activeSandbox() != null)
-                activeSandbox().cancel();
+            if (editableSandbox() != null)
+                editableSandbox().cancel();
             refreshSandboxInput();
         });
         Button cancelOrder = button("Cancel order", () -> {
-            activeSandbox().cancel();
+            editableSandbox().cancel();
             refreshSandboxInput();
         });
         Button clearOrder = button("Clear order", this::clearSandboxOrder);
@@ -585,7 +589,10 @@ public final class DipToolViewer extends Application {
         Button branch = button("New branch...", () -> newBranch(activeDocument(), currentIndex()));
         branch.setId("sandbox-edit-phase");
         branch.disableProperty().bind(editFrom.disableProperty());
-        sandboxBar = new HBox(8, enterOrders, cancelOrder, clearOrder, branch, advance, sandboxHint);
+        Button discard = button("Discard draft", this::discardSandboxDraft);
+        discard.setId("sandbox-discard-draft");
+        discard.disableProperty().bind(busy.or(sandboxDraft.not()));
+        sandboxBar = new HBox(8, enterOrders, cancelOrder, clearOrder, branch, advance, discard, sandboxHint);
         sandboxBar.setPadding(new Insets(5, 10, 5, 10));
         sandboxBar.visibleProperty().bind(sandboxAvailable);
         sandboxBar.managedProperty().bind(sandboxBar.visibleProperty());
@@ -1283,7 +1290,20 @@ public final class DipToolViewer extends Application {
 
     private EditableGameDocument editableSandbox() {
         EditableGameDocument sandbox = activeSandbox();
-        return sandbox != null && sandbox.canEdit(currentIndex()) ? sandbox : null;
+        return sandbox != null && sandbox.canEdit(currentIndex())
+                ? sandbox.phaseView(currentIndex()) : null;
+    }
+
+    private GameDocument phaseDocument() {
+        return activeDocument() == null ? null : activeDocument().phaseView(currentIndex());
+    }
+
+    private EditableGameDocument prepareSandboxEdit() {
+        GameDocument previous = phaseDocument();
+        EditableGameDocument editor = activeSandbox().editPhase(currentIndex());
+        if (previous != editor)
+            display(current);
+        return editor;
     }
 
     private void duplicateAsSandbox() {
@@ -1297,7 +1317,7 @@ public final class DipToolViewer extends Application {
             Sandbox copy = Sandbox.duplicate(title, activeDocument().history(), annotations.content());
             addSandbox(copy);
             go(turn);
-            status.setText("Copied the complete game and annotations. Choose New branch from this phase to start editing.");
+            status.setText("Copied the complete game and annotations. Edit orders in any available phase.");
         } catch (IllegalArgumentException exception) {
             failure("Unable to duplicate game", exception);
         }
@@ -1424,8 +1444,9 @@ public final class DipToolViewer extends Application {
         tree.refresh();
         annotations.documentSaved(document);
         press.documentChanged(document);
-        if (activeDocument() == document) {
-            stage.setTitle("JReferee - " + new GameEntry(document).label() + "  /  " + turnLabel(position()));
+        if (activeDocument() == document || phaseDocument() == document) {
+            stage.setTitle("JReferee - " + new GameEntry(activeDocument()).label() + "  /  " + turnLabel(position())
+                    + (phaseDocument() == activeDocument() ? "" : " [order draft]"));
             refreshMoveText();
         }
     }
@@ -1434,25 +1455,30 @@ public final class DipToolViewer extends Application {
         EditableGameDocument sandbox = activeSandbox();
         sandboxAvailable.set(sandbox != null);
         sandboxEditable.set(editableSandbox() != null);
+        sandboxAdjudicable.set(sandbox != null && sandbox.canAdjudicate(currentIndex()));
+        sandboxDraft.set(sandbox != null && phaseDocument() != sandbox);
         canDuplicate.set(current != null && sandbox == null);
         canBranch.set(activeDocument() != null && activeDocument().canBranch(currentIndex()));
         hasBranchSource.set(activeDocument() != null && activeDocument().branchOrigin().isPresent());
         boolean editing = sandboxEditable.get() && enterOrders.isSelected() && !busy.get();
         map.setOrderInput(editing ? this::inputSandboxOrder : null);
-        map.showInputSelection(editing ? sandbox.origin() : null);
+        EditableGameDocument editor = editableSandbox();
+        map.showInputSelection(editing ? editor.origin() : null);
         sandboxHint.setStyle("");
         sandboxHint.setText(sandbox == null ? "" : !sandboxEditable.get()
-                ? sandbox.editable()
-                    ? "Recorded phase. Create a new branch, or use Last (>|) to return to the current phase."
-                    : sandbox.prompt()
-                : editing ? sandbox.prompt()
+                ? "This phase cannot be edited; its board or dislodgements are unavailable."
+                : editing ? (currentIndex() < turnCount() - 1
+                    ? "Historical draft: change orders, then adjudicate to create a branch. " : "")
+                    + (editor == sandbox && currentIndex() < turnCount() - 1 || !editor.editable()
+                        ? "Click a unit to enter its order." : editor.prompt())
                 : "Order entry is off. Select units or order rows to attach annotations.");
     }
 
     private void sandboxInputError(IllegalArgumentException exception) {
         sandboxHint.setStyle("-fx-text-fill: #a00000;");
-        sandboxHint.setText(exception.getMessage() + " " + activeSandbox().prompt());
-        map.showInputSelection(activeSandbox().origin());
+        EditableGameDocument editor = editableSandbox();
+        sandboxHint.setText(exception.getMessage() + (editor == null ? "" : " " + editor.prompt()));
+        map.showInputSelection(editor == null ? null : editor.origin());
     }
 
     private void inputSandboxOrder(DiplomacyMap.OrderInput input) {
@@ -1461,6 +1487,7 @@ public final class DipToolViewer extends Application {
         if (sandbox == null || busy.get() || !enterOrders.isSelected())
             return;
         try {
+            sandbox = prepareSandboxEdit();
             if (sandbox.origin() == null && sandbox.isRetreat() && input.unit() && !input.dislodged())
                 throw new IllegalArgumentException("Select the smaller, dislodged unit to enter a retreat.");
             if (sandbox.origin() == null && sandbox.isAdjustment() && sandbox.unitAt(clicked) == null) {
@@ -1503,8 +1530,13 @@ public final class DipToolViewer extends Application {
         EditableGameDocument sandbox = editableSandbox();
         if (sandbox == null || busy.get() || !enterOrders.isSelected())
             return;
-        if (order != null && (annotations.symbol(order) != null
-                || annotations.textAnnotations().containsKey(MoveNotes.key(order)))) {
+        if (order == null) {
+            sandbox.cancel();
+            refreshSandboxInput();
+            return;
+        }
+        if (annotations.symbol(order) != null
+                || annotations.textAnnotations().containsKey(MoveNotes.key(order))) {
             Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
                     "Clearing this order also removes its chess symbol and detaches its text annotations.",
                     ButtonType.OK, ButtonType.CANCEL);
@@ -1514,6 +1546,7 @@ public final class DipToolViewer extends Application {
                 return;
         }
         try {
+            sandbox = prepareSandboxEdit();
             sandbox.removeOrder(order);
             sandboxChanged(sandbox);
             refreshSandboxInput();
@@ -1523,6 +1556,12 @@ public final class DipToolViewer extends Application {
     }
 
     private void sandboxChanged(EditableGameDocument sandbox) {
+        if (sandbox != activeSandbox()) {
+            tree.refresh();
+            display(current);
+            map.requestFocus();
+            return;
+        }
         TreeItem<Entry> game = current.getParent();
         int firstTurn = sandbox.firstTurn();
         int count = sandbox.history().positions().size() - firstTurn;
@@ -1571,24 +1610,47 @@ public final class DipToolViewer extends Application {
     }
 
     private void adjudicateSandbox() {
-        EditableGameDocument sandbox = editableSandbox();
-        if (sandbox == null || busy.get())
+        EditableGameDocument source = activeSandbox();
+        if (source == null || busy.get() || !source.canAdjudicate(currentIndex()))
             return;
         pause();
         try {
+            int turn = currentIndex();
+            boolean branching = turn < turnCount() - 1;
+            EditableGameDocument editor = prepareSandboxEdit();
             Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
-                    sandbox.adjudicationSummary() + "\n\nThe resolved phase will remain available for review.",
+                    editor.adjudicationSummary() + (branching
+                        ? "\n\nThis will create a new branch beneath the source phase. The original timeline is preserved."
+                        : "\n\nThis will continue the current sandbox. The resolved phase remains available for review."),
                     ButtonType.OK, ButtonType.CANCEL);
             confirm.initOwner(stage);
-            confirm.setHeaderText("Adjudicate " + turnLabel(sandbox.position()) + "?");
+            confirm.setHeaderText("Adjudicate " + turnLabel(editor.position()) + "?");
             if (confirm.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK)
                 return;
-            background("Adjudicating orders", () -> {
-                sandbox.adjudicate();
-                return sandbox;
-            }, this::sandboxChanged);
+            background("Adjudicating orders", () -> source.adjudicatePhase(turn), result -> {
+                if (result == source)
+                    sandboxChanged(source);
+                else
+                    addSandboxDocument(result);
+            });
         } catch (IllegalArgumentException exception) {
             failure("Unable to adjudicate sandbox", exception);
+        }
+    }
+
+    private void discardSandboxDraft() {
+        EditableGameDocument source = activeSandbox();
+        if (source == null || !sandboxDraft.get() || busy.get())
+            return;
+        Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                "Discard this phase's draft orders, annotations and press and return to its original content?",
+                ButtonType.OK, ButtonType.CANCEL);
+        confirm.initOwner(stage);
+        confirm.setHeaderText("Discard phase draft?");
+        if (confirm.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
+            source.discardPhaseEdits(currentIndex());
+            tree.refresh();
+            display(current);
         }
     }
 
@@ -1895,8 +1957,8 @@ public final class DipToolViewer extends Application {
     private void display(TreeItem<Entry> item) {
         if (current != null && current.getParent() != item.getParent())
             pause();
-        if (activeSandbox() != null)
-            activeSandbox().cancel();
+        if (editableSandbox() != null)
+            editableSandbox().cancel();
         PhaseEntry phase = (PhaseEntry) item.getValue();
         session.select(phase.document(), phase.index());
         current = item;
@@ -1905,12 +1967,12 @@ public final class DipToolViewer extends Application {
             archive.selectedSource = phase.document().annotations().gameId();
         GameHistory.Position position = position();
         String title = item.getParent().getValue().label() + "  /  " + turnLabel(position);
-        stage.setTitle("JReferee - " + title);
+        stage.setTitle("JReferee - " + title + (phaseDocument() == activeDocument() ? "" : " [order draft]"));
         orders.getSelectionModel().clearSelection();
         orders.getItems().setAll(position.orders());
         map.show(position);
-        annotations.show(phase.document(), phase.index());
-        press.show(phase.document(), phase.index(), turnLabel(position));
+        annotations.show(phaseDocument(), phase.index());
+        press.show(phaseDocument(), phase.index(), turnLabel(position));
         refreshSandboxInput();
         orders.setPlaceholder(new Label(position.ordersKnown()
                 ? "No submitted orders." : "Orders are unavailable for this position."));
@@ -2228,7 +2290,7 @@ public final class DipToolViewer extends Application {
     private int firstIndex() { return activeDocument() == null ? 0 : activeDocument().firstTurn(); }
     private int turnCount() { return activeDocument() == null ? 0 : activeDocument().history().positions().size(); }
     private GameHistory.Position position() {
-        return Objects.requireNonNull(activeDocument(), "No game selected").history().positions().get(currentIndex());
+        return Objects.requireNonNull(phaseDocument(), "No game selected").history().positions().get(currentIndex());
     }
 
     private static String turnLabel(GameHistory.Position position) {

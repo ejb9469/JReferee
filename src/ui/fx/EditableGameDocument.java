@@ -35,6 +35,28 @@ public interface EditableGameDocument extends GameDocument {
         return editable() && turn == history().positions().size() - 1;
     }
 
+    @Override default EditableGameDocument phaseView(int turn) { return this; }
+
+    default EditableGameDocument editPhase(int turn) {
+        if (!canEdit(turn))
+            throw new IllegalArgumentException("This phase cannot be edited.");
+        return this;
+    }
+
+    default boolean canAdjudicate(int turn) { return canEdit(turn); }
+
+    default void discardPhaseEdits(int turn) {
+        throw new IllegalArgumentException("This phase has no order draft.");
+    }
+
+    /** Returns the continuing document, which can be a new historical alternative. */
+    default EditableGameDocument adjudicatePhase(int turn) {
+        if (!canAdjudicate(turn))
+            throw new IllegalArgumentException("This phase cannot be adjudicated.");
+        adjudicate();
+        return this;
+    }
+
     @Override default boolean canBranch(int turn) {
         if (turn < firstTurn() || turn >= history().positions().size())
             return false;
