@@ -17,6 +17,16 @@ Settings, both Adam states, the replay budget, the seed ledger, and the fixed
 reference package are inherited. Historical games come from fresh source TRAIN
 collections. The source's older historical pool is never rolled forward.
 
+For a new campaign, --workers 12 prepares a recorded execution limit of up to
+12 concurrent collection games or fixed-reference comparison pairs. The
+inherited protocol's settings.workers stays unchanged. This launcher adapts the
+frozen parallel executor in memory; no frozen runtime files are edited.
+worker-execution.json records both worker counts and pins preserved launchers.
+Run reuses that limit if --workers is omitted and rejects a different value.
+Fitting, PyTorch threads, batch sizes, seeds and all game budgets are unchanged.
+Prepare the limit before any collection; existing prepared campaigns retain
+their original execution contract. Use the same launcher version to resume.
+
 Prepare reserves the new campaign's seeds and runs parity/configuration checks;
 it starts no self-play or fitting. Review continuation-preparation.json before
 Run. Run uses the historical-replay helper, then compares with the inherited
@@ -31,6 +41,7 @@ No repository, source campaign, or deployment files are replaced.
 
 import argparse
 from collections import Counter
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import io
@@ -43,6 +54,8 @@ from types import SimpleNamespace
 
 PREPARATION = "continuation-preparation.json"
 FEEDBACK = "continuation-feedback.json"
+WORKER_EXECUTION = "worker-execution.json"
+EXECUTION_SCHEMA = "jreferee-campaign-worker-execution-v1"
 HELPERS = {
     "reference": ("fixed-reference/reference_compare.py", {
         "bytes": 19756,
@@ -134,8 +147,76 @@ def bootstrap(source, runtime_run):
             "Unexpected or missing frozen Python modules")
     sys.dont_write_bytecode = True
     sys.path.insert(0, str(runtime_run / "runtime"))
-    from training import artifacts, experiment
-    return SimpleNamespace(artifacts=artifacts, experiment=experiment)
+    from training import artifacts, experiment, runtime
+    return SimpleNamespace(artifacts=artifacts, experiment=experiment, runtime=runtime)
+
+
+def worker_execution(api, run, plan, workers, create=False):
+    path = relative_file(run, WORKER_EXECUTION)
+    saved = read_pinned(path) if path.exists() else None
+    if saved is None and workers is None:
+        return None
+    effective = saved["effective_workers"] if workers is None else workers
+    require(type(effective) is int and 1 <= effective <= 12, "Execution workers must be between 1 and 12")
+    origins = {name: Path(__file__).resolve().with_name(name)
+               for name in ("learning_campaign.py", "learning_campaign.ps1")}
+    expected = {
+        "schema": EXECUTION_SCHEMA, "run": str(run), "protocol": receipt(run / "protocol.json"),
+        "protocol_workers": plan["settings"]["workers"], "effective_workers": effective,
+        "phases": ["COLLECT", "FIXED COMPARE"],
+        "runner_files": {name: receipt(origin) for name, origin in origins.items()},
+    }
+    if saved is None:
+        require(create and not (run / PREPARATION).exists() and not any((run / "rounds").iterdir()),
+                "Choose execution workers during Prepare for a new campaign; preserve existing campaigns")
+        api.artifacts.write_json(path, expected)
+    else:
+        require(saved == expected,
+                "Worker execution or launcher changed; use the prepared worker count and preserved launcher "
+                "under worker-execution with --repo-root (Python) or -ProjectRoot (PowerShell)")
+    directory = relative_file(run, "worker-execution")
+    if create:
+        directory.mkdir(exist_ok=True)
+    require(directory.is_dir(), "Missing preserved worker-execution launcher")
+    require({p.name for p in directory.iterdir()} <= set(origins), "Unexpected worker-execution files")
+    for name, origin in origins.items():
+        target = relative_file(run, "worker-execution/" + name)
+        if create and not target.exists():
+            api.artifacts.freeze(origin, target)
+        require(receipt(target) == expected["runner_files"][name], "Preserved worker launcher differs")
+    return {
+        "file": WORKER_EXECUTION, "receipt": receipt(path),
+        "protocol_workers": expected["protocol_workers"], "effective_workers": effective,
+        "phases": expected["phases"],
+    }
+
+
+@contextmanager
+def execution_pool(api, execution):
+    if execution is None:
+        yield
+        return
+    original = api.runtime.parallel
+    require(api.experiment.parallel is original, "Unsupported frozen collection executor")
+
+    def scheduled(jobs, workers, operation, phase="COLLECT", unit="games"):
+        require((phase, unit) in (("COLLECT", "games"), ("FIXED COMPARE", "pairs"))
+                and workers == execution["protocol_workers"], "Unexpected worker dispatch")
+        effective = execution["effective_workers"]
+        print(f"[WORKERS] {phase}: up to {effective} workers "
+              f"(inherited protocol: {workers})", flush=True)
+        return original(jobs, effective, operation, phase=phase, unit=unit)
+
+    # Collection holds an imported alias; comparison imports the runtime inside run_learning.
+    api.runtime.parallel = api.experiment.parallel = scheduled
+    try:
+        yield
+    finally:
+        api.runtime.parallel = api.experiment.parallel = original
+
+
+def execution_report(report, execution):
+    return report if execution is None else {**report, "worker_execution": execution}
 
 
 def check_comparison(result, protocol, snapshot, settings, fixed):
@@ -405,7 +486,9 @@ def paths(root, source_name, run_name):
     return source, run
 
 
-def execute(command, root, source_name, run_name):
+def execute(command, root, source_name, run_name, workers=None):
+    require(workers is None or (type(workers) is int and 1 <= workers <= 12),
+            "Execution workers must be between 1 and 12")
     source_path, run = paths(root, source_name, run_name)
     require(command == "prepare" or (run / PREPARATION).is_file(),
             "Run Prepare with this launcher first; retain the original launcher for an existing campaign")
@@ -429,20 +512,30 @@ def execute(command, root, source_name, run_name):
                         and not any(run.glob("round*-preparation.json")),
                         "Keep this existing campaign's original launcher; no new preparation was written")
             api.experiment.initial_snapshot(run, plan, settings)
+            execution = worker_execution(api, run, plan, workers, create=True)
         check_continuity(api, source, run, plan)
         source.reference.prepare(run, source.package, source.fixed["package"]["sha256"])
         source.history.prepare(run, source.path, source.count)
         report, _, _, _ = preparation(api, source, run, plan, settings)
+        report = execution_report(report, execution)
         publish_report(api, run / PREPARATION, report)
         print(f"Prepared {run.name}. Return {run / PREPARATION} for review.")
         print("No self-play or fitting started. Campaign seeds are reserved in the existing ledger.")
+        if execution is not None:
+            print(f"Execution workers: {execution['effective_workers']}; "
+                  f"inherited protocol workers: {execution['protocol_workers']}.")
         return
     plan, settings = check_child(api, source, run)
+    execution = worker_execution(api, run, plan, workers)
     report, history, replay_path, replay = preparation(api, source, run, plan, settings)
+    report = execution_report(report, execution)
     require(api.artifacts.read_json(run / PREPARATION) == report,
             "Preparation report differs; preserve the campaign and return the error")
-    history.run_learning(run)
+    with execution_pool(api, execution):
+        history.run_learning(run)
     result = feedback(api, source, run, plan, settings, history, replay_path, replay)
+    require(worker_execution(api, run, plan, workers) == execution, "Worker execution changed during learning")
+    result = execution_report(result, execution)
     publish_report(api, run / FEEDBACK, result)
     print(f"Completed {run.name}: {result['comparison']['evidence']}. Deployment is unchanged.")
     print(f"Return {run / FEEDBACK}; retain all campaign artifacts and logs.")
@@ -453,10 +546,12 @@ def main():
     parser.add_argument("command", choices=("prepare", "run"))
     parser.add_argument("--from-run", type=Path, required=True)
     parser.add_argument("--run", type=Path, required=True)
+    parser.add_argument("--workers", type=int, choices=range(1, 13),
+                        help="Execution workers for a new campaign; Run defaults to its prepared limit")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="Project root (default: parent of the script's directory)")
     args = parser.parse_args()
-    execute(args.command, args.repo_root, args.from_run, args.run)
+    execute(args.command, args.repo_root, args.from_run, args.run, workers=args.workers)
 
 
 if __name__ == "__main__":
