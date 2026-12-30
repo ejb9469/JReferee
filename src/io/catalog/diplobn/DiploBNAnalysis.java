@@ -9,14 +9,14 @@ import java.util.Objects;
 
 
 /**
- * Produces catalog analysis from one imported DiploBN game.
+ * Produces Judge-based catalog analysis from one imported DiploBN game.
  */
 public final class DiploBNAnalysis {
 
 
     private static final String ANALYZER = "DiploBNAdjudicationComparator";
     private static final String ANALYZER_REVISION =
-            "JReferee-ineffective-convoy-v1";
+            "JReferee-ineffective-convoy-judge-v2";
 
 
     private DiploBNAnalysis() {  }

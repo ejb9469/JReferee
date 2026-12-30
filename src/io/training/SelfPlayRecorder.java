@@ -13,6 +13,7 @@ import performance.AgentPerformance;
 import phase.Order;
 import phase.UnitId;
 import phase.adjustments.*;
+import phase.movement.MovementProcessor;
 import phase.retreats.RetreatOrder;
 
 import java.io.IOException;
@@ -26,6 +27,7 @@ import static io.training.SelfPlayFiles.object;
 /**
  * Observes the built-in runner without changing search, sampling or adjudication.
  * One phase line contains every living seat's independent root search.
+ * Training archives require JUDGE for actual play and all speculative games.
  */
 public final class SelfPlayRecorder {
 
@@ -52,6 +54,8 @@ public final class SelfPlayRecorder {
         Objects.requireNonNull(performance, "performance");  // TODO: This should probably be Optional<>
         if (options.scoring() != ScoringSystem.SUM_OF_SQUARES)
             throw new IllegalArgumentException("Self-play v1 requires SUM_OF_SQUARES");
+        if (options.movementPolicy() != MovementProcessor.Policy.JUDGE)
+            throw new IllegalArgumentException("Self-play training requires JUDGE adjudication");
         Map<String, Object> seats = new LinkedHashMap<>();
         for (Nation power : Nation.values())
             seats.put(power.name(), settings(options.agents().get(power)));

@@ -2,8 +2,7 @@ package parsing.diplobn;
 
 import adjudication.Adjudicator;
 import adjudication.Judge;
-import adjudication.Justice;
-import adjudication.SzykmanJustice;
+import adjudication.util.OrderComparator;
 import contracts.OrderTranslator;
 import game.BoardState;
 import phase.Order;
@@ -16,7 +15,7 @@ import java.util.Objects;
 
 /**
  * Independently adjudicates movement submissions imported from one DiploBN
- * source phase.
+ * source phase using a single canonical-order {@link Judge} run.
  *
  * <p>This adjudicator does not advance a {@code game.Game}. It translates the
  * imported movement submissions into fresh mutable adjudication work orders,
@@ -25,12 +24,6 @@ import java.util.Objects;
  */
 public final class DiploBNAdjudicator
         implements Adjudicator {
-
-
-    public static final int ADJUDICATION_MODE = 3;
-    // 1 = JUDGE
-    // 2 = JUSTICE
-    // 3 = SZYKMAN_JUSTICE
 
 
     private final BoardState board;
@@ -123,15 +116,8 @@ public final class DiploBNAdjudicator
                             board));
         }
 
-        Judge judge;
-
-        switch (ADJUDICATION_MODE) {
-            case 1 -> judge = new Judge(workOrders);
-            case 2 -> judge = new Justice(workOrders);
-            case 3 -> judge = new SzykmanJustice(workOrders);
-            default -> judge = new Judge(workOrders);
-        }
-
+        workOrders.sort(new OrderComparator());
+        Judge judge = new Judge(workOrders);
         judge.judge();
 
         this.orders = List.copyOf(judge.getOrders());

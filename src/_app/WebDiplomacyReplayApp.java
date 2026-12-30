@@ -28,7 +28,8 @@ import static io.json.JsonEscaper.appendString;
 
 
 /**
- * Runs a pinned TRAIN-only mechanics pilot without opening a catalog or model.
+ * Runs a pinned TRAIN-only mechanics pilot using canonical-order Judge
+ * adjudication, without opening a catalog or model.
  */
 @Deprecated(forRemoval = true)
 public final class WebDiplomacyReplayApp {
@@ -159,7 +160,7 @@ public final class WebDiplomacyReplayApp {
             int before = report.findings().size();
             if (root.reportedCenters().size() != Constants.TOTAL_SUPPLY_CENTERS)
                 report.add("sparse_movement_roots", 1);
-            Game game = Game.fromState(new GameState_Movement(root.moment(), root.board()));
+            Game game = GameFactory.judge(new GameState_Movement(root.moment(), root.board()));
             boolean successorVerified = false;
             try {
                 List<Order> orders = WebDiplomacyAdapter.movement(root, game.board());
@@ -355,7 +356,7 @@ public final class WebDiplomacyReplayApp {
             appendString(out, key);
             out.append(",\"source_payload_sha256\":");
             appendString(out, sourceHash);
-            out.append(",\"counts\":{");
+            out.append(",\"movement_policy\":\"JUDGE\",\"counts\":{");
             boolean comma = false;
             for (var entry : counts.entrySet()) {
                 if (comma)
