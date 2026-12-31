@@ -70,8 +70,7 @@ public final class ReplayArchive {
             }
             items = List.copyOf(entries);
             description = "Bootstrap archive: " + items.size() + " completed game(s); " + training.pendingGames()
-                    + " unpublished selected game(s). Histories are receipt-checked on selection. "
-                    + "Game titles identify the TRAIN or VALIDATION split. Reopen the directory to refresh.";
+                    + " unpublished selected game(s).";
             return;
         }
         if (round != null || seed != null)
@@ -103,7 +102,7 @@ public final class ReplayArchive {
                     + "Unsupported manifest schema: " + schema);
         }
         items = List.copyOf(entries);
-        description = "Archive replay-verified: " + items.size() + " game(s). Select a game to load its turns.";
+        description = "Archive replay-verified: " + items.size() + " game(s).";
     }
 
     public Path root() { return root; }

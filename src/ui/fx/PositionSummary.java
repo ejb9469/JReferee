@@ -84,7 +84,7 @@ final class PositionSummary extends ScrollPane {
                     .filter(unit -> unit.owner() == nation).count();
             List<String> centers = position.board().owners().entrySet().stream()
                     .filter(entry -> entry.getValue() == nation)
-                    .map(entry -> entry.getKey().name()).sorted().toList();
+                    .map(entry -> entry.getKey().toString()).sorted().toList();
             addCell(row, 0, nation, "power", DiplomacyText.countryName(nation));
             addCell(row, 1, nation, "units", Long.toString(units));
             addCell(row, 2, nation, "centers", (partial ? ">=" : "") + centers.size());
@@ -93,8 +93,7 @@ final class PositionSummary extends ScrollPane {
             row++;
         }
         nations.setVisible(true);
-        StringBuilder help = new StringBuilder("A = army; F = fleet. Dashed red tokens are dislodged units.\n")
-                .append("Pink arrows mark retreats; other arrows use their nation's color.\n");
+        StringBuilder help = new StringBuilder();
         if (partial)
             help.append("Center ownership is partially reported; counts are lower bounds "
                     + "and lists include reported centers only.\n");
@@ -102,13 +101,8 @@ final class PositionSummary extends ScrollPane {
             help.append("Dislodgement data is unavailable from this source.\n");
         if (!position.ordersKnown())
             help.append("Submitted orders are unavailable.\n");
-        if (position.terminal())
-            help.append("Final recorded position.\n");
-        if (position.status().equals("ARCHIVED"))
-            help.append("Archive submissions and verified boards are shown. "
-                    + "Implicit non-retreat actions appear under Other results / notes in Orders.\n");
         notes.setText(help.toString());
-        notes.setVisible(true);
+        notes.setVisible(!help.isEmpty());
     }
 
     private void addCell(int row, int column, Nation nation, String name, String value) {

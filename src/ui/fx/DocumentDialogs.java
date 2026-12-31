@@ -40,7 +40,7 @@ public final class DocumentDialogs {
     private boolean save(GameDocument document, boolean annotationsOnly) {
         pause.run();
         boolean sandbox = !annotationsOnly && document.saveKind() == GameDocument.SaveKind.SANDBOX;
-        String title = sandbox ? "Save sandbox with annotations and notes" : "Save annotations for " + document.title();
+        String title = sandbox ? "Save sandbox" : "Save annotations for " + document.title();
         Path existing = annotationsOnly ? document.annotationFile().path() : document.file();
         FileChooser chooser = chooser(title, sandbox);
         chooser.setInitialFileName(existing == null ? sandbox ? "sandbox.sandbox.json"
@@ -64,7 +64,7 @@ public final class DocumentDialogs {
             else
                 document.save(path);
             changed.accept(document);
-            status.accept((sandbox ? "Saved sandbox with all annotations and notes: " : "Saved annotations: ") + path);
+            status.accept((sandbox ? "Saved sandbox: " : "Saved annotations: ") + path);
             return true;
         } catch (IOException | IllegalArgumentException exception) {
             failure.accept(sandbox ? "Unable to save sandbox" : "Unable to save annotations", exception);

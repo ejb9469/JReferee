@@ -64,16 +64,6 @@ public final class MoveAnnotations extends VBox {
         orders.getSelectionModel().setSelectionMode(SelectionMode.MULTIPLE);
         orders.getSelectionModel().getSelectedItems().addListener(
                 (ListChangeListener<GameHistory.Submission>) change -> refreshSymbolButtons());
-        Label help = new Label("Select orders in Order list with Ctrl/Shift, then choose Annotate selected. "
-                + "Right-click a map unit to toggle symbols or add a text annotation to the selected orders. "
-                + "Right-click a map chess symbol to add or edit its text annotation. "
-                + "Each text note can cover several orders. A symbol button sets one chess annotation "
-                + "on each selected order; click it again or use Clear symbols to remove it. "
-                + "Mixed selections leave all symbol buttons unselected. Save annotations stores "
-                + "this game's notes and symbols in its own .notes.json file. Sandbox saves also include "
-                + "all of their annotations. Annotation files also include press and the protagonist nation. "
-                + "Hover over a map symbol to read the text notes attached to that order.");
-        help.setWrapText(true);
         list.setId("move-note-list");
         list.setPlaceholder(new Label("No annotations for this turn."));
         list.setCellFactory(view -> new ListCell<>() {
@@ -114,17 +104,13 @@ public final class MoveAnnotations extends VBox {
         save.disableProperty().bind(unavailable.or(busy));
         summary.setId("move-note-summary");
         summary.setWrapText(true);
-        VBox moves = new VBox(6, help, symbolButtons(), new FlowPane(6, 6, addButton(), edit, delete), list);
+        VBox moves = new VBox(6, symbolButtons(), new FlowPane(6, 6, addButton(), edit, delete), list);
         VBox.setVgrow(list, Priority.ALWAYS);
-        Label notesHelp = new Label("Game notes apply to the whole game; phase notes follow the selected position. "
-                + "Use Save sandbox to include notes with the sandbox, or Save annotations for a separate "
-                + "file for this game. Clear an editor to remove its note.");
-        notesHelp.setWrapText(true);
         HBox editors = new HBox(10,
                 noteEditor(gameNotes, gameHeading, gameError, "game-notes", false),
                 noteEditor(phaseNotes, phaseHeading, phaseError, "phase-notes", true));
         editors.getChildren().forEach(editor -> HBox.setHgrow(editor, Priority.ALWAYS));
-        VBox notes = new VBox(6, notesHelp, editors);
+        VBox notes = new VBox(6, editors);
         VBox.setVgrow(editors, Priority.ALWAYS);
         TabPane sections = new TabPane(new Tab("Move annotations", moves), new Tab("Notes", notes));
         sections.setId("annotation-sections");
@@ -524,20 +510,14 @@ public final class MoveAnnotations extends VBox {
         MoveNotes annotations = document.annotations();
         Map<String, MoveNotes.Symbol> symbols = annotations.symbols(turn);
         int generalNotes = (annotations.gameNote().isEmpty() ? 0 : 1) + (annotations.phaseNote(turn).isEmpty() ? 0 : 1);
-        boolean sandbox = document.saveKind() == GameDocument.SaveKind.SANDBOX;
         var file = document.annotationFile().path();
+        if (file == null && document.saveKind() == GameDocument.SaveKind.SANDBOX)
+            file = document.file();
         tabTitle.set("My annotations (" + (notes + symbols.size() + generalNotes) + ")"
                 + (document.annotationsDirty() ? " *" : ""));
-        summary.setText(notes + " text note(s), " + symbols.size() + " symbol(s) this turn; "
-                + annotations.entries().size() + " text note(s), " + annotations.marks().size()
-                + " symbol(s) in this game. Game notes: " + (annotations.gameNote().isEmpty() ? "none" : "present")
-                + "; phase notes: " + annotations.phaseNotes().size() + " phase(s); press: "
-                + annotations.press().size() + " message(s). "
-                + (document.annotationsDirty() ? "Unsaved changes. " : "")
-                + (sandbox ? "Included with Save sandbox. " : "")
-                + (file == null ? !sandbox ? "No annotation file saved or loaded."
-                : document.file() == null ? "Sandbox has not been saved." : document.file().toString()
-                : file.toString()));
+        summary.setText(notes + " note(s), " + symbols.size() + " symbol(s) this phase"
+                + (document.annotationsDirty() ? " | Unsaved changes" : "")
+                + (file == null ? "" : " | " + file));
     }
 
     private DiplomacyText.Content describe(List<String> keys) {

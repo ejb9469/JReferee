@@ -20,9 +20,8 @@ import java.util.stream.Collectors;
 
 /** Per-phase conversation threads with an optional game-wide viewing perspective. */
 public final class PressLedger extends VBox {
-
     private enum Addressing {
-        FROM("From ANOTHER NATION"), TO("To ANOTHER NATION"), FULL("Full addresses");
+        FROM("FROM another nation"), TO("TO another nation"), FULL("Full addresses");
         private final String label;
         Addressing(String label) { this.label = label; }
         @Override public String toString() { return label; }
@@ -65,8 +64,7 @@ public final class PressLedger extends VBox {
         setId("press-ledger");
         setPadding(new Insets(8));
         protagonist.setAccessibleText("Protagonist nation for this game");
-        protagonist.setTooltip(new Tooltip("Optional. Sent messages appear on the right, received messages on the left."
-                + "\nChanging the protagonist preserves every message's sender and recipients."));
+        protagonist.setTooltip(new Tooltip("Optional POV nation. Received: left; sent: right."));
         protagonist.disableProperty().bind(unavailable.or(busy));
         protagonist.setOnShowing(event -> pause.run());
         protagonist.valueProperty().addListener((observable, old, nation) -> {
@@ -95,7 +93,7 @@ public final class PressLedger extends VBox {
         heading.setId("press-heading");
         heading.setWrapText(true);
         messages.setId("press-messages");
-        messages.setPlaceholder(new Label("Choose a thread, or record press to start a conversation."));
+        messages.setPlaceholder(new Label("No messages."));
         messages.setCellFactory(list -> new PressCell());
         messages.disableProperty().bind(unavailable.or(busy));
         messages.focusedProperty().addListener((observable, old, focused) -> {
@@ -220,14 +218,8 @@ public final class PressLedger extends VBox {
             visible.stream().filter(message -> message.id().equals(selected.id()))
                     .findFirst().ifPresent(message -> messages.getSelectionModel().select(message));
         messages.refresh();
-        summary.setText(threads.size() + " thread(s) this phase; " + visible.size() + " message(s)"
-                + (conversation == null ? "." : " in " + conversation.label() + ".")
-                + (document.annotations().protagonist() == null
-                    ? " Full addresses; each exchange uses consistent sides. "
-                    : " Protagonist's received press on the left; sent press on the right. ")
-                + "Included in annotation, sandbox and project saves."
-                + " Select message text and right-click to annotate; hover underlined text to read a note."
-                + (document.annotationsDirty() ? " Unsaved annotations." : ""));
+        summary.setText(threads.size() + " thread(s) this phase | " + visible.size() + " message(s)"
+                + (document.annotationsDirty() ? " | Unsaved annotations" : ""));
     }
 
     private void edit(MoveNotes.Press existing, Conversation conversation) {
@@ -277,13 +269,9 @@ public final class PressLedger extends VBox {
         shorthand.managedProperty().bind(shorthand.visibleProperty());
         HBox from = new HBox(8, new Label("From:"), sender);
         from.setAlignment(Pos.CENTER_LEFT);
-        VBox full = new VBox(6, from, new Label("To (one or more nations):"), recipientChoices);
+        VBox full = new VBox(6, from, new Label("To:"), recipientChoices);
         full.visibleProperty().bind(mode.valueProperty().isEqualTo(Addressing.FULL));
         full.managedProperty().bind(full.visibleProperty());
-        Label perspectiveHelp = new Label(perspective == null ? "Choose the sender and recipients."
-                : "Protagonist: " + DiplomacyText.countryName(perspective)
-                    + ". FROM and TO fill in this nation's side of the exchange.");
-        perspectiveHelp.setWrapText(true);
         TextArea text = new TextArea(existing == null ? "" : existing.text());
         text.setId("press-text");
         text.setPromptText("Record the message...");
@@ -297,7 +285,9 @@ public final class PressLedger extends VBox {
         error.setWrapText(true);
         error.visibleProperty().bind(error.textProperty().isNotEmpty());
         error.managedProperty().bind(error.visibleProperty());
-        VBox content = new VBox(8, perspectiveHelp, mode, shorthand, full, text, count, error);
+        VBox content = new VBox(8, mode, shorthand, full, text, count, error);
+        if (perspective != null)
+            content.getChildren().addFirst(new Label("Protagonist: " + DiplomacyText.countryName(perspective)));
         content.setPrefWidth(560);
         dialog.getDialogPane().setContent(content);
         dialog.getDialogPane().getButtonTypes().addAll(ButtonType.OK, ButtonType.CANCEL);
@@ -374,7 +364,6 @@ public final class PressLedger extends VBox {
         Dialog<String> dialog = new Dialog<>();
         dialog.initOwner(getScene().getWindow());
         dialog.setTitle(existing == null ? "Add press annotation" : "Edit press annotation");
-        dialog.setHeaderText("Annotation for selected press text");
         TextArea quote = new TextArea(message.text().substring(start, end));
         quote.setId("press-annotation-quote");
         quote.setEditable(false);
@@ -491,10 +480,10 @@ public final class PressLedger extends VBox {
         String recipients = message.recipients().stream().map(DiplomacyText::countryName)
                 .collect(Collectors.joining(", "));
         if (message.sender() == perspective)
-            return ( message.sender().name().toUpperCase() );
-        String from = DiplomacyText.countryName(message.sender()).toUpperCase();
-        return ( perspective != null && message.recipients().equals(List.of(perspective))
-                  ? from : from + "  to " + recipients.toUpperCase() );
+            return "TO " + recipients;
+        String from = "FROM " + DiplomacyText.countryName(message.sender());
+        return perspective != null && message.recipients().equals(List.of(perspective))
+                ? from : from + "  TO " + recipients;
     }
 
     private boolean onRight(MoveNotes.Press message) {
@@ -607,5 +596,4 @@ public final class PressLedger extends VBox {
         button.setOnAction(event -> action.run());
         return button;
     }
-
 }

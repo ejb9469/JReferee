@@ -366,7 +366,7 @@ public final class DipToolViewer extends Application {
             activePackage = packageOf(item);
             if (item.getValue() instanceof PackageEntry folder) {
                 pause();
-                status.setText("Package: " + folder.label() + ". New games will open here.");
+                status.setText("Package: " + folder.label());
             } else if (item.getValue() instanceof PendingGameEntry) {
                 loadArchiveGame(item);
             } else if (item.getValue() instanceof GameEntry game) {
@@ -695,7 +695,8 @@ public final class DipToolViewer extends Application {
         participantSearch.setMinWidth(0);
         participantInfo.setId("participant-info");
         participantInfo.setWrapText(true);
-        participantInfo.setText("Exact names; separate with ;. Only stored participant names are searchable.");
+        participantInfo.visibleProperty().bind(participantInfo.textProperty().isNotEmpty());
+        participantInfo.managedProperty().bind(participantInfo.visibleProperty());
         Button clear = button("Clear filters", () -> loadPage(GameLibrary.Query.textOnly(""), 0));
         clear.setId("catalog-clear");
         clear.disableProperty().bind(busy);
@@ -832,10 +833,8 @@ public final class DipToolViewer extends Application {
         search.setText(query.text());
         participantSearch.setText(String.join("; ", query.participants()));
         participantMode.setValue(query.mode());
-        participantInfo.setText(query.participants().isEmpty()
-                ? "Exact names; separate with ;. Only stored participant names are searchable."
-                : query.mode() + " participant filter. " + page.withoutParticipantNames()
-                + " game(s) matching the text filter have no stored names and were excluded.");
+        participantInfo.setText(!query.participants().isEmpty() && page.withoutParticipantNames() > 0
+                ? page.withoutParticipantNames() + " game(s) excluded: no stored participant names." : "");
         games.getSelectionModel().clearSelection();
         games.getItems().setAll(page.games());
         if (!page.games().isEmpty())
@@ -934,7 +933,7 @@ public final class DipToolViewer extends Application {
         TextInputDialog dialog = new TextInputDialog(initial);
         dialog.initOwner(stage);
         dialog.setTitle(folder == null ? "New package" : "Rename package");
-        dialog.setHeaderText("Organize games in a top-level folder for this viewer session.");
+        dialog.setHeaderText(null);
         dialog.setContentText("Unique package name (1-100 characters):");
         dialog.getDialogPane().lookupButton(ButtonType.OK).disableProperty().bind(
                 Bindings.createBooleanBinding(() -> !validPackageName(dialog.getEditor().getText(), folder),
@@ -1126,7 +1125,7 @@ public final class DipToolViewer extends Application {
         map.clear();
         orderText.setText("");
         positionSummary.clear();
-        unavailable.setText("No game open\nOpen a database game, archive or sandbox, or choose New.");
+        unavailable.setText("No game open.");
         unavailable.setVisible(true);
         for (Button button : List.of(first, previous, next, last, play))
             button.setDisable(true);
@@ -1376,7 +1375,7 @@ public final class DipToolViewer extends Application {
             Sandbox copy = Sandbox.duplicate(title, activeDocument().history(), annotations.content());
             addSandbox(copy);
             go(turn);
-            status.setText("Copied the complete game and annotations. Edit orders in any available phase.");
+            status.setText("Created sandbox: " + copy.title());
         } catch (IllegalArgumentException exception) {
             failure("Unable to duplicate game", exception);
         }
@@ -1404,7 +1403,7 @@ public final class DipToolViewer extends Application {
                     if (activeDocument() != null)
                         positionSummary.show(position(), activeDocument().branchOrigin()
                                 .map(origin -> branchDescription(origin) + "\n\n").orElse("") + turnLabel(position()));
-                    status.setText("Sandbox renamed to " + sandbox.title() + ". Save the sandbox or project to keep it.");
+                    status.setText("Sandbox renamed to " + sandbox.title() + ".");
                 }
             } catch (IllegalArgumentException exception) {
                 failure("Unable to rename sandbox", exception);
@@ -1421,7 +1420,6 @@ public final class DipToolViewer extends Application {
         dialog.initOwner(stage);
         dialog.setTitle("New sandbox branch");
         dialog.setHeaderText("Branch from " + turnLabel(source.history().positions().get(turn))
-                + "\nThe source game and all its later phases will be preserved."
                 + (source.history().positions().get(turn).ordersKnown() ? ""
                     : "\nSubmitted orders are unavailable; the branch will start with an empty order list."));
         dialog.setContentText("Branch name (1-200 characters):");
@@ -1539,7 +1537,7 @@ public final class DipToolViewer extends Application {
                     ? "Historical draft: change orders, then adjudicate to create a branch. " : "")
                     + (editor == sandbox && currentIndex() < turnCount() - 1 || !editor.editable()
                         ? "Click a unit to enter its order." : editor.prompt())
-                : "Order entry is off. Select units or order rows to attach annotations.");
+                : "Order entry is off.");
     }
 
     private void sandboxInputError(IllegalArgumentException exception) {
@@ -1775,7 +1773,7 @@ public final class DipToolViewer extends Application {
             return Map.entry(new CatalogGame(exported.path(), id), exported.load(id));
         }, loaded -> {
             addHistory(loaded.getValue().title(), loaded.getValue().history(), loaded.getKey().annotationId());
-            status.setText("Exported read-only snapshot to " + path + ". The editable sandbox remains in the game tree.");
+            status.setText("Exported read-only snapshot to " + path);
         });
     }
 
@@ -2240,14 +2238,12 @@ public final class DipToolViewer extends Application {
         if (position.orders().isEmpty())
             text.text(position.ordersKnown() ? "No submitted orders.\n" : "Submitted orders unavailable.\n");
         if (!unmatched.isEmpty()) {
-            text.text("\nOther results / notes (no unique submitted order):\n");
+            text.text("\nOther results / notes:\n");
             for (var result : unmatched)
                 text.text("\t" + DiplomacyText.countryName(result.nation()) + " "
                         + Objects.toString(result.origin(), "-")
                         + ": " + resultText(position, result).replace("\n", "\n\t") + "\n");
         }
-        if (showResults && position.annotations().isEmpty())
-            text.text("No annotations supplied.");
         orderText.setContent(text);
     }
 
