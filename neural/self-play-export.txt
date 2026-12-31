@@ -63,7 +63,8 @@ java_parity_verified=false.
 
 Inference and integration
 -------------------------
-GruMovementPolicy.load recognizes both versioned binary formats.
+GruMovementPolicy.load recognizes supervised, legacy typed, and mixture typed
+binary formats.
 A typed model rejects prepare(input) without a type. Use prepare(input,type)
 or conditioned(type); there is no default zero adapter or guessed search type.
 NeuralSearchType validates four profile IDs, two output IDs, five positive
@@ -83,12 +84,32 @@ Weights are immutable. Each prepared position has its own conditioned state.
 
 AgentModels.load verifies that a typed proposal's frozen-anchor hash matches
 the loaded linear model. AgentSettings admits it only for DIL_PIKL with
-COHERENT_GRU_HYBRID roots. At every root it binds PaperSearchProfile.forState
-and the configured output, exactly as the solver and recorder do. This binding
-also applies to opposing root pools; it does not sample a new type or alter
-the solver's population. Legacy rollouts and non-movement fallbacks are unchanged.
-The dedicated learning collector instead binds sampled TrainingSearchProfile
-types. Explicit bootstrap-value agents use uniform auxiliary actions.
+COHERENT_GRU_HYBRID roots. AgentModels.proposalFor is shared by deployment and
+the learning collector. Legacy typed exports retain PaperSearchProfile.forState
+and the configured output as their proposal inputs.
+
+New persistent-learning checkpoints record config.proposal_profile as LOW or
+HIGH after fitting. Their JREFTGR2 exports retain this profile and propose from
+the equal mixture of its two conditional policies, using the recorded training
+population and AVERAGE output for both. The mixture is over complete actions:
+prefixes update the posterior type weights. Averaging the two next-order
+distributions with fixed weights at every slot would define a different policy.
+The same proposal mixture serves all powers in collection and deployment.
+Training target/action types are still sampled independently, and test-time
+search still uses the paper's OPENING/STANDARD populations and playing lambdas.
+The frozen anchor and heuristic candidate allocation are unchanged.
+
+Start a new campaign with the updated runtime. Existing frozen campaigns and
+legacy artifacts are not rewritten. The first collection can use its original
+incumbent proposal; subsequent rounds use the newly fitted, profile-tagged
+exports. Keep all updated Java classes in the frozen runtime. Old Java readers
+reject JREFTGR2. Python inference identities include the proposal profile.
+The legacy transfer_audit command rejects mixture checkpoints rather than
+reporting its old single-type calculation as their deployment behavior.
+Use training compare for native initial/final snapshot comparisons.
+Explicit bootstrap-value agents retain uniform auxiliary actions by default.
+Opt-in frozen winter adjustment guidance is documented in
+docs/adjustment-guidance.md; retreat sampling is unchanged.
 Candidate priors still come exclusively from the frozen full-mask anchor.
 Selecting an older supervised model retains the old unconditioned path.
 Existing supervised-only inspection tools do not accept a typed model as a
@@ -134,6 +155,9 @@ model.bin:
   text type spec; 32-byte movement, checkpoint, cohort, training and anchor hashes;
   int64 split seed; int32 dataset count; sorted pairs of 32-byte dataset/manifest
   hashes; int32 epoch; int32 hidden; int32 tensor count; named float32 tensors.
+Mixture exports use JREFTGR2 and jreferee-type-conditioned-gru-java-v2, inserting
+one text LOW/HIGH profile after the dataset/manifest pairs and before epoch.
+Missing or unknown profiles fail loading. Legacy JREFTGR1 bytes are unchanged.
 Tensor order/shapes equal the supervised GRU plus type_projection.weight [H,11].
 Dataset count is 1..1024; epoch is 0..10000; hidden is 16..512.
 Cohort hash is SHA-256 of ASCII "jreferee-self-play-cohort-v1\n" followed by the

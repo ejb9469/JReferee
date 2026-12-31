@@ -21,7 +21,12 @@ from .train import atomic_json
 
 
 EXPORT_SCHEMA = "jreferee-type-conditioned-gru-java-v1"
+MIXTURE_EXPORT_SCHEMA = "jreferee-type-conditioned-gru-java-v2"
 COHORT_PREFIX = b"jreferee-self-play-cohort-v1\n"
+
+
+def export_schema(model):
+    return EXPORT_SCHEMA if model.proposal_profile is None else MIXTURE_EXPORT_SCHEMA
 
 
 @dataclass(frozen=True)
@@ -60,12 +65,14 @@ def synthetic_cases(spec):
 
 
 def write_model(path, model, payload, checkpoint_hash, training_hash, receipts):
+    require(model.proposal_profile == payload["config"].get("proposal_profile")
+            and model.proposal_profile in (None, "LOW", "HIGH"), "Proposal profile differs from checkpoint")
     receipt_bytes = b"".join(bytes.fromhex(row[key]) for row in receipts
                              for key in ("dataset_fingerprint", "cache_manifest_sha256"))
     cohort_hash = sha(COHORT_PREFIX + receipt_bytes)
     stream = io.BytesIO()
-    stream.write(b"JREFTGR1")
-    for value in (EXPORT_SCHEMA, MODEL_SCHEMA, payload["specification"],
+    stream.write(b"JREFTGR1" if model.proposal_profile is None else b"JREFTGR2")
+    for value in (export_schema(model), MODEL_SCHEMA, payload["specification"],
                   json.dumps(type_specification(), separators=(",", ":"), sort_keys=True)):
         text(stream, value)
     for value in (SPEC_HASH, checkpoint_hash, cohort_hash, training_hash, payload["anchor_sha256"]):
@@ -73,6 +80,8 @@ def write_model(path, model, payload, checkpoint_hash, training_hash, receipts):
     stream.write(struct.pack(">q", int(payload["split_seed"])))
     i32(stream, len(receipts))
     stream.write(receipt_bytes)
+    if model.proposal_profile is not None:
+        text(stream, model.proposal_profile)
     i32(stream, payload["epoch"])
     i32(stream, model.hidden)
     parameters = list(model.named_parameters())
@@ -204,7 +213,7 @@ def export(checkpoint, training_path, cache_paths, anchor_path, output, examples
             == cohort_hash, "Export cohort differs")
     paths, conditionals = write_parity(output / "parity.bin", model, digest(output / "model.bin"), cases)
     report = {
-        "schema": EXPORT_SCHEMA, "complete": True, "model_schema": MODEL_SCHEMA,
+        "schema": export_schema(model), "complete": True, "model_schema": MODEL_SCHEMA,
         "specification_sha256": SPEC_HASH, "type_encoding": type_specification(),
         "checkpoint_sha256": checkpoint_hash, "training_report_sha256": training_hash,
         "anchor_sha256": data.anchor_sha256, "self_play_split_seed": str(data.split_seed),

@@ -148,6 +148,57 @@ class ExportTests(fixtures.FixtureCase):
                                         [self.path], self.anchor_path, self.directory / "epoch-zero", 1)
         self.assertEqual(exported["epoch"], 0)
 
+    def test_proposal_profile_survives_checkpoint_and_versioned_export(self):
+        from training.models import identities, inference_identity
+        from training.transfer_audit import evaluate
+        model, _, _ = self.model_api.load_typed_policy(self.checkpoint, self.spec)
+        value = self.torch.nn.Linear(2, 7)
+        value.hidden = 2
+        ending = {"rule": "DIPLODOCUS_V1"}
+        previous = identities(model, value, ending)["policy"]
+        for profile in ("LOW", "HIGH"):
+            with self.subTest(profile=profile):
+                model.proposal_profile = profile
+                path = self.directory / (profile + ".pt")
+                self.model_api.save_typed_policy(
+                    path, model, self.data, fixtures.MOVEMENT_RAW.decode(),
+                    {"sha256": reader.sha(b"ancestor"), "schema": self.model_api.MODEL_SCHEMA, "epoch": 0}, 1, 1.0)
+                restored, payload, checksum = self.model_api.load_typed_policy(path, self.spec)
+                self.assertEqual(restored.proposal_profile, profile)
+                with self.assertRaisesRegex(ValueError, "legacy conditioning audit"):
+                    evaluate(restored, [], {}, None, io.StringIO(), 1)
+                identity = identities(restored, value, ending)["policy"]
+                self.assertEqual(identity, inference_identity(
+                    restored, {"architecture": "typed-gru-v1", "hidden": restored.hidden}))
+                self.assertNotEqual(identity, previous)
+                previous = identity
+                output = self.directory / (profile + ".bin")
+                self.exporter.write_model(output, restored, payload, checksum,
+                                          reader.sha(b"training"), self.data.receipts())
+                raw = output.read_bytes()
+                self.assertEqual(raw[-32:].hex(), reader.sha(raw[:-32]))
+                stream = io.BytesIO(raw[:-32])
+                self.assertEqual(stream.read(8), b"JREFTGR2")
+
+                def text():
+                    return stream.read(struct.unpack(">i", stream.read(4))[0]).decode()
+
+                self.assertEqual(text(), self.exporter.MIXTURE_EXPORT_SCHEMA)
+                for _ in range(3):
+                    text()
+                stream.read(5 * 32 + 8)
+                count = struct.unpack(">i", stream.read(4))[0]
+                stream.read(count * 64)
+                self.assertEqual(text(), profile)
+                altered = deepcopy(payload)
+                altered["config"]["proposal_profile"] = "UNKNOWN"
+                self.torch.save(altered, path)
+                with self.assertRaisesRegex(ValueError, "proposal"):
+                    self.model_api.load_typed_policy(path, self.spec)
+                with self.assertRaisesRegex(ValueError, "profile"):
+                    self.exporter.write_model(self.directory / (profile + "-invalid.bin"), restored, altered,
+                                              checksum, reader.sha(b"training"), self.data.receipts())
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

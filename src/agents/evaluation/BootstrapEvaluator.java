@@ -3,6 +3,8 @@ package agents.evaluation;
 import agents.execution.GameRunner;
 import agents.generation.*;
 import agents.simulation.Simulator;
+import agents.policy.AdjustmentPolicy;
+import agents.policy.AuxiliaryPolicy;
 import domain.Nation;
 import game.*;
 import misc.scoring.ScoringSystem;
@@ -12,13 +14,15 @@ import java.util.function.Function;
 
 /**
  * Values at the next movement, conditional on surviving its year-start draw.
- * Retreats and adjustments use uniform candidate sampling in this contract.
+ * Legacy callers retain uniform auxiliary sampling. Guided callers supply
+ * frozen, per-seat adjustment policies; retreats retain their original sampler.
  */
 public final class BootstrapEvaluator implements Evaluator {
 
     public static final String CONTRACT = "jreferee-movement-bootstrap-sos-v1";
     public static final String ENDING_CONTRACT = "jreferee-movement-bootstrap-sos-v2";
     public static final String NAME = "BOOTSTRAP_NEXT_MOVEMENT_UNIFORM_AUXILIARY";
+    public static final String GUIDED_NAME = "BOOTSTRAP_NEXT_MOVEMENT_LEARNED_ADJUSTMENTS_V1";
 
     public record Observation(GameState state, Map<Nation, Double> values, String termination,
                               double stoppingWeight, Map<Nation, Double> continuation) {
@@ -43,6 +47,7 @@ public final class BootstrapEvaluator implements Evaluator {
     private final GameEnder gameEnder;
     private final int candidates;
     private final long seed;
+    private final Map<Nation, AdjustmentPolicy> adjustments;
 
     public BootstrapEvaluator(Evaluator leaf, Function<GameState, Game> factory,
                               int lastYear, int candidates, long seed) {
@@ -51,6 +56,12 @@ public final class BootstrapEvaluator implements Evaluator {
 
     public BootstrapEvaluator(Evaluator leaf, Function<GameState, Game> factory,
                               GameEnder gameEnder, int candidates, long seed) {
+        this(leaf, factory, gameEnder, candidates, seed, Map.of());
+    }
+
+    public BootstrapEvaluator(Evaluator leaf, Function<GameState, Game> factory,
+                              GameEnder gameEnder, int candidates, long seed,
+                              Map<Nation, AdjustmentPolicy> adjustments) {
         this.leaf = Objects.requireNonNull(leaf, "leaf");
         this.factory = Objects.requireNonNull(factory, "factory");
         if (candidates < 1)
@@ -58,6 +69,7 @@ public final class BootstrapEvaluator implements Evaluator {
         this.gameEnder = Objects.requireNonNull(gameEnder, "gameEnder");
         this.candidates = candidates;
         this.seed = seed;
+        this.adjustments = Map.copyOf(adjustments);
     }
 
     public BootstrapEvaluator(NeuralValueModel model, Function<GameState, Game> factory,
@@ -67,7 +79,13 @@ public final class BootstrapEvaluator implements Evaluator {
 
     public BootstrapEvaluator(NeuralValueModel model, Function<GameState, Game> factory,
                               GameEnder gameEnder, int candidates, long seed) {
-        this(state -> model.predict(state.moment(), state.board()), factory, gameEnder, candidates, seed);
+        this(model, factory, gameEnder, candidates, seed, Map.of());
+    }
+
+    public BootstrapEvaluator(NeuralValueModel model, Function<GameState, Game> factory,
+                              GameEnder gameEnder, int candidates, long seed,
+                              Map<Nation, AdjustmentPolicy> adjustments) {
+        this(state -> model.predict(state.moment(), state.board()), factory, gameEnder, candidates, seed, adjustments);
         if (model.bootstrap().isEmpty()
                 || !model.bootstrap().orElseThrow().gameEnder().equals(gameEnder))
             throw new IllegalArgumentException("Bootstrap value ending rule differs from the game");
@@ -88,7 +106,7 @@ public final class BootstrapEvaluator implements Evaluator {
         Simulator simulator = new Simulator();
         GameState current = state;
         while (!this.gameEnder.terminal(current) && !(current instanceof GameState_Movement)) {
-            GameState next = simulator.advance(game, auxiliary(current, this.candidates, random));
+            GameState next = simulator.advance(game, AuxiliaryPolicy.sample(current, this.candidates, random, adjustments));
             this.gameEnder.checkYear(next.moment().year());
             if (next.moment().compareTo(current.moment()) <= 0)
                 throw new IllegalStateException("Auxiliary transition exceeded its boundary");
@@ -117,18 +135,7 @@ public final class BootstrapEvaluator implements Evaluator {
     }
 
     public static Map<Nation, ActionCandidate> auxiliary(GameState state, int limit, Random random) {
-        if (state instanceof GameState_Movement)
-            throw new IllegalArgumentException("Auxiliary sampling requires retreats or adjustments");
-        Map<Nation, ActionCandidate> actions = new EnumMap<>(Nation.class);
-        LegalOrderGenerator legal = new LegalOrderGenerator();
-        UniformActionGenerator generator = new UniformActionGenerator();
-        for (Nation nation : state.aliveNations()) {
-            var candidates = generator.generate(
-                    new ActionGenerationRequest(state, nation, limit, random.nextLong()),
-                    legal.generate(state, nation));
-            actions.put(nation, ActionDistribution.fromPriors(candidates).sample(random));
-        }
-        return Collections.unmodifiableMap(actions);
+        return AuxiliaryPolicy.sample(state, limit, random, Map.of());
     }
 
     public static void checkValues(Map<Nation, Double> values) {

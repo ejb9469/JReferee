@@ -1,11 +1,11 @@
 """Command-line lifecycle for persistent policy/value learning."""
 
 import argparse
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 
-from .artifacts import read_json, write_json
+from .artifacts import read_json, write_json, receipt
 from .settings import Settings
 
 
@@ -25,6 +25,8 @@ def main(argv=None):
     initialize.add_argument("--value", type=Path, default=Path("data/value-java-v1/model.bin"))
     initialize.add_argument("--seed-ledger", type=Path)
     initialize.add_argument("--first-seed", type=int)
+    initialize.add_argument("--adjustment-policy", type=Path,
+                            help="Opt-in frozen supervised adjustment model; existing campaigns are unchanged")
     continuing = commands.add_parser("continue", help="Start a fresh campaign from the final learner; retain incumbent")
     continuing.add_argument("--from-run", type=Path, required=True)
     continuing.add_argument("--output", type=Path, required=True)
@@ -51,8 +53,11 @@ def main(argv=None):
     elif args.command == "init":
         from .experiment import initialize as create
         settings = Settings(**read_json(args.config)) if args.config else Settings()
+        if args.adjustment_policy:
+            settings = replace(settings, adjustment_policy_sha256=receipt(args.adjustment_policy)["sha256"])
         create(args.output, settings, args.java_home, args.classpath, args.initial_policy,
-               args.anchor, args.value, args.reference_export, args.seed_ledger, args.first_seed)
+               args.anchor, args.value, args.reference_export, args.seed_ledger, args.first_seed,
+               adjustment_policy=args.adjustment_policy)
     elif args.command == "continue":
         from .experiment import continue_learning
         settings = Settings(**read_json(args.config)) if args.config else None

@@ -55,7 +55,7 @@ def reference_export(checkpoint, anchor, supplied):
     matches = []
     for path in choices:
         report = read_json(path)
-        if (report.get("schema") == "jreferee-type-conditioned-gru-java-v1"
+        if (report.get("schema") in ("jreferee-type-conditioned-gru-java-v1", "jreferee-type-conditioned-gru-java-v2")
                 and report.get("complete") is True and report.get("checkpoint_sha256") == checkpoint_hash
                 and report.get("anchor_sha256") == anchor_hash):
             for name in ("model.bin", "parity.bin"):
@@ -68,12 +68,17 @@ def reference_export(checkpoint, anchor, supplied):
 
 
 def initialize(output, settings, java_home, classpath, initial_policy, anchor, value,
-               reference=None, ledger=None, first_seed=None, learner=None):
+               reference=None, ledger=None, first_seed=None, learner=None, adjustment_policy=None):
     import torch
     from .models import import_value
     from neural.self_play_model import load_start
 
     output = Path(output).absolute()
+    require((adjustment_policy is None) == (settings.adjustment_policy_sha256 is None),
+            "Supply the frozen adjustment model matching the settings")
+    if adjustment_policy is not None:
+        require(receipt(adjustment_policy)["sha256"] == settings.adjustment_policy_sha256,
+                "Adjustment model differs from its configured identity")
     require(not output.exists() and output.parent.is_dir(), "Use a new run directory under an existing parent")
     require(settings.device != "cuda" or torch.cuda.is_available(), "CUDA was requested but is unavailable")
     reference = reference_export(initial_policy, anchor, reference)
@@ -108,6 +113,8 @@ def initialize(output, settings, java_home, classpath, initial_policy, anchor, v
                 copy(source, f"runtime/{package}/{source.name}")
     copy(initial_policy, "assets/incumbent/policy.pt")
     copy(anchor, "assets/anchor.bin")
+    if adjustment_policy is not None:
+        copy(adjustment_policy, "assets/adjustment-policy.json")
     copy(value, "assets/incumbent/value.bin")
     for name in ("export.json", "model.bin", "parity.bin"):
         copy(reference / name, "assets/incumbent/policy-java/" + name)
@@ -125,6 +132,10 @@ def initialize(output, settings, java_home, classpath, initial_policy, anchor, v
     for pin in jars:
         pin["file"] = Path(pin["file"]).relative_to(output).as_posix()
         pins.append(dict(pin))
+    if adjustment_policy is not None:
+        process([java, "-Xmx1g", "-cp", os.pathsep.join(str(output / pin["file"]) for pin in jars),
+                 "testing.selfcheck.AdjustmentPolicySelfCheck", "--model", output / "assets/adjustment-policy.json"],
+                output / "build/adjustment-policy.log", output, "ADJUSTMENT MODEL")
     run_id = str(uuid.uuid4())
     ledger = Path(ledger).absolute() if ledger else output.parent / "learning-seeds.sqlite3"
     seeds = reserve_seeds(ledger, run_id, settings.seed_count, first_seed)
@@ -139,7 +150,9 @@ def initialize(output, settings, java_home, classpath, initial_policy, anchor, v
         "anchor_updated": False, "automatic_promotion": False,
         "validation": "PREASSIGNED_FRESH_GAMES_DIAGNOSTIC_ONLY",
         "value_target": "FRESH_PRODUCT_POPULATION_BACKUP_GAMMA_1",
-        "auxiliary_policy": "UNIFORM_CANDIDATE_SAMPLING",
+        "auxiliary_policy": ("UNIFORM_CANDIDATE_SAMPLING" if adjustment_policy is None else {
+            "schema": "jreferee-adjustment-policy-v1", "sha256": settings.adjustment_policy_sha256,
+            "sampling": "CANONICAL_MASKED_ADJUSTMENTS_V1", "retreats": "UNIFORM_CANDIDATE_SAMPLING"}),
         "selection": "LAST_SCHEDULED_LEARNER_SNAPSHOT",
         "evaluation_mode": "JOINT_POLICY_VALUE_AND_BOOTSTRAP_EVALUATOR_VS_INCUMBENT",
         "historical_payloads_opened": False,
@@ -165,12 +178,16 @@ def continue_learning(source, output, settings=None):
         settings = previous if settings is None else settings
         require(settings.game_ender == previous.game_ender and settings.seed == previous.seed,
                 "Continuation requires the same ending rule and policy split-seed contract")
+        require(settings.adjustment_policy_sha256 == previous.adjustment_policy_sha256,
+                "Changing adjustment behavior requires an explicit new-runtime migration with fresh replay")
         parent, _ = snapshot_path(source, previous.rounds)
         classpath = os.pathsep.join(str(relative_file(source, pin["file"])) for pin in plan["classpath"])
         return initialize(output, settings, Path(plan["java"]).parent.parent, classpath,
                           source / "assets/incumbent/policy.pt", source / "assets/anchor.bin",
                           source / "assets/incumbent/value.bin", source / "assets/incumbent/policy-java",
-                          plan["seeds"]["ledger"], learner=(source, plan, parent))
+                          plan["seeds"]["ledger"], learner=(source, plan, parent),
+                          adjustment_policy=source / "assets/adjustment-policy.json"
+                          if settings.adjustment_policy_sha256 is not None else None)
 
 
 def load(run):
@@ -181,6 +198,15 @@ def load(run):
             and plan["target_contract"] == TARGET and plan["automatic_promotion"] is False,
             "Incompatible learning protocol")
     settings = Settings(**plan["settings"])
+    if settings.adjustment_policy_sha256 is not None:
+        require(plan["auxiliary_policy"] == {
+            "schema": "jreferee-adjustment-policy-v1", "sha256": settings.adjustment_policy_sha256,
+            "sampling": "CANONICAL_MASKED_ADJUSTMENTS_V1", "retreats": "UNIFORM_CANDIDATE_SAMPLING"},
+            "Adjustment continuation contract differs")
+        require(receipt(run / "assets/adjustment-policy.json")["sha256"] == settings.adjustment_policy_sha256,
+                "Frozen adjustment model changed")
+    else:
+        require(plan["auxiliary_policy"] == "UNIFORM_CANDIDATE_SAMPLING", "Unknown auxiliary policy")
     require(plan["game_ender"] == settings.game_ender, "Frozen ending rule differs")
     rounds, evaluation = settings.schedule(int(plan["seeds"]["first"]))
     require(plan["rounds"] == rounds and plan["evaluation"] == evaluation
@@ -310,7 +336,7 @@ def request_for(run, plan, settings, round_number, game, parent):
     def pin(path):
         return {"file": str(path), **receipt(path)}
 
-    return {
+    request = {
         "schema": REQUEST_SCHEMA, "seed": game["seed"], "split": game["split"], "round": round_number,
         "protocol_sha256": receipt(Path(run) / "protocol.json")["sha256"], "game_ender": settings.game_ender,
         "candidates": settings.candidates, "iterations": settings.iterations,
@@ -319,6 +345,13 @@ def request_for(run, plan, settings, round_number, game, parent):
         "anchor": pin(Path(run) / "assets/anchor.bin"), "policy": pin(parent / "policy-java/model.bin"),
         "value": pin(parent / "value-java/model.bin"),
     }
+    if settings.adjustment_policy_sha256 is not None:
+        from .settings import ADJUSTMENT_REQUEST_SCHEMA
+        request["schema"] = ADJUSTMENT_REQUEST_SCHEMA
+        request["adjustment_policy"] = pin(Path(run) / "assets/adjustment-policy.json")
+        require(request["adjustment_policy"]["sha256"] == settings.adjustment_policy_sha256,
+                "Adjustment producer changed")
+    return request
 
 
 def round_directory(run, round_number):

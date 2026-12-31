@@ -137,10 +137,12 @@ def evaluate(run, *, controlled=False):
             else:
                 require(result["state"] == "SKIPPED_NO_TRAINED_CHANGE" and result["games"] == 0
                         and result["evidence"] == "NO_TRAINED_PARAMETER_CHANGE"
+                        and (controlled or settings.adjustment_policy_sha256 is None)
                         and initial_meta["inference_identities"] == candidate_meta["inference_identities"],
                         "Invalid unchanged-parameter skip")
             return result
-        if candidate_meta["inference_identities"] == initial_meta["inference_identities"]:
+        if (candidate_meta["inference_identities"] == initial_meta["inference_identities"]
+                and (controlled or settings.adjustment_policy_sha256 is None)):
             result = {**common, "state": "SKIPPED_NO_TRAINED_CHANGE", "games": 0,
                       "evidence": "NO_TRAINED_PARAMETER_CHANGE"}
             write_json(result_path, result)
@@ -168,6 +170,9 @@ def evaluate(run, *, controlled=False):
         ]
         if controlled:
             arguments.extend([initial / "value-java/model.bin", initial / "policy-java/model.bin"])
+        if settings.adjustment_policy_sha256 is not None:
+            arguments.extend(["--adjustments", run / "assets/adjustment-policy.json",
+                              run / "assets/adjustment-policy.json" if controlled else "uniform"])
         java = java_command(run, plan)
         if prepared is None:
             process(java + ["_app.LearningMatchApp", "--prepare-comparison" if controlled else "--prepare", *arguments],
@@ -197,6 +202,10 @@ def evaluate(run, *, controlled=False):
                     and seat["movement_models"]["anchor"] == receipt(run / "assets/anchor.bin")["sha256"]
                     and seat["value_model"]["model_sha256"] == receipt(value_path)["sha256"],
                     "Evaluation models or budgets changed")
+            expected_adjustment = settings.adjustment_policy_sha256 if (
+                role == "candidate" or controlled and role == "reference") else None
+            require(seat.get("adjustment_policy", {}).get("sha256") == expected_adjustment,
+                    "Evaluation adjustment policy or frozen opponent changed")
         plan_hash = receipt(match / "plan.json")["sha256"]
 
         def pair(index, stop):

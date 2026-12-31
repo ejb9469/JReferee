@@ -61,7 +61,7 @@ public final class ReplayArchive {
                 : ValueDatasetJson.parse(read(root.resolve("manifest.json")));
         Object schema = manifest.get("schema");
         List<Item> entries = new ArrayList<>();
-        if (campaign || TrainingReplayLibrary.SCHEMA.equals(schema)) {
+        if (campaign || TrainingReplayLibrary.SCHEMA.equals(schema) || TrainingReplayLibrary.ADJUSTMENT_SCHEMA.equals(schema)) {
             var training = new TrainingReplayLibrary(root, round, seed, progress);
             for (var game : training.games()) {
                 Item item = new Item(game.title(), game.directory(), game.fingerprint());

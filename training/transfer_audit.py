@@ -176,6 +176,9 @@ def validation_games(source, plan, settings, parent, workers):
 
 @torch.inference_mode()
 def evaluate(model, references, types, settings, stream, checkpoint):
+    require(getattr(model, "proposal_profile", None) is None,
+            "This legacy conditioning audit does not score population-mixture proposals; "
+            "use the native snapshot comparison for mixture checkpoints.")
     rows, shifts, max_error = {mode: [] for mode in MODES}, [], 0.0
     model.eval()
     allowed = [description for values in types["training"].values() for description in values]

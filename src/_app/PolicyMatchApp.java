@@ -507,9 +507,24 @@ public final class PolicyMatchApp {
 
         Map<String, Object> left = new LinkedHashMap<>(reference);
         Map<String, Object> right = new LinkedHashMap<>(candidate);
+        if (kind == Kind.POLICY_VALUE || kind == Kind.LEARNER_SNAPSHOTS) {
+            for (Map<String, Object> seat : List.of(left, right)) {
+                Object auxiliary = seat.remove("adjustment_policy");
+                if (auxiliary != null) {
+                    var identity = ValueDatasetJson.object(auxiliary);
+                    if (!identity.keySet().equals(Set.of("schema", "sha256", "sampling"))
+                            || !agents.policy.AdjustmentPolicy.SCHEMA.equals(identity.get("schema"))
+                            || !agents.policy.AdjustmentPolicy.SAMPLING.equals(identity.get("sampling"))
+                            || !ValueDatasetJson.text(identity, "sha256").matches("[0-9a-f]{64}")
+                            || !agents.evaluation.BootstrapEvaluator.GUIDED_NAME.equals(seat.get("evaluator")))
+                        throw new IllegalArgumentException("Invalid guided adjustment seat");
+                    seat.put("evaluator", agents.evaluation.BootstrapEvaluator.NAME);
+                }
+            }
+        }
         boolean values = kind == Kind.VALUE;
         if (kind == Kind.LEARNER_SNAPSHOTS
-                && !agents.evaluation.BootstrapEvaluator.NAME.equals(reference.get("evaluator")))
+                && !agents.evaluation.BootstrapEvaluator.NAME.equals(left.get("evaluator")))
             throw new IllegalArgumentException("Both learner snapshots must use the bootstrap evaluator");
         if (kind == Kind.POLICY_VALUE || kind == Kind.LEARNER_SNAPSHOTS) {
             if (left.remove("value_model") == null || right.remove("value_model") == null

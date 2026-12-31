@@ -44,11 +44,12 @@ public final class SelfPlayDataset {
             AgentSettings.Method method, int candidates, int iterations, int rollouts,
             int rolloutLimit, PolicyOutput output, AgentSettings.Generator root,
             AgentSettings.Generator continuation, Map<String, String> movementModels,
-            Optional<ValueModel> valueModel, boolean bootstrap
+            Optional<ValueModel> valueModel, boolean bootstrap, Optional<String> adjustmentPolicy
     ) {
         public Seat {
             movementModels = Map.copyOf(movementModels);
             Objects.requireNonNull(valueModel, "valueModel");
+            Objects.requireNonNull(adjustmentPolicy, "adjustmentPolicy");
         }
 
         public Seat(AgentSettings.Method method, int candidates, int iterations, int rollouts,
@@ -56,7 +57,7 @@ public final class SelfPlayDataset {
                     AgentSettings.Generator continuation, Map<String, String> movementModels,
                     Optional<ValueModel> valueModel) {
             this(method, candidates, iterations, rollouts, rolloutLimit, output,
-                    root, continuation, movementModels, valueModel, false);
+                    root, continuation, movementModels, valueModel, false, Optional.empty());
         }
     }
 
@@ -270,6 +271,16 @@ public final class SelfPlayDataset {
 
     private static Seat seat(Map<String, Object> row) {
 
+        Optional<String> adjustment = Optional.empty();
+        if (row.containsKey("adjustment_policy")) {
+            row = new LinkedHashMap<>(row);
+            Map<String, Object> identity = map(row.remove("adjustment_policy"));
+            fields(identity, "schema", "sha256", "sampling");
+            require(agents.policy.AdjustmentPolicy.SCHEMA.equals(identity.get("schema"))
+                            && agents.policy.AdjustmentPolicy.SAMPLING.equals(identity.get("sampling")),
+                    "Unsupported adjustment policy");
+            adjustment = Optional.of(hashText(identity.get("sha256")));
+        }
         fields(row, "method", "candidate_limit", "iterations", "rollout_count", "rollout_limit",
                 "configured_output", "root_generator", "rollout_generator", "movement_models",
                 "value_model", "evaluator");
@@ -295,17 +306,21 @@ public final class SelfPlayDataset {
                     hashText(raw.get("checkpoint_sha256")), hashText(raw.get("dataset_fingerprint"))));
         }
         require(method != AgentSettings.Method.PRIOR || value.isEmpty(), "PRIOR has an unused value model");
-        boolean bootstrap = agents.evaluation.BootstrapEvaluator.NAME.equals(text(row, "evaluator"));
+        String bootstrapName = adjustment.isPresent() ? agents.evaluation.BootstrapEvaluator.GUIDED_NAME
+                : agents.evaluation.BootstrapEvaluator.NAME;
+        boolean bootstrap = bootstrapName.equals(text(row, "evaluator"));
         require(!bootstrap || value.isPresent() && method == AgentSettings.Method.DIL_PIKL
                         && continuation == AgentSettings.Generator.UNIFORM && positive(row, "rollout_count") == 1,
                 "Invalid bootstrap evaluator settings");
-        String evaluator = bootstrap ? agents.evaluation.BootstrapEvaluator.NAME
+        String evaluator = bootstrap ? bootstrapName
                 : method == AgentSettings.Method.PRIOR ? "UNUSED"
                 : value.isEmpty() ? "YEAR_END_STOP_NOW_SOS" : "NEURAL_YEAR_END_WITH_EXACT_SOLO_CUTOFF";
         require(evaluator.equals(text(row, "evaluator")), "Evaluator metadata differs");
+        require(adjustment.isEmpty() || bootstrap || method == AgentSettings.Method.PRIOR,
+                "Adjustment policy requires bootstrap or prior sampling");
         return new Seat(method, candidates, positive(row, "iterations"), positive(row, "rollout_count"),
                 positive(row, "rollout_limit"), PolicyOutput.valueOf(text(row, "configured_output")),
-                root, continuation, models, value, bootstrap);
+                root, continuation, models, value, bootstrap, adjustment);
 
     }
 

@@ -4,8 +4,8 @@ import agents.encoding.NeuralSearchType;
 import agents.evaluation.*;
 import agents.execution.AgentModels;
 import agents.generation.*;
-import agents.policy.GruMovementPolicy;
 import agents.policy.MovementPolicy;
+import agents.policy.AdjustmentPolicy;
 import agents.search.*;
 import agents.simulation.Simulator;
 import domain.Nation;
@@ -56,6 +56,7 @@ public final class PolicyValueSearch {
     private final Function<GameState, Game> factory;
     private final GameEnder gameEnder;
     private final Settings settings;
+    private final Map<Nation, AdjustmentPolicy> adjustments;
 
     public PolicyValueSearch(AgentModels models, NeuralValueModel value,
                              Function<GameState, Game> factory, int lastYear, Settings settings) {
@@ -64,11 +65,18 @@ public final class PolicyValueSearch {
 
     public PolicyValueSearch(AgentModels models, NeuralValueModel value,
                              Function<GameState, Game> factory, GameEnder gameEnder, Settings settings) {
+        this(models, value, factory, gameEnder, settings, Map.of());
+    }
+
+    public PolicyValueSearch(AgentModels models, NeuralValueModel value,
+                             Function<GameState, Game> factory, GameEnder gameEnder, Settings settings,
+                             Map<Nation, AdjustmentPolicy> adjustments) {
         this.models = Objects.requireNonNull(models, "models");
         this.value = Objects.requireNonNull(value, "value");
         this.factory = Objects.requireNonNull(factory, "factory");
         this.gameEnder = Objects.requireNonNull(gameEnder, "gameEnder");
         this.settings = Objects.requireNonNull(settings, "settings");
+        this.adjustments = Map.copyOf(adjustments);
         if (models.proposal().isEmpty())
             throw new IllegalArgumentException("Learning requires a proposal model");
         new BootstrapEvaluator(value, factory, gameEnder, settings.auxiliaryCandidates(), 0);
@@ -88,9 +96,7 @@ public final class PolicyValueSearch {
             NeuralSearchType type = this.settings.profile().encoding(
                     this.settings.profile().population().sample(generation));
             types.put(nation, type);
-            MovementPolicy proposal = this.models.proposal().orElseThrow();
-            if (proposal instanceof GruMovementPolicy gru && gru.typeConditioned())
-                proposal = gru.conditioned(type);
+            MovementPolicy proposal = this.models.proposalFor(state, PolicyOutput.AVERAGE);
             ActionGenerator generator = new HybridActionGenerator(
                     new CoherentPolicyActionGenerator(proposal, this.models.anchor()),
                     new PlausibleActionGenerator(), this.models.anchor(), new UniformActionGenerator());
@@ -99,7 +105,7 @@ public final class PolicyValueSearch {
         }
         Game game = this.factory.apply(state);
         var evaluator = new BootstrapEvaluator(this.value, this.factory, this.gameEnder,
-                this.settings.auxiliaryCandidates(), seed ^ 0x3C6EF372FE94F82BL);
+                this.settings.auxiliaryCandidates(), seed ^ 0x3C6EF372FE94F82BL, adjustments);
         var solver = this.settings.profile().solver(evaluator, new UniformActionGenerator(),
                 this.settings.candidates(), this.settings.iterations(), generation.nextLong(), PolicyOutput.AVERAGE);
         JointSearchResult solved = solver.solve(game, pools);
@@ -129,7 +135,7 @@ public final class PolicyValueSearch {
             }
             GameState successor = simulator.peek(game, joint);
             var observation = new BootstrapEvaluator(this.value, this.factory, this.gameEnder,
-                    this.settings.auxiliaryCandidates(), backup.nextLong()).observe(successor);
+                    this.settings.auxiliaryCandidates(), backup.nextLong(), adjustments).observe(successor);
             samples.add(new Sample(indices, observation));
             for (Nation nation : Nation.values())
                 values.merge(nation, observation.values().get(nation) / this.settings.valueSamples(), Double::sum);

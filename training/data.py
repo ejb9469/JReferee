@@ -14,6 +14,7 @@ from neural.self_play_data import type_features, validate_targets
 from .artifacts import read_bytes, read_json, receipt
 from .settings import (
     GAME_SCHEMA, REQUEST_SCHEMA, TARGET, EMERGENCY_YEAR, ending_year, stopping_draw, stopping_weight,
+    ADJUSTMENT_GAME_SCHEMA, ADJUSTMENT_REQUEST_SCHEMA,
 )
 
 
@@ -67,7 +68,8 @@ class GameTargets:
         self.manifest = manifest = read_json(self.path / "manifest.json")
         self.pin = receipt(self.path / "manifest.json")
         self.fingerprint = self.pin["sha256"]
-        require(manifest.get("schema") == GAME_SCHEMA and manifest.get("complete") is True
+        guided = manifest.get("schema") == ADJUSTMENT_GAME_SCHEMA
+        require(manifest.get("schema") in (GAME_SCHEMA, ADJUSTMENT_GAME_SCHEMA) and manifest.get("complete") is True
                 and manifest.get("target_contract") == TARGET and manifest.get("discount") == 1
                 and manifest.get("value_estimator") == "FRESH_PRODUCT_POPULATION_SAMPLES"
                 and manifest.get("policy_target") == "SAMPLED_LAMBDA_AVERAGE_SEARCH_POLICY"
@@ -84,8 +86,10 @@ class GameTargets:
             require(pin == receipt(self.path / name), f"Learning payload changed: {name}")
         self.request = request = read_json(self.path / "request.json", files["request.json"])
         fields(request, "schema seed split round protocol_sha256 game_ender candidates iterations "
-               "value_samples auxiliary_candidates exploration profile anchor policy value", "learning request")
-        require(request.get("schema") == REQUEST_SCHEMA and (expected is None or request == expected),
+               "value_samples auxiliary_candidates exploration profile anchor policy value"
+               + (" adjustment_policy" if guided else ""), "learning request")
+        require(request.get("schema") == (ADJUSTMENT_REQUEST_SCHEMA if guided else REQUEST_SCHEMA)
+                and (expected is None or request == expected),
                 "Learning game differs from its assigned request")
         require(request["profile"] in ("LOW", "HIGH"), "Unknown training lambda population")
         self.game_ender = request["game_ender"]
@@ -97,7 +101,7 @@ class GameTargets:
             integer(request[name], low, high, name)
         require(type(request["exploration"]) in (int, float) and math.isfinite(request["exploration"])
                 and 0 <= request["exploration"] <= 1, "Invalid exploration probability")
-        for name in ("anchor", "policy", "value"):
+        for name in ("anchor", "policy", "value") + (("adjustment_policy",) if guided else ()):
             fields(request[name], "file bytes sha256", "producer receipt")
             require(type(request[name]["file"]) is str and request[name]["file"], "Missing producer path")
             integer(request[name]["bytes"], 1, 64 * 1024 * 1024, "producer bytes")
@@ -276,6 +280,8 @@ class ReplayData:
     def __init__(self, games, round_number, settings, anchor_hash):
         require(games and len({game.seed for game in games}) == len(games), "Duplicate or empty game cohort")
         require(len({game.protocol for game in games}) == 1, "Mixed learning protocols")
+        require(all(game.request.get("adjustment_policy", {}).get("sha256") == settings.adjustment_policy_sha256
+                    for game in games), "Replay adjustment policy differs; regenerate old targets")
         self.anchor_sha256 = checked_hash(anchor_hash)
         self.split_seed = settings.seed
         self.spec, self.spec_text = games[0].spec, games[0].spec_text

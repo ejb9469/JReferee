@@ -24,6 +24,7 @@ import static io.training.ValueDatasetJson.*;
 final class TrainingReplayArchive {
 
     static final String SCHEMA = "jreferee-bootstrap-game-v2";
+    static final String ADJUSTMENT_SCHEMA = "jreferee-bootstrap-game-adjustments-v1";
     private static final String CAMPAIGN = "jreferee-policy-value-learning-v2";
     private static final Set<String> PAYLOADS = Set.of(
             "request.json", "history.json", "positions.jsonl",
@@ -81,13 +82,15 @@ final class TrainingReplayArchive {
             require(text(manifest, "termination").equals(termination(last, ending, seed)),
                     "Training history ending differs from its manifest");
             frames.add(frame(last, List.of(), true));
+            Map<String, Object> models = object("anchor", request.get("anchor"), "policy", request.get("policy"),
+                    "value", request.get("value"));
+            if (request.containsKey("adjustment_policy")) models.put("adjustment_policy", request.get("adjustment_policy"));
             return object("label", text(request, "split"), "id", text(request, "protocol_sha256") + ":" + seed,
                     "archiveSha256", pins.getLast().receipt().get("sha256"),
                     "seed", Long.toString(seed), "round", request.get("round"), "split", request.get("split"),
                     "lastYear", ending.lastYear(), "gameEnder", ending.specification(),
                     "termination", manifest.get("termination"), "winner", winner(last),
-                    "models", object("anchor", request.get("anchor"), "policy", request.get("policy"),
-                            "value", request.get("value")),
+                    "models", models,
                     "verification", "MANIFEST_REQUEST_HISTORY_RECEIPTS",
                     "replayVerifiedAtCollection", true, "frames", frames);
         }
@@ -178,7 +181,8 @@ final class TrainingReplayArchive {
             throws IOException {
         Document manifest = document(relative(directory, "manifest.json"), expected);
         var row = manifest.value();
-        require(SCHEMA.equals(row.get("schema")) && Boolean.TRUE.equals(row.get("complete"))
+        boolean guided = ADJUSTMENT_SCHEMA.equals(row.get("schema"));
+        require((guided || SCHEMA.equals(row.get("schema"))) && Boolean.TRUE.equals(row.get("complete"))
                         && Boolean.TRUE.equals(row.get("replay_verified")) && Boolean.FALSE.equals(row.get("evaluation_only"))
                         && "jreferee-movement-bootstrap-sos-v2".equals(row.get("target_contract"))
                         && Set.of("SOLO", "HORIZON", "STOCHASTIC_END").contains(row.get("termination")),
@@ -188,14 +192,17 @@ final class TrainingReplayArchive {
         var files = ValueDatasetJson.object(row.get("files"));
         require(files.keySet().equals(PAYLOADS), "Unexpected training payload inventory");
         Document request = document(relative(directory, "request.json"), ValueDatasetJson.object(files.get("request.json")));
-        require("jreferee-bootstrap-game-request-v2".equals(request.value().get("schema")),
+        require((guided ? "jreferee-bootstrap-game-request-adjustments-v1"
+                        : "jreferee-bootstrap-game-request-v2").equals(request.value().get("schema"))
+                        && request.value().containsKey("adjustment_policy") == guided,
                 "Unsupported training request");
         for (String key : List.of("seed", "round", "split", "protocol_sha256", "game_ender"))
             require(Objects.equals(row.get(key), request.value().get(key)), "Training request differs: " + key);
         require(count(row, "round") >= 1 && count(row, "round") <= 1000
                 && text(row, "protocol_sha256").matches("[0-9a-f]{64}"), "Invalid training identity");
         seed(row);
-        for (String name : List.of("anchor", "policy", "value")) {
+        for (String name : guided ? List.of("anchor", "policy", "value", "adjustment_policy")
+                : List.of("anchor", "policy", "value")) {
             var producer = ValueDatasetJson.object(request.value().get(name));
             require(!text(producer, "file").isBlank() && count(producer, "bytes") > 0
                     && text(producer, "sha256").matches("[0-9a-f]{64}"), "Invalid producer receipt: " + name);

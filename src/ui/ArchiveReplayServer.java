@@ -75,7 +75,8 @@ public final class ArchiveReplayServer implements AutoCloseable {
         Path root = source.toRealPath();
         boolean campaign = Files.exists(root.resolve("protocol.json"), LinkOption.NOFOLLOW_LINKS);
         Map<String, Object> manifest = campaign ? Map.of() : document(root.resolve("manifest.json"));
-        boolean training = campaign || TrainingReplayArchive.SCHEMA.equals(manifest.get("schema"));
+        boolean training = campaign || TrainingReplayArchive.SCHEMA.equals(manifest.get("schema"))
+                || TrainingReplayArchive.ADJUSTMENT_SCHEMA.equals(manifest.get("schema"));
         if (!training && (round != null || seed != null))
             throw new IllegalArgumentException("Round and seed filters apply only to training archives");
         Map<String, Object> overview;

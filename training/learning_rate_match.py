@@ -218,7 +218,9 @@ def prepare(output, source, plan, settings, protocol, protocol_hash, parent, hel
             process(command + ["testing.selfcheck.GruPolicySelfCheck", directory, assets / "anchor.bin"],
                     directory / "parity.log", output, f"{arm} JAVA PARITY")
             exports[arm] = {
-                "schema": policy_export.EXPORT_SCHEMA, "complete": True, "java_parity_verified": True,
+                "schema": (policy_export.EXPORT_SCHEMA if getattr(model, "proposal_profile", None) is None
+                           else policy_export.export_schema(model)),
+                "complete": True, "java_parity_verified": True,
                 "policy_identity": pin["policy_identity"], "checkpoint_sha256": checksum,
                 "dataset_cohort_sha256": cohort, "training_report_sha256": pin["endpoint_report"]["sha256"],
                 "provenance_report_kind": "FROZEN_LEARNING_RATE_DIAGNOSTIC_ENDPOINT",

@@ -24,6 +24,10 @@ VALUE_EXPORT = "jreferee-bootstrap-value-java-v2"
 
 
 def inference_identity(model, semantics):
+    proposal_profile = getattr(model, "proposal_profile", None)
+    if proposal_profile is not None:
+        require(proposal_profile in ("LOW", "HIGH"), "Unknown proposal training profile")
+        semantics = {**semantics, "proposal_profile": proposal_profile}
     digest = hashlib.sha256(json.dumps(semantics, sort_keys=True, separators=(",", ":")).encode())
     for name, value in sorted(model.state_dict().items()):
         value = value.detach().cpu().contiguous()
@@ -192,6 +196,10 @@ def export_policy(checkpoint, training_path, output, data, examples=16):
     report = read_json(training_path)
     require(report["complete"] is True and report["policy_checkpoint"] == receipt(checkpoint),
             "Policy training receipt differs")
+    require(model.proposal_profile == report["settings"]["profile"]
+            and all(game.request["profile"] == model.proposal_profile
+                    for games in data.games.values() for game in games),
+            "Proposal profile differs from the training population")
     output = Path(output)
     output.mkdir()
     model.eval()
@@ -206,7 +214,8 @@ def export_policy(checkpoint, training_path, output, data, examples=16):
     paths, conditionals = policy_export.write_parity(
         output / "parity.bin", model, receipt(output / "model.bin")["sha256"], cases)
     exported = {
-        "schema": policy_export.EXPORT_SCHEMA, "complete": True,
+        "schema": policy_export.export_schema(model), "complete": True,
+        "proposal_profile": model.proposal_profile,
         "checkpoint_sha256": checkpoint_hash, "anchor_sha256": data.anchor_sha256,
         "self_play_split_seed": str(data.split_seed), "dataset_cohort_sha256": dataset,
         "training_report_sha256": receipt(training_path)["sha256"],

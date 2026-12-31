@@ -63,8 +63,10 @@ class CandidateBatch(Batch):
 
 
 class TypeConditionedGRU(MovementGRU):
-    def __init__(self, spec, hidden=128):
+    def __init__(self, spec, hidden=128, proposal_profile=None):
         super().__init__(spec, hidden)
+        require(proposal_profile in (None, "LOW", "HIGH"), "Unknown proposal training profile")
+        self.proposal_profile = proposal_profile
         self.type_projection = nn.Linear(len(TYPE_FIELDS), hidden, bias=False)
         nn.init.zeros_(self.type_projection.weight)
 
@@ -121,7 +123,10 @@ def _typed_model(payload, spec):
     integer(payload["epoch"], 0, 10000, "checkpoint epoch")
     score = payload["validation_cross_entropy"]
     require(type(score) in (int, float) and np.isfinite(score) and score >= 0, "Invalid checkpoint score")
-    fields(payload["config"], "hidden", "model configuration")
+    fields(payload["config"], "hidden proposal_profile" if "proposal_profile" in payload["config"]
+           else "hidden", "model configuration")
+    if "proposal_profile" in payload["config"]:
+        require(payload["config"]["proposal_profile"] in ("LOW", "HIGH"), "Unknown proposal training profile")
     model = TypeConditionedGRU(spec, **payload["config"])
     state, expected = payload["state_dict"], model.state_dict()
     require(isinstance(state, dict) and state.keys() == expected.keys(), "Checkpoint tensor names differ")
@@ -176,6 +181,9 @@ def save_typed_policy(path, model, data, specification, initial_policy, epoch, s
         "epoch": epoch, "validation_cross_entropy": score,
         "state_dict": {name: value.detach().cpu().clone() for name, value in model.state_dict().items()},
     }
+    if model.proposal_profile is not None:
+        require(model.proposal_profile in ("LOW", "HIGH"), "Unknown proposal training profile")
+        payload["config"]["proposal_profile"] = model.proposal_profile
     require(all(torch.isfinite(value).all().item() for value in payload["state_dict"].values()),
             "Nonfinite checkpoint weights")
     path = Path(path)

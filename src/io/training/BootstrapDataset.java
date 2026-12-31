@@ -7,6 +7,8 @@ import agents.execution.*;
 import agents.generation.ActionCandidate;
 import agents.learning.PolicyValueSearch;
 import agents.search.TrainingSearchProfile;
+import agents.policy.AdjustmentPolicy;
+import agents.policy.AuxiliaryPolicy;
 import agents.simulation.Simulator;
 import domain.Nation;
 import game.*;
@@ -30,6 +32,8 @@ public final class BootstrapDataset {
 
     public static final String SCHEMA           = "jreferee-bootstrap-game-v2";
     public static final String REQUEST_SCHEMA   = "jreferee-bootstrap-game-request-v2";
+    public static final String ADJUSTMENT_SCHEMA = "jreferee-bootstrap-game-adjustments-v1";
+    public static final String ADJUSTMENT_REQUEST_SCHEMA = "jreferee-bootstrap-game-request-adjustments-v1";
 
     private BootstrapDataset() { }
 
@@ -49,10 +53,12 @@ public final class BootstrapDataset {
         if (Files.isSymbolicLink(path) || Files.size(path) > 65536)
             throw new IOException("Invalid learning request file");
         Map<String, Object> row = ValueDatasetJson.parse(Files.readString(path, StandardCharsets.UTF_8));
-        if (!row.keySet().equals(Set.of("schema", "seed", "split", "round", "protocol_sha256",
+        Set<String> fields = new HashSet<>(Set.of("schema", "seed", "split", "round", "protocol_sha256",
                 "game_ender", "candidates", "iterations", "value_samples", "auxiliary_candidates",
-                "exploration", "profile", "anchor", "policy", "value"))
-                || !REQUEST_SCHEMA.equals(row.get("schema")))
+                "exploration", "profile", "anchor", "policy", "value"));
+        boolean guided = ADJUSTMENT_REQUEST_SCHEMA.equals(row.get("schema"));
+        if (guided) { fields.add("adjustment_policy"); pinned(row, "adjustment_policy"); }
+        if (!row.keySet().equals(fields) || !(guided || REQUEST_SCHEMA.equals(row.get("schema"))))
             throw new IOException("Unsupported learning game request");
         double exploration = Double.parseDouble(Objects.toString(row.get("exploration")));
         PolicyValueSearch.Settings settings = new PolicyValueSearch.Settings(
@@ -93,12 +99,14 @@ public final class BootstrapDataset {
     public static void write(Request request, Path output, Consumer<String> progress) throws IOException {
         AgentModels movement = AgentModels.load(request.anchor(), Optional.of(request.policy()));
         NeuralValueModel value = NeuralValueModel.load(request.value());
+        Map<Nation, AdjustmentPolicy> adjustments = request.document().containsKey("adjustment_policy")
+                ? AuxiliaryPolicy.all(AdjustmentPolicy.load(pinned(request.document(), "adjustment_policy"))) : Map.of();
         if (!value.bootstrap().orElseThrow(() ->
                         new IllegalArgumentException("Learning requires a bootstrap value snapshot"))
                 .protocolSha256().equals(request.protocol()))
             throw new IllegalArgumentException("Value snapshot belongs to another learning protocol");
         PolicyValueSearch search = new PolicyValueSearch(
-                movement, value, BootstrapDataset::game, request.gameEnder(), request.search());
+                movement, value, BootstrapDataset::game, request.gameEnder(), request.search(), adjustments);
         Files.createDirectory(output);
         writeJson(output.resolve("request.json"), request.document());
         Files.writeString(output.resolve("movement-specification.json"), NeuralMovementSpec.toJson(),
@@ -129,8 +137,8 @@ public final class BootstrapDataset {
                     actions = result.actions();
                     progress.accept(root.moment() + " positions=" + positions + " policy_roots=" + policies);
                 } else {
-                    actions = BootstrapEvaluator.auxiliary(root, request.search().auxiliaryCandidates(),
-                            new Random(seed));
+                    actions = AuxiliaryPolicy.sample(root, request.search().auxiliaryCandidates(),
+                            new Random(seed), adjustments);
                 }
                 GameState next = simulator.advance(game, actions);
                 steps.add(new Step(root, Map.copyOf(actions), next));
@@ -156,12 +164,14 @@ public final class BootstrapDataset {
                 "final_state", SelfPlayRecorder.state(game.snapshot())));
         for (String name : List.of("anchor", "policy", "value"))
             pinned(request.document(), name);
+        if (!adjustments.isEmpty()) pinned(request.document(), "adjustment_policy");
         Map<String, Object> files = new LinkedHashMap<>();
         for (String name : List.of("request.json", "movement-specification.json",
                 "value-specification.json", "positions.jsonl", "history.json"))
             files.put(name, receipt(output.resolve(name)));
         writeJson(output.resolve("manifest.pending"), object(
-                "schema", SCHEMA, "complete", true, "target_contract", BootstrapEvaluator.ENDING_CONTRACT,
+                "schema", adjustments.isEmpty() ? SCHEMA : ADJUSTMENT_SCHEMA,
+                "complete", true, "target_contract", BootstrapEvaluator.ENDING_CONTRACT,
                 "discount", 1, "value_estimator", "FRESH_PRODUCT_POPULATION_SAMPLES",
                 "policy_target", "SAMPLED_LAMBDA_AVERAGE_SEARCH_POLICY",
                 "split", request.split(), "seed", Long.toString(request.seed()), "round", request.round(),

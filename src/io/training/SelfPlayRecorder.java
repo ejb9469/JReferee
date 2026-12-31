@@ -145,7 +145,7 @@ public final class SelfPlayRecorder {
         Object value = settings.valueModel().map(model -> object(
                 "model_sha256", model.sha256(), "checkpoint_sha256", model.checkpointSha256(),
                 "dataset_fingerprint", model.datasetFingerprint())).orElse(null);
-        return object(
+        Map<String, Object> result = object(
                 "method", settings.method().name(), "candidate_limit", settings.candidateLimit(),
                 "iterations", settings.iterations(), "rollout_count", settings.rolloutCount(),
                 "rollout_limit", settings.rolloutLimit(), "configured_output", settings.output().name(),
@@ -154,8 +154,10 @@ public final class SelfPlayRecorder {
                 "movement_models", identities, "value_model", value,
                 "evaluator", settings.method() == AgentSettings.Method.PRIOR ? "UNUSED"
                         : settings.valueModel().flatMap(model -> model.bootstrap()).isPresent()
-                        ? BootstrapEvaluator.NAME
+                        ? settings.adjustmentPolicy().isPresent() ? BootstrapEvaluator.GUIDED_NAME : BootstrapEvaluator.NAME
                         : value == null ? "YEAR_END_STOP_NOW_SOS" : "NEURAL_YEAR_END_WITH_EXACT_SOLO_CUTOFF");
+        settings.adjustmentPolicy().ifPresent(policy -> result.put("adjustment_policy", policy.identity()));
+        return result;
 
     }
 

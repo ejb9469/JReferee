@@ -17,6 +17,7 @@ import static io.training.ValueDatasetJson.*;
 public final class TrainingReplayLibrary {
 
     public static final String SCHEMA = TrainingReplayArchive.SCHEMA;
+    public static final String ADJUSTMENT_SCHEMA = TrainingReplayArchive.ADJUSTMENT_SCHEMA;
     public static final String STATUS = "RECEIPT CHECKED";
 
     private final List<Game> games;

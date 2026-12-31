@@ -2,6 +2,7 @@ package _app;
 
 import agents.evaluation.NeuralValueModel;
 import agents.execution.*;
+import agents.policy.AdjustmentPolicy;
 import domain.Nation;
 import game.GameEnder;
 import io.training.*;
@@ -21,6 +22,14 @@ public final class LearningMatchApp {
         if (args.length == 2 && args[0].equals("--finish")) {
             finish(Path.of(args[1]));
             return;
+        }
+        Optional<AdjustmentPolicy> candidateAdjustment = Optional.empty(), referenceAdjustment = Optional.empty();
+        if (args.length >= 3 && args[args.length - 3].equals("--adjustments")) {
+            if (!args[args.length - 2].equals("uniform"))
+                candidateAdjustment = Optional.of(AdjustmentPolicy.load(Path.of(args[args.length - 2])));
+            if (!args[args.length - 1].equals("uniform"))
+                referenceAdjustment = Optional.of(AdjustmentPolicy.load(Path.of(args[args.length - 1])));
+            args = Arrays.copyOf(args, args.length - 3);
         }
         boolean comparison = args.length > 0
                 && Set.of("--prepare-comparison", "--pair-comparison").contains(args[0]);
@@ -42,15 +51,19 @@ public final class LearningMatchApp {
                 Integer.parseInt(args[6]), Integer.parseInt(args[7]), Long.parseLong(args[8]));
         AgentSettings base = reference.agents().get(Nation.ENGLAND);
         AgentSettings candidate = seat(base, args[2], args[4], args[1]);
+        if (candidateAdjustment.isPresent()) candidate = candidate.withAdjustmentPolicy(candidateAdjustment.orElseThrow());
         int rotations = Integer.parseInt(args[9]);
         Path directory = Path.of(args[10]);
         if (comparison) {
             AgentSettings initial = seat(base, args[2], args[12], args[11]);
+            if (referenceAdjustment.isPresent()) initial = initial.withAdjustmentPolicy(referenceAdjustment.orElseThrow());
             if (pair)
                 PolicyMatchApp.runComparisonPair(directory, reference, initial, candidate, rotations, index, hash,
                         System.out::println);
             else
                 PolicyMatchApp.prepareComparison(directory, reference, initial, candidate, rotations);
+        } else if (referenceAdjustment.isPresent()) {
+            throw new IllegalArgumentException("A focal reference adjustment policy requires --prepare/pair-comparison");
         } else if (pair) {
             PolicyMatchApp.runPair(directory, reference, candidate, rotations, index, hash,
                     System.out::println, true);

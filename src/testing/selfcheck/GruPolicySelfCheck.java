@@ -41,7 +41,7 @@ public final class GruPolicySelfCheck {
         if (policy.typeConditioned()) {
             AgentModels models = AgentModels.load(Path.of(args[1]), Optional.of(modelPath));
             typedIntegration(policy, models);
-            preparedPolicy = policy.conditioned(type(PaperSearchProfile.STANDARD, PolicyOutput.AVERAGE));
+            preparedPolicy = policy.proposal(type(PaperSearchProfile.STANDARD, PolicyOutput.AVERAGE));
         }
         live(preparedPolicy);
         benchmark(preparedPolicy, inputs);
@@ -239,7 +239,7 @@ public final class GruPolicySelfCheck {
             for (PolicyOutput output : PolicyOutput.values()) {
                 var settings = new AgentSettings(AgentSettings.Method.DIL_PIKL, 4, 2, 1, 4, output,
                         AgentSettings.Generator.COHERENT_GRU_HYBRID, AgentSettings.Generator.UNIFORM, Optional.of(models));
-                MovementPolicy bound = policy.conditioned(type(PaperSearchProfile.forState(state), output));
+                MovementPolicy bound = policy.proposal(type(PaperSearchProfile.forState(state), output));
                 var reference = new HybridActionGenerator(
                         new CoherentPolicyActionGenerator(bound, models.anchor()),
                         new PlausibleActionGenerator(), models.anchor(), new UniformActionGenerator());
@@ -256,6 +256,37 @@ public final class GruPolicySelfCheck {
                 }
             }
         var input = new MovementEncoding(root, Nation.FRANCE).input();
+        if (policy.proposalProfile().isPresent()) {
+            TrainingSearchProfile profile = policy.proposalProfile().orElseThrow();
+            var mixture = models.proposalFor(root, PolicyOutput.AVERAGE).prepare(input);
+            var alternate = models.proposalFor(later, PolicyOutput.FINAL).prepare(input);
+            var components = profile.population().values().stream()
+                    .map(lambda -> policy.prepare(input, profile.encoding(lambda))).toList();
+            for (int seedIndex = 0; seedIndex < 8; seedIndex++) {
+                List<Integer> selected = mixture.sample(new Random(seedIndex));
+                require(selected.equals(alternate.sample(new Random(seedIndex))),
+                        "Mixture proposals are independent of deployment search conditioning");
+                double expected = 0;
+                for (int index = 0; index < components.size(); index++)
+                    expected += profile.population().probabilities().get(index)
+                            * Math.exp(components.get(index).logProbability(selected));
+                close(mixture.logProbability(selected), Math.log(expected), 1e-10,
+                        "Proposal has the training mixture's complete-action mass");
+                MovementPolicy.Decoder decoder = mixture.decoder();
+                double joint = 0;
+                for (int slot = 0; slot < selected.size(); slot++) {
+                    double[] before = decoder.logProbabilities();
+                    close(before[selected.get(slot)], mixture.logProbabilities(selected.subList(0, slot))
+                            [selected.get(slot)], 1e-12, "Prefix and branchable mixture agree");
+                    joint += before[selected.get(slot)];
+                    var child = decoder.advance(selected.get(slot));
+                    require(Arrays.equals(before, decoder.logProbabilities()), "Mixture siblings are immutable");
+                    decoder = child;
+                }
+                close(joint, Math.log(expected), 1e-10, "Decoder updates posterior type weights across orders");
+                expect(IllegalArgumentException.class, decoder::logProbabilities);
+            }
+        }
         var opening = policy.prepare(input, type(PaperSearchProfile.OPENING, PolicyOutput.AVERAGE));
         var action = opening.greedy();
         double before = opening.logProbability(action);
@@ -288,7 +319,9 @@ public final class GruPolicySelfCheck {
             Files.write(file, Arrays.copyOf(original, original.length + 1));
             expect(IOException.class, () -> GruMovementPolicy.load(file));
             ByteBuffer header = ByteBuffer.wrap(original);
-            boolean typed = new String(original, 0, 8, StandardCharsets.US_ASCII).equals("JREFTGR1");
+            String magic = new String(original, 0, 8, StandardCharsets.US_ASCII);
+            boolean mixture = magic.equals("JREFTGR2");
+            boolean typed = mixture || magic.equals("JREFTGR1");
             header.position(8);
             for (int i = 0; i < 3; i++) header.position(header.position() + 4 + header.getInt(header.position()));
             if (typed) {
@@ -330,6 +363,15 @@ public final class GruPolicySelfCheck {
                 } finally {
                     Files.deleteIfExists(wrongAnchor);
                     Files.delete(wrongAnchor.getParent());
+                }
+                if (mixture) {
+                    int profileOffset = header.position() + 4;
+                    header.position(profileOffset + header.getInt(header.position()));
+                    corrupt = original.clone();
+                    corrupt[profileOffset] = '?';
+                    reseal(corrupt);
+                    Files.write(file, corrupt);
+                    expect(IOException.class, () -> GruMovementPolicy.load(file));
                 }
             }
             int epochOffset = header.position(), hiddenOffset = epochOffset + 4;

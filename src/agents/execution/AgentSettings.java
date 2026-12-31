@@ -2,15 +2,16 @@ package agents.execution;
 
 import agents.evaluation.*;
 import agents.encoding.MovementEncoding;
-import agents.encoding.NeuralSearchType;
 import agents.generation.*;
 import agents.policy.GruMovementPolicy;
 import agents.policy.MovementPolicy;
+import agents.policy.AdjustmentPolicy;
 import agents.search.*;
 import domain.Nation;
 import game.Game;
 import game.GameState;
 import game.GameState_Movement;
+import game.GameState_Adjustments;
 import misc.scoring.ScoringSystem;
 import performance.AgentPerformance;
 
@@ -25,7 +26,8 @@ public record AgentSettings(
         Method method, int candidateLimit, int iterations,
         int rolloutCount, int rolloutLimit, PolicyOutput output,
         Generator rootGenerator, Generator rolloutGenerator,
-        Optional<AgentModels> models, Optional<NeuralValueModel> valueModel
+        Optional<AgentModels> models, Optional<NeuralValueModel> valueModel,
+        Optional<AdjustmentPolicy> adjustmentPolicy
 ) {
 
     public enum Method { PRIOR, BEST_RESPONSE, DIL_PIKL }
@@ -51,13 +53,17 @@ public record AgentSettings(
         Objects.requireNonNull(rolloutGenerator, "rolloutGenerator");
         Objects.requireNonNull(models, "models");
         Objects.requireNonNull(valueModel, "valueModel");
+        Objects.requireNonNull(adjustmentPolicy, "adjustmentPolicy");
+        if (adjustmentPolicy.isPresent() && method != Method.PRIOR
+                && valueModel.flatMap(NeuralValueModel::bootstrap).isEmpty())
+            throw new IllegalArgumentException("Adjustment guidance requires a bootstrap evaluator or PRIOR");
         if (candidateLimit < 1 || iterations < 1 || rolloutCount < 1 || rolloutLimit < 1)
             throw new IllegalArgumentException("Agent budgets must be at least 1");
         if (valueModel.isPresent() && method == Method.PRIOR)
             throw new IllegalArgumentException("PRIOR does not use a value evaluator");
         if (valueModel.flatMap(NeuralValueModel::bootstrap).isPresent()
                 && (method != Method.DIL_PIKL || rolloutGenerator != Generator.UNIFORM || rolloutCount != 1))
-            throw new IllegalArgumentException("Bootstrap agents require DiL search and uniform auxiliary phases");
+            throw new IllegalArgumentException("Bootstrap agents require DiL search and the uniform auxiliary base sampler");
         if (rolloutGenerator == Generator.COHERENT_GRU_HYBRID)
             throw new IllegalArgumentException(
                     "Learned generation is movement-root only; rollouts must be UNIFORM or PLAUSIBLE");
@@ -75,6 +81,20 @@ public record AgentSettings(
             throw new IllegalArgumentException("A proposal model requires COHERENT_GRU_HYBRID root generation");
         }
 
+    }
+
+    public AgentSettings(
+            Method method, int candidateLimit, int iterations, int rolloutCount, int rolloutLimit,
+            PolicyOutput output, Generator rootGenerator, Generator rolloutGenerator,
+            Optional<AgentModels> models, Optional<NeuralValueModel> valueModel
+    ) {
+        this(method, candidateLimit, iterations, rolloutCount, rolloutLimit, output,
+                rootGenerator, rolloutGenerator, models, valueModel, Optional.empty());
+    }
+
+    public AgentSettings withAdjustmentPolicy(AdjustmentPolicy policy) {
+        return new AgentSettings(method, candidateLimit, iterations, rolloutCount, rolloutLimit, output,
+                rootGenerator, rolloutGenerator, models, valueModel, Optional.of(policy));
     }
 
     public AgentSettings(
@@ -112,7 +132,7 @@ public record AgentSettings(
         return new AgentSettings(this.method, this.candidateLimit, this.iterations,
                 this.rolloutCount, this.rolloutLimit, this.output,
                 this.rootGenerator, this.rolloutGenerator, this.models,
-                Optional.of(Objects.requireNonNull(model, "model")));
+                Optional.of(Objects.requireNonNull(model, "model")), this.adjustmentPolicy);
     }
 
     public boolean priorPhase(GameState state) {
@@ -139,9 +159,14 @@ public record AgentSettings(
         if (this.valueModel.isPresent()) {
             if (options.scoring() != ScoringSystem.SUM_OF_SQUARES)
                 throw new IllegalArgumentException("The neural value model requires SUM_OF_SQUARES");
-            if (this.valueModel.orElseThrow().bootstrap().isPresent())
+            if (this.valueModel.orElseThrow().bootstrap().isPresent()) {
+                Map<Nation, AdjustmentPolicy> adjustments = new EnumMap<>(Nation.class);
+                // Frozen legacy seats retain their original continuation forecasts.
+                if (adjustmentPolicy.isPresent())
+                    options.agents().forEach((power, seat) -> seat.adjustmentPolicy().ifPresent(p -> adjustments.put(power, p)));
                 return new BootstrapEvaluator(this.valueModel.orElseThrow(), factory,
-                        options.gameEnder(), this.rolloutLimit, seed);
+                        options.gameEnder(), this.rolloutLimit, seed, adjustments);
+            }
             return new NeuralRolloutEvaluator(this.valueModel.orElseThrow(), options.gameEnder(),
                     generator, factory, this.rolloutCount, this.rolloutLimit, seed,
                     performance.timings());
@@ -167,17 +192,8 @@ public record AgentSettings(
 
         if (this.rootGenerator == Generator.COHERENT_GRU_HYBRID) {
             AgentModels loaded = this.models.orElseThrow();
-            MovementPolicy proposal = loaded.proposal().orElseThrow();
-            if (proposal instanceof GruMovementPolicy gru && gru.typeConditioned())
-                return (request, catalog) -> {
-                    PaperSearchProfile profile = PaperSearchProfile.forState(request.state());
-                    NeuralSearchType type = new NeuralSearchType(
-                            switch (profile) { case OPENING -> 1; case STANDARD -> 2; },
-                            switch (this.output) { case FINAL -> 1; case AVERAGE -> 2; },
-                            profile.agentLambda(), profile.population().values(), profile.population().probabilities());
-                    return hybrid(loaded, gru.conditioned(type)).generate(request, catalog);
-                };
-            return hybrid(loaded, proposal);
+            return (request, catalog) -> hybrid(loaded, loaded.proposalFor(request.state(), this.output))
+                    .generate(request, catalog);
         }
         ActionGenerator generator = this.rootGenerator.create();
         if (this.models.isEmpty())
@@ -210,7 +226,8 @@ public record AgentSettings(
                 + ", rolloutLimit=" + this.rolloutLimit + ", output=" + this.output
                 + ", rootGenerator=" + this.rootGenerator + ", rolloutGenerator=" + this.rolloutGenerator
                 + this.models.map(value -> ", models=" + value).orElse("")
-                + this.valueModel.map(value -> ", valueModel=" + value.sha256()).orElse("") + "]";
+                + this.valueModel.map(value -> ", valueModel=" + value.sha256()).orElse("")
+                + this.adjustmentPolicy.map(value -> ", adjustmentPolicy=" + value.sha256()).orElse("") + "]";
 
     }
 
@@ -248,7 +265,12 @@ public record AgentSettings(
             ActionDistribution distribution;
             Optional<SearchResult> searchResult;
 
-            if (priorPhase(root)) {
+            if (root instanceof GameState_Adjustments adjustments && adjustmentPolicy.isPresent()) {
+                ActionCandidate action = adjustmentPolicy.orElseThrow().sample(adjustments, power, new Random(selectionSeed));
+                pools.put(power, List.of(action));
+                distribution = ActionDistribution.fromPriors(List.of(action));
+                searchResult = Optional.empty();
+            } else if (priorPhase(root)) {
                 try (var generation = performance.timings().measure("candidate generation")) {
                     LegalOrderCatalog catalog = new LegalOrderGenerator().generate(root, power);
                     distribution = ActionDistribution.fromPriors(recording.generate(

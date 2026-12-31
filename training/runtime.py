@@ -12,6 +12,9 @@ from .artifacts import receipt, write_json
 
 
 SOURCES = (
+    "agents/encoding/AdjustmentEncoding.java", "agents/policy/AdjustmentPolicy.java",
+    "agents/policy/AuxiliaryPolicy.java", "_app/AdjustmentDatasetApp.java",
+    "testing/selfcheck/AdjustmentPolicySelfCheck.java",
     "_app/LearningGameApp.java", "_app/LearningMatchApp.java",
     "_app/CatalogFingerprintApp.java", "_app/WebDiplomacyReplayApp.java",
     "_app/TrainingSourcePilotApp.java", "parsing/webdiplomacy/WebDiplomacyAdapter.java",
@@ -21,6 +24,8 @@ SOURCES = (
     "agents/search/TrainingSearchProfile.java", "agents/encoding/NeuralSearchType.java",
     "agents/evaluation/BootstrapEvaluator.java", "agents/evaluation/NeuralValueModel.java",
     "agents/execution/GameRunner.java", "agents/execution/AgentSettings.java",
+    "agents/execution/AgentModels.java", "agents/policy/GruMovementPolicy.java",
+    "agents/policy/MixtureMovementPolicy.java",
     "agents/execution/AgentDecision.java", "_app/PolicyMatchApp.java",
     "game/GameEnder.java", "agents/evaluation/NeuralRolloutEvaluator.java",
     "_app/SelfPlayGameApp.java", "_app/AgentPerformanceApp.java",

@@ -3,6 +3,10 @@ package agents.execution;
 import agents.policy.GruMovementPolicy;
 import agents.policy.LinearMovementPolicy;
 import agents.policy.MovementPolicy;
+import agents.encoding.NeuralSearchType;
+import agents.search.PaperSearchProfile;
+import agents.search.PolicyOutput;
+import game.GameState;
 import io.Fingerprints;
 
 import java.io.IOException;
@@ -105,6 +109,21 @@ public final class AgentModels {
 
     public Optional<MovementPolicy> proposal() {
         return this.proposal;
+    }
+
+    /** Shared proposal conditioning for collection and deployment. */
+    public MovementPolicy proposalFor(GameState state, PolicyOutput output) {
+        Objects.requireNonNull(state, "state");
+        Objects.requireNonNull(output, "output");
+        MovementPolicy policy = this.proposal.orElseThrow();
+        if (policy instanceof GruMovementPolicy gru && gru.typeConditioned()) {
+            PaperSearchProfile profile = PaperSearchProfile.forState(state);
+            return gru.proposal(new NeuralSearchType(
+                    profile == PaperSearchProfile.OPENING ? 1 : 2,
+                    output == PolicyOutput.FINAL ? 1 : 2,
+                    profile.agentLambda(), profile.population().values(), profile.population().probabilities()));
+        }
+        return policy;
     }
 
     public Map<String, String> identities() {

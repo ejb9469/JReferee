@@ -3,6 +3,7 @@
 from dataclasses import dataclass
 import hashlib
 import math
+import re
 
 from neural.self_play_cache import integer, require
 
@@ -11,6 +12,8 @@ SCHEMA = "jreferee-policy-value-learning-v2"
 TARGET = "jreferee-movement-bootstrap-sos-v2"
 GAME_SCHEMA = "jreferee-bootstrap-game-v2"
 REQUEST_SCHEMA = "jreferee-bootstrap-game-request-v2"
+ADJUSTMENT_GAME_SCHEMA = "jreferee-bootstrap-game-adjustments-v1"
+ADJUSTMENT_REQUEST_SCHEMA = "jreferee-bootstrap-game-request-adjustments-v1"
 DIPLODOCUS = "DIPLODOCUS_V1"
 SCHEDULE = "YEAR_START_SCHEDULE_V1"
 EMERGENCY_YEAR = 2000
@@ -109,8 +112,12 @@ class Settings:
     evaluation_iterations: int = 16
     rotations: int = 8
     development: bool = False
+    adjustment_policy_sha256: str | None = None
 
     def __post_init__(self):
+        require(self.adjustment_policy_sha256 is None or type(self.adjustment_policy_sha256) is str
+                and re.fullmatch("[0-9a-f]{64}", self.adjustment_policy_sha256),
+                "Invalid adjustment policy identity")
         bounds = {
             "rounds": (1, 1000), "train_games": (1, 512), "validation_games": (2, 512),
             "candidates": (2, 256), "iterations": (2, 10000),

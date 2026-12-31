@@ -133,6 +133,9 @@ public final class AgentPerformanceApp {
     private static AgentSettings load(
             SelfPlayDataset.Seat seat, String valuePath, String anchorPath, String gruPath
     ) throws Exception {
+        if (seat.adjustmentPolicy().isPresent())
+            throw new IllegalArgumentException("Guided adjustment archives require loading their frozen auxiliary model; "
+                    + "this profiler accepts only legacy seats");
 
         Optional<AgentModels> movement;
         if (anchorPath.equals("none")) {

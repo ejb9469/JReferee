@@ -3,6 +3,7 @@ package agents.policy;
 import io.Fingerprints;
 
 import agents.encoding.*;
+import agents.search.TrainingSearchProfile;
 import io.json.*;
 
 import java.io.*;
@@ -20,6 +21,7 @@ public final class GruMovementPolicy implements MovementPolicy {
 
     public static final String SCHEMA = "jreferee-gru-java-v1";
     public static final String TYPED_SCHEMA = "jreferee-type-conditioned-gru-java-v1";
+    public static final String MIXTURE_SCHEMA = "jreferee-type-conditioned-gru-java-v2";
     private static final JsonAccess JSON = new JsonAccess((path, message) -> new IllegalArgumentException(path + ": " + message));
     private static final Map<String, Object> SPEC = JSON.object(JsonReader.read(NeuralMovementSpec.toJson()), "$");
     private static final int[] ROWS = integers("location_board_rows");
@@ -30,7 +32,8 @@ public final class GruMovementPolicy implements MovementPolicy {
     private final String sha256, checkpointSha256, datasetSha256;
     private final SelfPlay selfPlay;
 
-    private record SelfPlay(String anchor, long splitSeed, String trainingReport) { }
+    private record SelfPlay(String anchor, long splitSeed, String trainingReport,
+                            TrainingSearchProfile proposalProfile) { }
 
     private GruMovementPolicy(Map<String, double[][]> weights, int hidden, int epoch,
                               String hash, String checkpoint, String dataset, SelfPlay selfPlay) {
@@ -68,6 +71,9 @@ public final class GruMovementPolicy implements MovementPolicy {
     public String checkpointSha256() { return checkpointSha256; }
     public String datasetSha256() { return datasetSha256; }
     public boolean typeConditioned() { return selfPlay != null; }
+    public Optional<TrainingSearchProfile> proposalProfile() {
+        return selfPlay == null ? Optional.empty() : Optional.ofNullable(selfPlay.proposalProfile());
+    }
     public Optional<String> anchorSha256() { return selfPlay == null ? Optional.empty() : Optional.of(selfPlay.anchor()); }
     public OptionalLong splitSeed() { return selfPlay == null ? OptionalLong.empty() : OptionalLong.of(selfPlay.splitSeed()); }
     public Optional<String> trainingReportSha256() {
@@ -91,9 +97,10 @@ public final class GruMovementPolicy implements MovementPolicy {
             throw new IOException("GRU checksum or file length is invalid: " + path);
         try (var in = new DataInputStream(new ByteArrayInputStream(file, 0, file.length - 32))) {
             String magic = new String(in.readNBytes(8), StandardCharsets.US_ASCII);
-            boolean typed = magic.equals("JREFTGR1");
+            boolean mixture = magic.equals("JREFTGR2");
+            boolean typed = mixture || magic.equals("JREFTGR1");
             if (!(typed || magic.equals("JREFGRU1"))
-                    || !text(in).equals(typed ? TYPED_SCHEMA : SCHEMA)
+                    || !text(in).equals(mixture ? MIXTURE_SCHEMA : typed ? TYPED_SCHEMA : SCHEMA)
                     || !text(in).equals(typed ? "jreferee-type-conditioned-gru-v1" : "jreferee-gru-policy-v1")
                     || !text(in).equals(NeuralMovementSpec.toJson()))
                 throw new IOException("Unsupported GRU architecture or input specification");
@@ -104,7 +111,8 @@ public final class GruMovementPolicy implements MovementPolicy {
             String checkpoint = identity(in), dataset = identity(in), receipt = identity(in);
             SelfPlay selfPlay = null;
             if (typed) {
-                selfPlay = new SelfPlay(identity(in), in.readLong(), receipt);
+                String anchor = identity(in);
+                long splitSeed = in.readLong();
                 int count = in.readInt();
                 if (count < 1 || count > 1024) throw new IOException("Invalid self-play dataset count");
                 var cohort = new ByteArrayOutputStream();
@@ -120,6 +128,8 @@ public final class GruMovementPolicy implements MovementPolicy {
                 }
                 if (!Fingerprints.sha256Hex(cohort.toByteArray()).equals(dataset))
                     throw new IOException("Self-play dataset cohort checksum differs");
+                selfPlay = new SelfPlay(anchor, splitSeed, receipt,
+                        mixture ? TrainingSearchProfile.valueOf(text(in)) : null);
             }
             int epoch = in.readInt(), hidden = in.readInt();
             if (epoch < (typed ? 0 : 1) || epoch > 10000 || hidden < 16 || hidden > 512)
@@ -171,6 +181,20 @@ public final class GruMovementPolicy implements MovementPolicy {
         if (!typeConditioned())
             throw new IllegalStateException("A supervised GRU has no type adapter");
         return input -> prepare(input, type);
+    }
+
+    /**
+     * Uses the artifact's training population when present. Legacy exports retain
+     * their explicit deployment conditioning.
+     */
+    public MovementPolicy proposal(NeuralSearchType legacyType) {
+        Objects.requireNonNull(legacyType, "legacyType");
+        if (proposalProfile().isEmpty())
+            return conditioned(legacyType);
+        TrainingSearchProfile profile = proposalProfile().orElseThrow();
+        return new MixtureMovementPolicy(profile.population().values().stream()
+                .map(lambda -> conditioned(profile.encoding(lambda))).toList(),
+                profile.population().probabilities());
     }
 
     private final class Position implements Prepared {

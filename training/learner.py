@@ -165,6 +165,7 @@ def fit(data, parent, output, settings, protocol, round_number, progress=None):
     validation = evaluate(policy, value, data, settings, runtime_settings, progress)
     policy.cpu().eval()
     value.cpu().eval()
+    policy.proposal_profile = settings.profile
     after = identities(policy, value, settings.game_ender)
     data.verify()
     save_typed_policy(output / "policy.pt", policy, data, specification, source, round_number,

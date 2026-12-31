@@ -4,6 +4,7 @@ import adjudication.Justice;
 import agents.evaluation.NeuralValueModel;
 import agents.execution.*;
 import agents.search.PolicyOutput;
+import agents.policy.AdjustmentPolicy;
 import domain.Nation;
 import game.StandardGameFactory;
 import game.GameEnder;
@@ -30,10 +31,10 @@ public final class SelfPlayGameApp {
             System.out.println("Verified: " + SelfPlayFiles.verify(Path.of(args[1])));
             return;
         }
-        if (args.length != 8)
+        if (args.length != 8 && args.length != 9)
             throw new IllegalArgumentException(
                     "Usage: SelfPlayGameApp <value-model.bin|baseline> <anchor.bin> <gru-model.bin> "
-                            + "<ending-rule> <candidates> <iterations> <seed> <new-output-directory>"
+                            + "<ending-rule> <candidates> <iterations> <seed> <new-output-directory> [adjustment-model.json]"
                             + "\nEnding rule: year, DIPLODOCUS_V1, or YEAR_START_SCHEDULE_V1:year=probability,..."
                             + "\n   or: SelfPlayGameApp --verify <directory>");
         GameEnder gameEnder = GameEnder.parse(args[3]);
@@ -45,6 +46,13 @@ public final class SelfPlayGameApp {
             throw new FileAlreadyExistsException(directory.toString());
         GameRunner.Options options = options(args[0], Path.of(args[1]), Path.of(args[2]),
                 gameEnder, candidates, iterations, seed);
+        if (args.length == 9) {
+            AdjustmentPolicy policy = AdjustmentPolicy.load(Path.of(args[8]));
+            Map<Nation, AgentSettings> seats = new EnumMap<>(Nation.class);
+            options.agents().forEach((power, seat) -> seats.put(power, seat.withAdjustmentPolicy(policy)));
+            options = new GameRunner.Options(options.gameEnder(), options.seed(), options.scoring(),
+                    options.movementPolicy(), options.adjudicationTrials(), options.adjudicationSeed(), seats);
+        }
         UUID id = gameId(options);
 
         System.out.println("BEGIN PERSISTENT SELF-PLAY");
