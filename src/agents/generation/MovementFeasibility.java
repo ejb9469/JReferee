@@ -10,9 +10,12 @@ import java.util.*;
 
 /**
  * Own-order correspondence and possible convoy routes at a movement root.
- * Foreign orders and fleet survival remain unknown. Collisions are warnings.
+ * Foreign orders and fleet survival remain unknown. Two-unit self-bounces are
+ * warnings; three or more own moves to one province block a proposal.
  */
 public final class MovementFeasibility {
+
+    static final int MAX_MOVES_PER_DESTINATION = 2;
 
     public enum Kind { BLOCKER, DEPENDENCY, CAUTION }
     public enum Code {
@@ -52,6 +55,9 @@ public final class MovementFeasibility {
      * not promise that all future requirements can be satisfied together.
      */
     boolean compatible(Map<UnitId, Order> assigned) {
+        if (moveDestinationCounts(assigned.values()).values().stream()
+                .anyMatch(count -> count > MAX_MOVES_PER_DESTINATION))
+            return false;
         Map<UnitId, List<Order>> remaining = new LinkedHashMap<>();
         options.forEach((unit, choices) -> remaining.put(unit,
                 assigned.containsKey(unit) ? List.of(assigned.get(unit)) : choices));
@@ -78,6 +84,7 @@ public final class MovementFeasibility {
         Map<UnitId, List<Order>> submitted = new LinkedHashMap<>();
         List<Order> orders = candidate.orders().stream().map(form -> (Order) form).toList();
         orders.forEach(order -> submitted.put(order.unit(), List.of(order)));
+        Map<Province, Integer> destinations = moveDestinationCounts(orders);
         List<Finding> findings = new ArrayList<>();
         for (int index = 0; index < orders.size(); index++) {
             Order order = orders.get(index);
@@ -109,12 +116,19 @@ public final class MovementFeasibility {
                 }
             }
             if (order.orderType() != OrderType.MOVE) continue;
-            for (int other = 0; other < orders.size(); other++) {
-                Order second = orders.get(other);
-                if (other != index && second.orderType() == OrderType.MOVE
-                        && Province.equalsIgnoreCoast(order.target(), second.target()))
-                    add(findings, index, Kind.CAUTION, Code.SHARED_DESTINATION,
-                            "Also targeted by " + location(second.unit()) + "; may be an intended self-bounce");
+            int count = destinations.get(Province.canonical(order.target()));
+            if (count > MAX_MOVES_PER_DESTINATION) {
+                add(findings, index, Kind.BLOCKER, Code.SHARED_DESTINATION,
+                        count + " own units are ordered to " + Province.canonical(order.target())
+                                + "; at most " + MAX_MOVES_PER_DESTINATION + " may share a destination");
+            } else {
+                for (int other = 0; other < orders.size(); other++) {
+                    Order second = orders.get(other);
+                    if (other != index && second.orderType() == OrderType.MOVE
+                            && Province.equalsIgnoreCoast(order.target(), second.target()))
+                        add(findings, index, Kind.CAUTION, Code.SHARED_DESTINATION,
+                                "Also targeted by " + location(second.unit()) + "; may be an intended self-bounce");
+                }
             }
             UnitId occupant = occupant(order.target());
             if (occupant == null || occupant.owner() != candidate.power()) continue;
@@ -134,6 +148,16 @@ public final class MovementFeasibility {
             }
         }
         return List.copyOf(findings);
+    }
+
+    /** Counts submitted moves for one nation's action, including partial actions. */
+    static Map<Province, Integer> moveDestinationCounts(Collection<Order> orders) {
+        Map<Province, Integer> counts = new EnumMap<>(Province.class);
+        // Fleets targeting different coasts still compete for one province.
+        for (Order order : orders)
+            if (order.orderType() == OrderType.MOVE)
+                counts.merge(Province.canonical(order.target()), 1, Integer::sum);
+        return counts;
     }
 
     private boolean routeForAdjacentArmy(Order order, Map<UnitId, List<Order>> available, boolean foreign) {

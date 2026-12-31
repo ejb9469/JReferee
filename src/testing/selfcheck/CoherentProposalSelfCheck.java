@@ -25,6 +25,7 @@ public final class CoherentProposalSelfCheck {
         if (args.length != 0 && args.length != 2)
             throw new IllegalArgumentException("Usage: CoherentProposalSelfCheck [linear-policy.bin gru-model.bin]");
         correspondence();
+        selfBounces();
         routes();
         construction(args.length == 0 ? new LinearMovementPolicy(1024) : GruMovementPolicy.load(Path.of(args[1])),
                 args.length == 0 ? new LinearMovementPolicy(1024) : LinearMovementPolicy.load(Path.of(args[0])));
@@ -71,6 +72,76 @@ public final class CoherentProposalSelfCheck {
         var bad = action(remote, Nation.RUSSIA, "ARMY Con MOVE Bul -", "FLEET BAL CONVOY Con Bul");
         require(!MovementCoordination.inspect(remote, bad).mismatched(), "Old counter misses off-route convoy");
         require(has(findings(remote, bad), CONVOY_OFF_ROUTE), "Baltic cannot convoy Con-Bul");
+    }
+
+    private static void selfBounces() {
+        var root = root("FRANCE ARMY Gas", "FRANCE ARMY Mar", "FRANCE ARMY Mun", "FRANCE ARMY Par",
+                "GERMANY ARMY Ruh");
+        var encoding = new MovementEncoding(root, Nation.FRANCE);
+        var request = new ActionGenerationRequest(root, Nation.FRANCE, 1, 7);
+        MovementPolicy anchor = new LinearMovementPolicy(1024);
+        List<Province> origins = List.of(Province.Gas, Province.Mar, Province.Mun, Province.Par);
+        for (int count = 2; count <= 4; count++) {
+            Map<Province, String> selected = new EnumMap<>(Province.class);
+            for (int index = 0; index < origins.size(); index++) {
+                Province origin = origins.get(index);
+                selected.put(origin, "ARMY " + origin + (index < count ? " MOVE Bur -" : " HOLD - -"));
+            }
+            var action = action(root, Nation.FRANCE, selected.values().toArray(String[]::new));
+            var findings = findings(root, action);
+            int moves = count;
+            var kind = count == 2 ? CAUTION : BLOCKER;
+            require(findings.stream().filter(f -> f.code() == SHARED_DESTINATION && f.kind() == kind).count() == moves,
+                    "Every colliding move has the expected severity for " + count + " own moves");
+            var result = new CoherentPolicyActionGenerator(fixed(selected), anchor).propose(request, encoding);
+            if (count == 2) {
+                require(findings.stream().noneMatch(f -> f.kind() == BLOCKER)
+                        && result.candidates().size() == 1, "Two-unit self-bounce remains available");
+            } else {
+                require(result.candidates().isEmpty() && result.deadEnds() == result.attempts(),
+                        "Forced triple or larger self-bounce exhausts coherent construction");
+                require(result.choices() == 3L * result.attempts(),
+                        "The third move prunes the branch before the fourth unit");
+            }
+        }
+
+        // Support orders do not consume destination places, even when several
+        // units support the same mover. Foreign units are outside this action.
+        require(findings(root, action(root, Nation.FRANCE, "ARMY Par MOVE Bur -", "ARMY Mun MOVE Bur -",
+                "ARMY Mar SUPPORT Par Bur", "ARMY Gas SUPPORT Par Bur"))
+                .stream().noneMatch(f -> f.kind() == BLOCKER), "Two supported moves retain the two-unit allowance");
+        var coastal = root("RUSSIA ARMY Ser", "RUSSIA FLEET Con", "RUSSIA FLEET BLA");
+        Map<Province, String> split = Map.of(Province.Ser, "ARMY Ser MOVE Bul -",
+                Province.Con, "FLEET Con MOVE BulSC -", Province.BLA, "FLEET BLA MOVE BulEC -");
+        require(findings(coastal, action(coastal, Nation.RUSSIA, split.values().toArray(String[]::new)))
+                        .stream().filter(f -> f.code() == SHARED_DESTINATION && f.kind() == BLOCKER).count() == 3,
+                "Army and fleet moves to both coasts share one province");
+        require(new CoherentPolicyActionGenerator(fixed(split), anchor).propose(
+                        new ActionGenerationRequest(coastal, Nation.RUSSIA, 1, 7),
+                        new MovementEncoding(coastal, Nation.RUSSIA)).candidates().isEmpty(),
+                "Split-coast triple is rejected during construction");
+
+        // Dense support options exercise both backtracking and the heuristic
+        // beam's reservations for moves required by already-selected supports.
+        var crowded = root("FRANCE ARMY Gas", "FRANCE ARMY Mar", "FRANCE ARMY Mun",
+                "FRANCE ARMY Par", "FRANCE ARMY Pic", "FRANCE ARMY Ruh", "GERMANY ARMY Bur");
+        var full = new MovementEncoding(crowded, Nation.FRANCE);
+        boolean heuristicBounce = false;
+        for (long seed : List.of(0L, 7L, 17L, 31L)) {
+            var choices = new ActionGenerationRequest(crowded, Nation.FRANCE, 30, seed);
+            var coherent = new CoherentPolicyActionGenerator(anchor, anchor).propose(choices, full).candidates();
+            var heuristic = new PlausibleActionGenerator().generate(choices, full.catalog());
+            heuristicBounce |= heuristic.stream().anyMatch(candidate -> findings(crowded, candidate).stream()
+                    .anyMatch(f -> f.code() == SHARED_DESTINATION && f.kind() == CAUTION));
+            for (var pool : List.of(coherent, heuristic)) {
+                require(!pool.isEmpty(), "Collision cap leaves usable candidate alternatives");
+                for (var candidate : pool)
+                    require(findings(crowded, candidate).stream()
+                                    .noneMatch(f -> f.code() == SHARED_DESTINATION && f.kind() == BLOCKER),
+                            "Coherent and heuristic pools exclude triple self-bounces");
+            }
+        }
+        require(heuristicBounce, "Heuristic completion still permits two-unit self-bounces");
     }
 
     private static void routes() {

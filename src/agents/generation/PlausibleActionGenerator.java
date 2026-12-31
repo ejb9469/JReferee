@@ -23,6 +23,9 @@ import java.util.*;
  * that this generator cannot choose. A structural plan may still bounce,
  * lose support, or be defeated by an opponent.</p>
  *
+ * <p>At most two own units may move to the same province. Coast choices count
+ * toward the same limit; support orders reserve their recipient's move.</p>
+ *
  * <p>Movement uses the same convoy-free catalog and factorized uniform anchor
  * as UniformActionGenerator. Construction scores only rank proposals.
  * They do not change logPrior or describe the probability of constructing an
@@ -344,7 +347,7 @@ public class PlausibleActionGenerator implements ActionGenerator {
 
         /**
          * Rejects contradictory support requirements without adjudicating them.
-         * Duplicate move destinations and friendly vacancy dependencies remain.
+         * Two-unit self-bounces and friendly vacancy dependencies remain.
          */
         private boolean consistent(Map<UnitId, Order> assignments) {
             Map<UnitId, Province> required = new HashMap<>();
@@ -367,7 +370,15 @@ public class PlausibleActionGenerator implements ActionGenerator {
                         : options.get(recipient).stream().noneMatch(option -> matches(order, option)))
                     return false;
             }
-            return true;
+            Map<Province, Integer> destinations = MovementFeasibility.moveDestinationCounts(assignments.values());
+            // Reserve each unassigned recipient once, even if several units
+            // support it. This keeps every retained partial plan completable.
+            required.forEach((unit, destination) -> {
+                if (destination != null && !assignments.containsKey(unit))
+                    destinations.merge(destination, 1, Integer::sum);
+            });
+            return destinations.values().stream()
+                    .noneMatch(count -> count > MovementFeasibility.MAX_MOVES_PER_DESTINATION);
         }
 
         private static boolean matches(Order support, Order recipient) {
