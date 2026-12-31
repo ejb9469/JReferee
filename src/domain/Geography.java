@@ -7,8 +7,9 @@ public enum Geography {
     INLAND,
 
     /**
-     * Island-and-sea space with Baleares rules: either unit type can occupy it,
-     * and armies enter and leave only by convoy. It may be a supply center.
+     * Coastal province where fleets may convoy armies. Armies may also enter
+     * and leave directly along adjacent land connections.
+     * (e.g. Gibralar, Baleares)
      */
     STRAIT;
 

@@ -16,6 +16,8 @@ import java.util.function.Function;
  * Utility class -- highly-genericized common operations for `OrderForm`s shared by adjudication & other code (like the `game` package).<br><br>
  *
  * See also: `adjudication.util.Orders` and `adjudication.util.Convoys` - from where most of this logic originated
+ *
+ * @author Evan B.
  */
 public abstract class OrderForms {
 
@@ -34,7 +36,7 @@ public abstract class OrderForms {
         for (T orderForm : orderForms)
             copy.add(Objects.requireNonNull(orderForm, "orderForm"));
 
-        return copy;
+        return ( copy );
     }
 
     /**
@@ -55,7 +57,7 @@ public abstract class OrderForms {
                     "copier returned null"));
         }
 
-        return copy;
+        return ( copy );
     }
 
     /**
@@ -81,7 +83,7 @@ public abstract class OrderForms {
                 result.add(orderForm);
         }
 
-        return result;
+        return ( result );
     }
 
     /**
@@ -105,7 +107,7 @@ public abstract class OrderForms {
                 result.add(orderForm);
         }
 
-        return result;
+        return ( result );
     }
 
     /**
@@ -135,12 +137,13 @@ public abstract class OrderForms {
             Province origin,
             Province destination
     ) {
-        return isDirectMove(unitType, origin, destination)
-                || unitType == UnitType.ARMY && isPotentialConvoyMove(origin, destination);
+        return ( isDirectMove(unitType, origin, destination)
+                  || unitType == UnitType.ARMY && isPotentialConvoyMove(origin, destination) );
     }
 
     /**
-     * Checks movement without a convoy. Armies cannot cross a strait boundary.
+     * Checks movement without a convoy,
+     * including adjacent land connections to & from *straits*.
      */
     public static boolean isDirectMove(
             UnitType unitType,
@@ -153,14 +156,12 @@ public abstract class OrderForms {
             return false;
 
         if (unitType == UnitType.ARMY)
-            return origin.geography != Geography.STRAIT
-                    && destination.geography != Geography.STRAIT
-                    && origin.isAdjacentTo(destination);
+            return origin.isAdjacentTo(destination);
 
-        return origin.isAdjacentTo(destination)
-                && (origin.geography != Geography.COASTAL
-                || destination.geography != Geography.COASTAL
-                || Province.adjacentBySea(origin, destination));
+        return ( origin.isAdjacentTo(destination)
+                  && (origin.geography != Geography.COASTAL
+                  || destination.geography != Geography.COASTAL
+                  || Province.adjacentBySea(origin, destination)) );
     }
 
     /**
@@ -180,7 +181,7 @@ public abstract class OrderForms {
                 if (isPotentialConvoyMove(origin, destination))
                     candidates.add(destination);
         candidates.removeIf(destination -> !isPotentialMove(unitType, origin, destination));
-        return List.copyOf(candidates);
+        return ( List.copyOf(candidates) );
     }
 
     /**
@@ -205,7 +206,7 @@ public abstract class OrderForms {
             uniqueCoast = coast;
         }
 
-        return uniqueCoast == null ? destination : uniqueCoast;
+        return ( uniqueCoast == null ? destination : uniqueCoast );
     }
 
     /**
@@ -223,11 +224,11 @@ public abstract class OrderForms {
                 || !Province.equalsIgnoreCoast(support.target(), supportedLocation))
             return false;
 
-        return support.auxiliaryTarget() == null
-                ? supported.orderType() != OrderType.MOVE
-                : supported.orderType() == OrderType.MOVE
-                && Province.equalsIgnoreCoast(
-                support.auxiliaryTarget(), supported.target());
+        return ( support.auxiliaryTarget() == null
+                  ? supported.orderType() != OrderType.MOVE
+                  : supported.orderType() == OrderType.MOVE
+                  && Province.equalsIgnoreCoast(
+                  support.auxiliaryTarget(), supported.target()) );
     }
 
     /**
@@ -237,11 +238,11 @@ public abstract class OrderForms {
             Province origin,
             Province destination
     ) {
-        return isValidUnitLocation(UnitType.ARMY, origin)
-                && isValidUnitLocation(UnitType.ARMY, destination)
-                && origin.hasCoast()
-                && destination.hasCoast()
-                && !Province.equalsIgnoreCoast(origin, destination);
+        return ( isValidUnitLocation(UnitType.ARMY, origin)
+                  && isValidUnitLocation(UnitType.ARMY, destination)
+                  && origin.hasCoast()
+                  && destination.hasCoast()
+                  && !Province.equalsIgnoreCoast(origin, destination) );
     }
 
     /**
@@ -266,9 +267,9 @@ public abstract class OrderForms {
                 || destination.geography == Geography.COASTAL
                 || destination.hasCoast();
 
-        return fleetCanSupportTo
-                && supportingLocation.isAdjacentToIgnoreSplitCoast(destination)
-                && Province.adjacentBySea(supportingLocation, destination);
+        return ( fleetCanSupportTo
+                  && supportingLocation.isAdjacentToIgnoreSplitCoast(destination)
+                  && Province.adjacentBySea(supportingLocation, destination) );
     }
 
     /**
@@ -341,14 +342,14 @@ public abstract class OrderForms {
                 || Province.equalsIgnoreCoast(currentLocation, order.target()))
             return false;
 
-        return isDirectMove(order.unitType(), currentLocation, order.target());
+        return ( isDirectMove(order.unitType(), currentLocation, order.target()) );
 
     }
 
     private static boolean isLandProvince(Province province) {
-        return province.geography == Geography.INLAND
-                || province.geography == Geography.COASTAL
-                || province.geography == Geography.STRAIT;
+        return ( province.geography == Geography.INLAND
+                  || province.geography == Geography.COASTAL
+                  || province.geography == Geography.STRAIT );
     }
 
 
@@ -397,7 +398,7 @@ public abstract class OrderForms {
             previousLocation = fleetLocation;
         }
 
-        return previousLocation.isAdjacentTo(armyMove.target());
+        return ( previousLocation.isAdjacentTo(armyMove.target()) );
 
     }
 
@@ -446,7 +447,7 @@ public abstract class OrderForms {
                 return path;
         }
 
-        return new ArrayList<>();
+        return ( new ArrayList<>() );
     }
 
     /**
@@ -485,7 +486,7 @@ public abstract class OrderForms {
                 result.add(order);
         }
 
-        return result;
+        return ( result );
     }
 
     private static <M extends OrderForm, C extends OrderForm> boolean findPath(
@@ -522,7 +523,7 @@ public abstract class OrderForms {
         }
 
         path.removeLast();
-        return false;
+        return ( false );
     }
 
     private static <C extends OrderForm> boolean matchesConvoy(
@@ -538,8 +539,8 @@ public abstract class OrderForms {
             return false;
 
         Province fleetLocation = currentLocation.apply(convoy);
-        return fleetLocation != null
-                && isValidMovementOrder(convoy, fleetLocation);
+        return ( fleetLocation != null
+                  && isValidMovementOrder(convoy, fleetLocation) );
     }
 
 }
