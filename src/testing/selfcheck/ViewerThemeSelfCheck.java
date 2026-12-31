@@ -62,6 +62,9 @@ public final class ViewerThemeSelfCheck {
                 sandbox.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 0, nation,
                         Arrays.stream(Nation.values()).filter(other -> other != nation).toList(),
                         "Message from " + DiplomacyText.countryName(nation)));
+            for (Nation nation : Nation.values())
+                sandbox.annotations().putPress(MoveNotes.Press.broadcast(UUID.randomUUID(), 0, nation,
+                        "Broadcast from " + DiplomacyText.countryName(nation)));
             fx(() -> { viewer.addSandbox(sandbox); return null; });
             String content = fx(() -> snapshot().stateKey());
             int[] board = fx(() -> pixels(field("map", DiplomacyMap.class).snapshotBoard()));
@@ -87,7 +90,8 @@ public final class ViewerThemeSelfCheck {
                 }
                 return null;
             });
-            verifyPress(true);
+            verifyPress(true, false);
+            verifyPress(true, true);
             fx(() -> {
                 stage.getScene().lookup(".chess-annotation").getOnMouseEntered().handle(null);
                 return null;
@@ -130,7 +134,9 @@ public final class ViewerThemeSelfCheck {
                 GameDocument restored = field("session", ViewerSession.class)
                         .find("sandbox:" + sandbox.id()).orElseThrow();
                 call("selectDocumentPhase", new Class<?>[]{GameDocument.class, int.class}, restored, 0);
-                field("details", TabPane.class).getSelectionModel().selectLast();
+                TabPane tabs = field("details", TabPane.class);
+                tabs.getSelectionModel().select(tabs.getTabs().stream()
+                        .filter(tab -> "press-tab".equals(tab.getId())).findFirst().orElseThrow());
                 layout();
                 var ledger = (PressPane) stage.getScene().lookup("#press-ledger");
                 check(background(ledger).equals(Color.web("#f5f0d9")), "Light mode lost the off-yellow ledger");
@@ -142,7 +148,8 @@ public final class ViewerThemeSelfCheck {
                         "Repeated toggling accumulated stylesheets or dirty state");
                 return null;
             });
-            verifyPress(false);
+            verifyPress(false, false);
+            verifyPress(false, true);
             check(!Files.readString(project).contains("viewer-dark-mode")
                             && !Files.readString(project).contains("text/css"),
                     "Project persistence included interface theme data");
@@ -162,18 +169,32 @@ public final class ViewerThemeSelfCheck {
         }
     }
 
-    private static void verifyPress(boolean dark) throws Exception {
+    private static void verifyPress(boolean dark, boolean publicPress) throws Exception {
+        String prefix = publicPress ? "public-press-" : "press-";
+        fx(() -> {
+            TabPane tabs = field("details", TabPane.class);
+            tabs.getSelectionModel().select(tabs.getTabs().stream()
+                    .filter(tab -> (prefix + "tab").equals(tab.getId())).findFirst().orElseThrow());
+            layout();
+            var ledger = (PressPane) stage.getScene().lookup("#" + prefix + "ledger");
+            check(dark ? luminance(background(ledger)) < 0.15
+                            : background(ledger).equals(Color.web("#f5f0d9")),
+                    "Press ledger ignored the current theme");
+            return null;
+        });
         for (int index = 0; index < Nation.values().length; index++) {
             int target = index;
             fx(() -> {
-                var messages = (ListView<?>) stage.getScene().lookup("#press-messages");
+                var messages = (ListView<?>) stage.getScene().lookup("#" + prefix + "messages");
                 messages.getSelectionModel().select(target);
+                layout();
                 messages.scrollTo(target);
                 return null;
             });
             ListCell<?> cell = await(() -> {
                 layout();
-                return stage.getScene().getRoot().lookupAll(".press-cell").stream().filter(ListCell.class::isInstance)
+                return stage.getScene().lookup("#" + prefix + "messages").lookupAll(".press-cell").stream()
+                        .filter(ListCell.class::isInstance)
                         .map(ListCell.class::cast).filter(item -> !item.isEmpty() && item.getIndex() == target)
                         .findFirst().orElse(null);
             });

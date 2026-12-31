@@ -2,6 +2,7 @@ package testing.selfcheck;
 
 import domain.Nation;
 import domain.Province;
+import game.StandardGameFactory;
 import io.json.JsonAccess;
 import io.json.JsonReader;
 import ui.fx.*;
@@ -19,6 +20,7 @@ public final class ViewerDocumentSelfCheck {
         try {
             checkDocuments(root);
             checkPress(root);
+            checkPublicPress(root);
             checkRenaming(root);
             System.out.println("ViewerDocumentSelfCheck passed: " + assertions + " assertions.");
         } finally {
@@ -270,6 +272,98 @@ public final class ViewerDocumentSelfCheck {
         Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
         rejects(() -> loaded.annotations().read(invalid));
         rejects(() -> loaded.save(invalid));
+    }
+
+    private static void checkPublicPress(Path root) throws Exception {
+        var sandbox = new SandboxDocument(Sandbox.createBlank("Public press"));
+        var notes = sandbox.annotations();
+        var privateGroup = new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE,
+                Arrays.stream(Nation.values()).filter(nation -> nation != Nation.FRANCE).toList(), "Private group.");
+        var broadcast = MoveNotes.Press.broadcast(UUID.randomUUID(), 0, Nation.RUSSIA, "A public proposal.");
+        notes.putPress(privateGroup);
+        notes.putPress(broadcast);
+        var snapshot = notes.publicPress();
+        var phase = sandbox.history().positions().getFirst().moment();
+        check(snapshot.at(phase).size() == 1 && snapshot.messages().getFirst().id().equals(broadcast.id())
+                        && snapshot.messages().getFirst().audience() instanceof game.press.PressAudience.Broadcast,
+                "A private all-power exchange leaked into PublicPress or a broadcast lost its audience");
+        for (Nation nation : Nation.values())
+            check(notes.press(0, nation).contains(broadcast), "Broadcast is invisible to " + nation);
+        var game = StandardGameFactory.create1901();
+        var board = game.snapshot();
+        game.recordPress(notes.pressMessage(broadcast));
+        check(game.snapshot().equals(board) && game.pressHistory().size() == 1,
+                "Recording an untimed broadcast changed game state");
+        var annotation = new MoveNotes.PressAnnotation(UUID.randomUUID(), 2, 8, "public", "A promise",
+                MoveNotes.PressColor.BLUE);
+        broadcast = broadcast.withAnnotations(List.of(annotation));
+        notes.putPress(broadcast);
+        var revised = broadcast.revised(Nation.ENGLAND, broadcast.recipients(), "A public proposal. Agreed.");
+        check(revised.broadcast() && revised.annotations().equals(List.of(annotation)),
+                "Editing public press dropped the audience or unchanged annotations");
+        notes.putPress(revised);
+        check(snapshot.messages().getFirst().body().equals("A public proposal.")
+                        && snapshot.messages().getFirst().sender() == Nation.RUSSIA,
+                "Editing viewer press mutated an existing PublicPress snapshot");
+        Path sidecar = root.resolve("public.notes.json");
+        sandbox.annotationFile().save(sidecar);
+        check(notes.read(sidecar).equals(notes.content()), "Public sidecar round trip changed press or annotations");
+        String saved = Files.readString(sidecar);
+        check(saved.contains("jreferee-move-notes-v7"), "Broadcast save omitted the audience-aware schema");
+        var json = new JsonAccess((path, message) -> new IllegalArgumentException(path + ": " + message));
+        var state = json.object(JsonReader.read(saved), "$");
+        var rows = json.array(state.get("press"), "press");
+        check(Boolean.FALSE.equals(json.object(rows.getFirst(), "press").get("broadcast")),
+                "Saving a broadcast changed an adjacent private message's audience");
+        Path invalid = root.resolve("bad-public.notes.json");
+        json.object(rows.getLast(), "press").remove("broadcast");
+        Files.writeString(invalid, io.training.SelfPlayFiles.json(state));
+        rejects(() -> notes.read(invalid));
+        rejects(() -> new MoveNotes.Press(UUID.randomUUID(), 0, Nation.FRANCE, List.of(Nation.RUSSIA),
+                "Missing broadcast recipients", List.of(), true));
+        notes.removePress(revised);
+        check(notes.publicPress().messages().isEmpty() && notes.press().equals(List.of(privateGroup)),
+                "Deleting a broadcast removed private press or retained stale public messages");
+        notes.putPress(revised);
+        sandbox.adjudicate();
+        var autumn = MoveNotes.Press.broadcast(UUID.randomUUID(), 1, Nation.TURKEY, "Autumn broadcast.");
+        sandbox.annotations().putPress(autumn);
+        check(sandbox.annotations().publicPress().at(phase).size() == 1
+                        && sandbox.annotations().publicPress().at(sandbox.position().moment()).size() == 1,
+                "Adjudication merged public press from different phases");
+        var branch = sandbox.branch("Public branch", 0);
+        check(branch.annotations().publicPress().messages().size() == 1
+                        && branch.annotations().press(0).contains(revised),
+                "A branch lost source public annotations or retained future broadcasts");
+        branch.annotations().removePress(revised);
+        check(sandbox.annotations().publicPress().messages().size() == 2,
+                "Deleting branch press mutated its source");
+        Path file = root.resolve("public.sandbox.json");
+        sandbox.save(file);
+        var reopened = new SandboxDocument(Sandbox.read(file));
+        check(reopened.annotations().content().equals(sandbox.annotations().content()) && !reopened.dirty(),
+                "Sandbox round trip lost public press or changed the clean baseline");
+        var legacyNotes = reopened.annotations();
+        var legacy = new MoveNotes.Press(privateGroup.id(), 0, Nation.FRANCE, privateGroup.recipients(),
+                privateGroup.text(), List.of(new MoveNotes.PressAnnotation(UUID.randomUUID(), 0, 7,
+                "Private", "Legacy note")));
+        legacyNotes.replace(new MoveNotes.Content(List.of(), List.of(), "", Map.of(), null, List.of(legacy)));
+        Path old = root.resolve("legacy-private.notes.json");
+        legacyNotes.write(old);
+        check(Files.readString(old).contains("jreferee-move-notes-v6")
+                        && legacyNotes.read(old).press().equals(List.of(legacy))
+                        && legacyNotes.publicPress().messages().isEmpty(),
+                "Legacy annotated private messages acquired a public audience");
+        var first = sandbox.history().positions().getFirst();
+        var skipped = new game.record.GameHistory.Position(null, "CURRENT",
+                new game.GameMoment(1903, domain.GamePhase.FALL_MOVEMENT), first.board(),
+                List.of(), List.of(), Map.of(), true, true, false);
+        var sparse = new MoveNotes(new game.record.GameHistory(null, List.of(first, skipped)));
+        var later = MoveNotes.Press.broadcast(UUID.randomUUID(), 1, Nation.AUSTRIA, "Later phase.");
+        sparse.putPress(later);
+        check(sparse.publicPress().at(skipped.moment()).getFirst().id().equals(later.id())
+                        && sparse.publicPress().at(first.moment()).isEmpty(),
+                "Public press inferred the wrong phase from a skipped viewer turn");
     }
 
     private static void checkRenaming(Path root) throws Exception {

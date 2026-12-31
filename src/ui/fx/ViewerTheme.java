@@ -126,13 +126,13 @@ final class ViewerTheme implements AutoCloseable {
                     -fx-background: -viewer-tooltip;
                     -fx-background-color: -viewer-tooltip;
                 }
-                #press-ledger { -fx-background-color: -viewer-paper; }
-                #press-threads, #press-messages {
+                #press-ledger, #public-press-ledger { -fx-background-color: -viewer-paper; }
+                #press-threads, #press-messages, #public-press-messages {
                     -fx-control-inner-background: -viewer-paper;
                     -fx-control-inner-background-alt: -viewer-paper;
                     -fx-background-color: -viewer-paper;
                 }
-                #press-heading {
+                #press-heading, #public-press-heading {
                     -fx-font-weight: bold;
                     -fx-text-fill: -viewer-paper-heading;
                 }

@@ -316,7 +316,7 @@ public class Game
 
         Objects.requireNonNull(message, "message");
 
-        TimedGameMoment moment = message.moment();
+        GameMoment moment = message.moment();
 
         if (moment.year() != year || moment.gamePhase() != phase)
             throw new IllegalArgumentException("Press moment does not match the current game position");

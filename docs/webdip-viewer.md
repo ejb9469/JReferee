@@ -21,6 +21,11 @@ Backstabbr bundles currently expose no participant-name index. Participant
 filters count these entries as having unavailable names and exclude them;
 opening the game without a participant filter remains supported.
 
+The desktop **Public Press** tab records broadcasts for the selected phase.
+It uses `game.press.PublicPress` and shares press annotations, undo/redo, and
+annotation, sandbox, and project saves. Private conversations remain in
+**Press**, including groups with all seven powers.
+
 `testing.selfcheck.GameLibrarySelfCheck` checks the desktop loader without
 starting JavaFX, including catalog and JSON opening, participant filters,
 fingerprint rejection, and read-only access. It requires SQLite JDBC.

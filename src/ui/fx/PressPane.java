@@ -2,6 +2,7 @@ package ui.fx;
 
 import contracts.PressForm;
 import domain.Nation;
+import game.press.PublicPress;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.*;
 import javafx.beans.value.ObservableBooleanValue;
@@ -19,7 +20,7 @@ import java.util.function.Consumer;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
-/** Per-phase conversation threads with an optional game-wide viewing perspective. */
+/** Per-phase private conversations or public broadcasts. */
 public final class PressPane extends VBox {
 
     private enum Addressing {
@@ -39,7 +40,9 @@ public final class PressPane extends VBox {
         }
     }
 
-    private final ComboBox<Nation> protagonist = nations("press-protagonist", true);
+    private final ComboBox<Nation> protagonist;
+    private final boolean publicPress;
+    private final String title;
     private final ListView<Conversation> conversations = new ListView<>();
     private final Map<Conversation, List<MoveNotes.Press>> threads = new LinkedHashMap<>();
     private final ListView<MoveNotes.Press> messages = new ListView<>();
@@ -57,11 +60,20 @@ public final class PressPane extends VBox {
 
     public PressPane(ObservableBooleanValue busy, Runnable pause, DocumentDialogs files,
                      Consumer<GameDocument> changed) {
+        this(busy, pause, files, changed, false);
+    }
+
+    public PressPane(ObservableBooleanValue busy, Runnable pause, DocumentDialogs files,
+                     Consumer<GameDocument> changed, boolean publicPress) {
         super(6);
+        this.publicPress = publicPress;
+        title = publicPress ? "Public Press" : "Press";
+        tabTitle.set(title);
+        protagonist = nations(id("protagonist"), true);
         this.pause = Objects.requireNonNull(pause);
         this.changed = Objects.requireNonNull(changed);
         this.busy = Objects.requireNonNull(busy);
-        setId("press-ledger");
+        setId(id("ledger"));
         setPadding(new Insets(8));
         protagonist.setAccessibleText("Protagonist nation for this game");
         protagonist.setTooltip(new Tooltip("Optional POV nation. Received: left; sent: right."));
@@ -76,23 +88,25 @@ public final class PressPane extends VBox {
                 }
             }
         });
-        Button add = button("Add press...", "press-add",
+        Button add = button("Add press...", id("add"),
                 () -> edit(null, conversations.getSelectionModel().getSelectedItem()));
-        Button start = button("New thread...", "press-new-thread", () -> edit(null, null));
-        Button edit = button("Edit...", "press-edit",
+        Button start = button("New thread...", id("new-thread"), () -> edit(null, null));
+        Button edit = button("Edit...", id("edit"),
                 () -> edit(messages.getSelectionModel().getSelectedItem(), null));
-        Button delete = button("Delete", "press-delete", this::delete);
-        Button save = button("Save annotations...", "press-save", () -> files.saveAnnotations(document));
+        Button delete = button("Delete", id("delete"), this::delete);
+        Button save = button("Save annotations...", id("save"), () -> files.saveAnnotations(document));
         add.disableProperty().bind(unavailable.or(busy));
         start.disableProperty().bind(add.disableProperty());
         save.disableProperty().bind(add.disableProperty());
         edit.disableProperty().bind(add.disableProperty().or(messages.getSelectionModel().selectedItemProperty().isNull()));
         delete.disableProperty().bind(edit.disableProperty());
-        FlowPane controls = new FlowPane(8, 6, new Label("Protagonist:"), protagonist, add, edit, delete, save);
+        FlowPane controls = new FlowPane(8, 6, add, edit, delete, save);
+        if (!publicPress)
+            controls.getChildren().addAll(0, List.of(new Label("Protagonist:"), protagonist));
         controls.setRowValignment(javafx.geometry.VPos.CENTER);
-        heading.setId("press-heading");
+        heading.setId(id("heading"));
         heading.setWrapText(true);
-        messages.setId("press-messages");
+        messages.setId(id("messages"));
         messages.setPlaceholder(new Label("No messages."));
         messages.setCellFactory(list -> new PressCell());
         messages.disableProperty().bind(unavailable.or(busy));
@@ -100,7 +114,7 @@ public final class PressPane extends VBox {
             if (focused)
                 pause.run();
         });
-        conversations.setId("press-threads");
+        conversations.setId(id("threads"));
         conversations.setAccessibleText("Conversation threads for this phase");
         conversations.setPlaceholder(new Label("No threads this phase."));
         conversations.setPrefWidth(210);
@@ -125,19 +139,28 @@ public final class PressPane extends VBox {
                 showConversation(null);
             }
         });
-        start.setMaxWidth(Double.MAX_VALUE);
-        VBox threadPane = new VBox(6, new Label("Conversations"), conversations, start);
-        threadPane.setMinWidth(120);
-        VBox.setVgrow(conversations, Priority.ALWAYS);
         messages.setMinWidth(160);
-        SplitPane ledger = new SplitPane(threadPane, messages);
-        ledger.setId("press-thread-split");
-        ledger.setDividerPositions(0.27);
-        SplitPane.setResizableWithParent(threadPane, false);
-        summary.setId("press-summary");
+        summary.setId(id("summary"));
         summary.setWrapText(true);
-        getChildren().addAll(controls, heading, ledger, summary);
-        VBox.setVgrow(ledger, Priority.ALWAYS);
+        if (publicPress) {
+            getChildren().addAll(controls, heading, messages);
+            VBox.setVgrow(messages, Priority.ALWAYS);
+        } else {
+            start.setMaxWidth(Double.MAX_VALUE);
+            VBox threadPane = new VBox(6, new Label("Conversations"), conversations, start);
+            threadPane.setMinWidth(120);
+            VBox.setVgrow(conversations, Priority.ALWAYS);
+            SplitPane ledger = new SplitPane(threadPane, messages);
+            ledger.setId(id("thread-split"));
+            ledger.setDividerPositions(0.27);
+            SplitPane.setResizableWithParent(threadPane, false);
+            getChildren().addAll(controls, heading, ledger, summary);
+            VBox.setVgrow(ledger, Priority.ALWAYS);
+        }
+    }
+
+    private String id(String suffix) {
+        return (publicPress ? "public-press-" : "press-") + suffix;
     }
 
     public ReadOnlyStringProperty tabTitleProperty() { return tabTitle; }
@@ -176,7 +199,7 @@ public final class PressPane extends VBox {
         messages.getItems().clear();
         heading.setText("No game open.");
         summary.setText("");
-        tabTitle.set("Press");
+        tabTitle.set(title);
     }
 
     private void refresh() {
@@ -187,6 +210,16 @@ public final class PressPane extends VBox {
             var selected = messages.getSelectionModel().getSelectedItem();
             var conversation = conversations.getSelectionModel().getSelectedItem();
             var phasePress = document.annotations().press(turn);
+            if (publicPress) {
+                PublicPress transcript = document.annotations().publicPress();
+                Set<UUID> ids = transcript.at(document.history().positions().get(turn).moment()).stream()
+                        .map(PressForm::id).collect(Collectors.toSet());
+                showMessages(phasePress.stream().filter(message -> ids.contains(message.id())).toList(), selected);
+                tabTitle.set(title + " (" + messages.getItems().size() + ")"
+                        + (document.annotationsDirty() ? " *" : ""));
+                return;
+            }
+            phasePress = phasePress.stream().filter(message -> !message.broadcast()).toList();
             // Protagonist controls the editor layout; all recorded conversations stay editable.
             threads.clear();
             for (var message : phasePress)
@@ -203,7 +236,7 @@ public final class PressPane extends VBox {
                 conversations.getSelectionModel().selectFirst();
             conversations.refresh();
             showConversation(selected);
-            tabTitle.set("Press (" + phasePress.size() + ")" + (document.annotationsDirty() ? " *" : ""));
+            tabTitle.set(title + " (" + phasePress.size() + ")" + (document.annotationsDirty() ? " *" : ""));
         } finally {
             refreshing = false;
         }
@@ -212,6 +245,12 @@ public final class PressPane extends VBox {
     private void showConversation(MoveNotes.Press selected) {
         var conversation = conversations.getSelectionModel().getSelectedItem();
         var visible = threads.getOrDefault(conversation, List.of());
+        showMessages(visible, selected);
+        summary.setText(threads.size() + " thread(s) this phase | " + visible.size() + " message(s)"
+                + (document.annotationsDirty() ? " | Unsaved annotations" : ""));
+    }
+
+    private void showMessages(List<MoveNotes.Press> visible, MoveNotes.Press selected) {
         if (!messages.getItems().equals(visible))
             messages.getItems().setAll(visible);
         messages.getSelectionModel().clearSelection();
@@ -219,8 +258,6 @@ public final class PressPane extends VBox {
             visible.stream().filter(message -> message.id().equals(selected.id()))
                     .findFirst().ifPresent(message -> messages.getSelectionModel().select(message));
         messages.refresh();
-        summary.setText(threads.size() + " thread(s) this phase | " + visible.size() + " message(s)"
-                + (document.annotationsDirty() ? " | Unsaved annotations" : ""));
     }
 
     private void edit(MoveNotes.Press existing, Conversation conversation) {
@@ -236,10 +273,11 @@ public final class PressPane extends VBox {
                 : participants.stream().filter(nation -> nation != initialSender).toList();
         Dialog<MoveNotes.Press> dialog = new Dialog<>();
         dialog.initOwner(getScene().getWindow());
-        dialog.setTitle(existing == null ? "Record press" : "Edit press");
+        dialog.setTitle(existing == null ? publicPress ? "Record public press" : "Record press"
+                : publicPress ? "Edit public press" : "Edit press");
         dialog.setHeaderText(heading.getText());
         ComboBox<Addressing> mode = new ComboBox<>();
-        mode.setId("press-addressing");
+        mode.setId(id("addressing"));
         mode.getItems().setAll(perspective == null ? List.of(Addressing.FULL) : List.of(Addressing.values()));
         Addressing initial = perspective == null ? Addressing.FULL : Addressing.FROM;
         if (existing != null || conversation != null)
@@ -247,19 +285,19 @@ public final class PressPane extends VBox {
                     ? Addressing.TO : perspective != null && initialRecipients.equals(List.of(perspective))
                     ? Addressing.FROM : Addressing.FULL;
         mode.setValue(initial);
-        ComboBox<Nation> other = nations("press-other", false);
+        ComboBox<Nation> other = nations(id("other"), false);
         other.getItems().remove(perspective);
         other.setPromptText("Choose nation");
         if ((existing != null || conversation != null) && initial != Addressing.FULL)
             other.setValue(initial == Addressing.FROM ? initialSender : initialRecipients.getFirst());
-        ComboBox<Nation> sender = nations("press-sender", false);
+        ComboBox<Nation> sender = nations(id("sender"), false);
         sender.setPromptText("Choose sender");
         sender.setValue(initialSender);
         Map<Nation, CheckBox> recipients = new EnumMap<>(Nation.class);
         FlowPane recipientChoices = new FlowPane(8, 6);
         for (Nation nation : Nation.values()) {
             CheckBox check = new CheckBox(DiplomacyText.countryName(nation));
-            check.setId("press-to-" + nation.name().toLowerCase(Locale.ROOT));
+            check.setId(id("to-" + nation.name().toLowerCase(Locale.ROOT)));
             check.setSelected(initialRecipients.contains(nation));
             recipients.put(nation, check);
             recipientChoices.getChildren().add(check);
@@ -270,24 +308,27 @@ public final class PressPane extends VBox {
         shorthand.managedProperty().bind(shorthand.visibleProperty());
         HBox from = new HBox(8, new Label("From:"), sender);
         from.setAlignment(Pos.CENTER_LEFT);
-        VBox full = new VBox(6, from, new Label("To:"), recipientChoices);
+        VBox full = new VBox(6);
+        if (!publicPress)
+            full.getChildren().addAll(from, new Label("To:"), recipientChoices);
         full.visibleProperty().bind(mode.valueProperty().isEqualTo(Addressing.FULL));
         full.managedProperty().bind(full.visibleProperty());
         TextArea text = new TextArea(existing == null ? "" : existing.text());
-        text.setId("press-text");
+        text.setId(id("text"));
         text.setPromptText("Record the message...");
         text.setWrapText(true);
         text.setPrefRowCount(8);
         Label count = new Label();
         count.textProperty().bind(Bindings.length(text.textProperty()).asString("%d / " + MoveNotes.MAX_TEXT));
         Label error = new Label();
-        error.setId("press-error");
+        error.setId(id("error"));
         error.getStyleClass().add("viewer-error");
         error.setWrapText(true);
         error.visibleProperty().bind(error.textProperty().isNotEmpty());
         error.managedProperty().bind(error.visibleProperty());
-        VBox content = new VBox(8, mode, shorthand, full, text, count, error);
-        if (perspective != null)
+        VBox content = publicPress ? new VBox(8, from, text, count, error)
+                : new VBox(8, mode, shorthand, full, text, count, error);
+        if (!publicPress && perspective != null)
             content.getChildren().addFirst(new Label("Protagonist: " + DiplomacyText.countryName(perspective)));
         content.setPrefWidth(560);
         dialog.getDialogPane().setContent(content);
@@ -296,7 +337,10 @@ public final class PressPane extends VBox {
         Supplier<MoveNotes.Press> value = () -> {
             Nation author;
             List<Nation> addressees;
-            if (mode.getValue() == Addressing.FULL) {
+            if (publicPress) {
+                author = sender.getValue();
+                addressees = List.of(Nation.values());
+            } else if (mode.getValue() == Addressing.FULL) {
                 author = sender.getValue();
                 addressees = recipients.entrySet().stream().filter(entry -> entry.getValue().isSelected())
                         .map(Map.Entry::getKey).toList();
@@ -308,8 +352,10 @@ public final class PressPane extends VBox {
             }
             if (author == null)
                 throw new IllegalArgumentException("Choose the sender.");
-            return existing == null ? new MoveNotes.Press(id, phase, author, addressees, text.getText())
-                    : existing.revised(author, addressees, text.getText());
+            if (existing != null)
+                return existing.revised(author, addressees, text.getText());
+            return publicPress ? MoveNotes.Press.broadcast(id, phase, author, text.getText())
+                    : new MoveNotes.Press(id, phase, author, addressees, text.getText());
         };
         dialog.getDialogPane().lookupButton(ButtonType.OK).addEventFilter(ActionEvent.ACTION, event -> {
             try {
@@ -336,7 +382,8 @@ public final class PressPane extends VBox {
                 target.annotations().putPress(message);
                 changed.accept(target);
                 refresh();
-                conversations.getSelectionModel().select(Conversation.of(message));
+                if (!publicPress)
+                    conversations.getSelectionModel().select(Conversation.of(message));
                 messages.getSelectionModel().select(message);
                 messages.scrollTo(message);
             }
@@ -366,16 +413,16 @@ public final class PressPane extends VBox {
         dialog.initOwner(getScene().getWindow());
         dialog.setTitle(existing == null ? "Add press annotation" : "Edit press annotation");
         TextArea quote = new TextArea(message.text().substring(start, end));
-        quote.setId("press-annotation-quote");
+        quote.setId(id("annotation-quote"));
         quote.setEditable(false);
         quote.setWrapText(true);
         quote.setPrefRowCount(3);
         TextArea note = new TextArea(existing == null ? "" : existing.text());
-        note.setId("press-annotation-text");
+        note.setId(id("annotation-text"));
         note.setWrapText(true);
         note.setPrefRowCount(6);
         ComboBox<MoveNotes.PressColor> color = new ComboBox<>();
-        color.setId("press-annotation-color");
+        color.setId(id("annotation-color"));
         color.setAccessibleText("Annotation underline color");
         color.getItems().setAll(MoveNotes.PressColor.values());
         color.setCellFactory(list -> pressColorCell());
@@ -384,7 +431,7 @@ public final class PressPane extends VBox {
         HBox colorRow = new HBox(8, new Label("Underline color:"), color);
         colorRow.setAlignment(Pos.CENTER_LEFT);
         Label error = new Label();
-        error.setId("press-annotation-error");
+        error.setId(id("annotation-error"));
         error.getStyleClass().add("viewer-error");
         error.setWrapText(true);
         VBox content = new VBox(8, new Label("Selected text:"), quote, new Label("Annotation:"), note, colorRow, error);
@@ -446,7 +493,7 @@ public final class PressPane extends VBox {
         pause.run();
         int start = cell.text.selectionStart(), end = cell.text.selectionEnd();
         MenuItem add = new MenuItem("Annotate selected text...");
-        add.setId("press-annotation-add");
+        add.setId(id("annotation-add"));
         add.setDisable(start == end || busy.get());
         var exact = message.annotations().stream().filter(note -> note.start() == start && note.end() == end)
                 .findFirst().orElse(null);
@@ -462,12 +509,12 @@ public final class PressPane extends VBox {
             if (preview.length() > 60)
                 preview = preview.substring(0, 60) + "...";
             Menu annotation = new Menu(preview);
-            annotation.setId("press-annotation");
+            annotation.setId(id("annotation"));
             MenuItem edit = new MenuItem("Edit annotation...");
-            edit.setId("press-annotation-edit");
+            edit.setId(id("annotation-edit"));
             edit.setOnAction(event -> editAnnotation(message, note.start(), note.end(), note));
             MenuItem delete = new MenuItem("Delete annotation");
-            delete.setId("press-annotation-delete");
+            delete.setId(id("annotation-delete"));
             delete.setOnAction(event -> deleteAnnotation(message, note));
             annotation.getItems().addAll(edit, delete);
             annotation.setDisable(busy.get());
@@ -477,6 +524,8 @@ public final class PressPane extends VBox {
     }
 
     private String address(PressForm message) {
+        if (publicPress)
+            return DiplomacyText.countryName(message.sender());
         Nation perspective = document.annotations().protagonist();
         String recipients = message.recipients().stream().map(DiplomacyText::countryName)
                 .collect(Collectors.joining(", "));
@@ -493,6 +542,8 @@ public final class PressPane extends VBox {
         if (message.sender() == perspective)
             return true;
         if (perspective != null && message.isVisibleTo(perspective))
+            return false;
+        if (publicPress)
             return false;
         Nation first = message.recipients().stream().min(Comparator.naturalOrder()).orElseThrow();
         return message.sender().compareTo(first) > 0;

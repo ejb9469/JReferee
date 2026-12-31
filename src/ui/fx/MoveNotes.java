@@ -5,7 +5,10 @@ import domain.Nation;
 import domain.Province;
 import game.GameMoment;
 import game.press.PressAudience;
+import game.press.PressCoverage;
+import game.press.PressHistory;
 import game.press.PressMessage;
+import game.press.PublicPress;
 import game.record.GameHistory;
 import io.Fingerprints;
 import io.json.JsonAccess;
@@ -24,7 +27,8 @@ import static io.training.SelfPlayFiles.object;
 /** Game, phase, move and chess annotations, including recorded press, for one game. */
 public final class MoveNotes {
 
-    private static final String SCHEMA = "jreferee-move-notes-v6";
+    private static final String SCHEMA = "jreferee-move-notes-v7";
+    private static final String ANNOTATED_PRESS_SCHEMA = "jreferee-move-notes-v6";
     private static final String PRESS_SCHEMA = "jreferee-move-notes-v5";
     private static final String IDENTITY_SCHEMA = "jreferee-move-notes-v4";
     private static final String GENERAL_SCHEMA = "jreferee-move-notes-v3";
@@ -99,11 +103,20 @@ public final class MoveNotes {
 
     /** Editable press with a viewer turn index and text annotations. */
     public record Press(UUID id, int turn, Nation sender, List<Nation> recipients, String text,
-                        List<PressAnnotation> annotations)
+                        List<PressAnnotation> annotations, boolean broadcast)
                 implements PressForm
     {
         public Press(UUID id, int turn, Nation sender, List<Nation> recipients, String text) {
-            this(id, turn, sender, recipients, text, List.of());
+            this(id, turn, sender, recipients, text, List.of(), false);
+        }
+
+        public Press(UUID id, int turn, Nation sender, List<Nation> recipients, String text,
+                     List<PressAnnotation> annotations) {
+            this(id, turn, sender, recipients, text, annotations, false);
+        }
+
+        public static Press broadcast(UUID id, int turn, Nation sender, String text) {
+            return new Press(id, turn, sender, List.of(Nation.values()), text, List.of(), true);
         }
 
         public Press {
@@ -111,9 +124,11 @@ public final class MoveNotes {
             Objects.requireNonNull(sender);
             recipients = List.copyOf(recipients);
             text = Objects.requireNonNull(text).strip();
-            if (turn < 0 || recipients.isEmpty() || recipients.contains(sender)
+            if (turn < 0 || recipients.isEmpty() || !broadcast && recipients.contains(sender)
                     || new HashSet<>(recipients).size() != recipients.size())
                 throw new IllegalArgumentException("Press needs a phase, a sender and distinct other recipients.");
+            if (broadcast && !Set.copyOf(recipients).equals(EnumSet.allOf(Nation.class)))
+                throw new IllegalArgumentException("Public press must address every nation.");
             if (text.isBlank() || text.length() > MAX_TEXT)
                 throw new IllegalArgumentException("Enter 1-" + MAX_TEXT + " characters for the message.");
             recipients = recipients.stream().sorted().toList();
@@ -134,7 +149,7 @@ public final class MoveNotes {
         }
 
         public Press withAnnotations(List<PressAnnotation> annotations) {
-            return new Press(id, turn, sender, recipients, text, annotations);
+            return new Press(id, turn, sender, recipients, text, annotations, broadcast);
         }
 
         /** Keeps ranges outside the changed passage and shifts those following it. */
@@ -157,7 +172,7 @@ public final class MoveNotes {
                             note.quote(), note.text(), note.color()));
                 }
             }
-            return new Press(id, turn, sender, recipients, next, kept);
+            return new Press(id, turn, sender, recipients, next, kept, broadcast);
         }
     }
 
@@ -299,6 +314,16 @@ public final class MoveNotes {
         return press(turn).stream().filter(message -> message.isVisibleTo(viewer)).toList();
     }
 
+    /** Captures manually recorded broadcasts without claiming complete source coverage. */
+    public PublicPress publicPress() {
+        Map<Nation, PressCoverage> coverage = new EnumMap<>(Nation.class);
+        for (Nation nation : Nation.values())
+            coverage.put(nation, PressCoverage.PARTIAL);
+        return new PressHistory(UUID.nameUUIDFromBytes(gameId.getBytes(StandardCharsets.UTF_8)),
+                Collections.min(moments), Collections.max(moments),
+                press.stream().map(this::toPressMessage).toList(), coverage).publicPress();
+    }
+
     /** Copies a stored viewer entry into a phase-bound message. */
     public PressMessage pressMessage(Press message) {
         Objects.requireNonNull(message, "message");
@@ -306,10 +331,15 @@ public final class MoveNotes {
         if (!press.contains(message))
             throw new IllegalArgumentException("The selected press message no longer exists.");
 
+        return toPressMessage(message);
+    }
+
+    private PressMessage toPressMessage(Press message) {
         // Viewer entries have no timestamp, subject or source-message identifier.
         // Text annotations remain with the editable document.
         return new PressMessage(message.id(), moments.get(message.turn()), Optional.empty(),
-                message.sender(), new PressAudience.Private(Set.copyOf(message.recipients())),
+                message.sender(), message.broadcast() ? new PressAudience.Broadcast()
+                        : new PressAudience.Private(Set.copyOf(message.recipients())),
                 "", message.body(), Optional.empty());
     }
 
@@ -518,7 +548,9 @@ public final class MoveNotes {
         var root = JSON.object(document, "$");
         checkGame(root);
         boolean legacy = LEGACY_SCHEMA.equals(root.get("schema"));
-        boolean general = SCHEMA.equals(root.get("schema")) || PRESS_SCHEMA.equals(root.get("schema"))
+        boolean annotatedPress = SCHEMA.equals(root.get("schema"))
+                || ANNOTATED_PRESS_SCHEMA.equals(root.get("schema"));
+        boolean general = annotatedPress || PRESS_SCHEMA.equals(root.get("schema"))
                 || IDENTITY_SCHEMA.equals(root.get("schema"))
                 || GENERAL_SCHEMA.equals(root.get("schema"));
         if (!fingerprint.equals(root.get("historySha256")))
@@ -566,7 +598,7 @@ public final class MoveNotes {
         }
         Nation loadedProtagonist = null;
         List<Press> loadedPress = new ArrayList<>();
-        if (SCHEMA.equals(root.get("schema")) || PRESS_SCHEMA.equals(root.get("schema"))) {
+        if (annotatedPress || PRESS_SCHEMA.equals(root.get("schema"))) {
             Object perspective = JSON.required(root, "protagonist", "$");
             if (perspective != null)
                 loadedProtagonist = Nation.valueOf(JSON.string(perspective, "$.protagonist"));
@@ -579,8 +611,10 @@ public final class MoveNotes {
                         JSON.array(row.get("recipients"), "press.recipients").stream()
                                 .map(nation -> Nation.valueOf(JSON.string(nation, "press.recipients[]"))).toList(),
                         JSON.string(row.get("text"), "press.text"),
-                        SCHEMA.equals(root.get("schema")) && row.containsKey("annotations")
-                                ? readPressAnnotations(row.get("annotations")) : List.of());
+                        annotatedPress && row.containsKey("annotations")
+                                ? readPressAnnotations(row.get("annotations")) : List.of(),
+                        SCHEMA.equals(root.get("schema"))
+                                && JSON.bool(JSON.required(row, "broadcast", "press"), "press.broadcast"));
                 validateTurn(message.turn());
                 if (!pressIds.add(message.id()))
                     throw new IllegalArgumentException("Duplicate press message ID.");
@@ -591,7 +625,8 @@ public final class MoveNotes {
     }
 
     private void checkGame(Map<String, Object> root) {
-        if (SCHEMA.equals(root.get("schema")) || PRESS_SCHEMA.equals(root.get("schema"))
+        if (SCHEMA.equals(root.get("schema")) || ANNOTATED_PRESS_SCHEMA.equals(root.get("schema"))
+                || PRESS_SCHEMA.equals(root.get("schema"))
                 || IDENTITY_SCHEMA.equals(root.get("schema"))) {
             if (!gameId.equals(JSON.string(root.get("gameId"), "$.gameId")))
                 throw new IllegalArgumentException("These annotations belong to another game.");
@@ -605,10 +640,13 @@ public final class MoveNotes {
 
     Map<String, Object> encode() {
         // Retain the older representation for unannotated press and existing draft-save baselines.
-        String schema = press.stream().anyMatch(message -> !message.annotations().isEmpty()) ? SCHEMA : PRESS_SCHEMA;
+        String schema = press.stream().anyMatch(Press::broadcast) ? SCHEMA
+                : press.stream().anyMatch(message -> !message.annotations().isEmpty())
+                    ? ANNOTATED_PRESS_SCHEMA : PRESS_SCHEMA;
         var result = object("schema", schema, "gameId", gameId, "historySha256", fingerprint,
-                "protagonist", protagonist == null ? null : protagonist.name(), "press", pressState());
+                "protagonist", protagonist == null ? null : protagonist.name());
         result.putAll(contentState());
+        result.put("press", pressState(SCHEMA.equals(schema)));
         return result;
     }
 
@@ -626,15 +664,17 @@ public final class MoveNotes {
         if (protagonist != null)
             result.put("protagonist", protagonist.name());
         if (!press.isEmpty())
-            result.put("press", pressState());
+            result.put("press", pressState(false));
         return result;
     }
 
-    private List<Map<String, Object>> pressState() {
+    private List<Map<String, Object>> pressState(boolean includeAudience) {
         return press.stream().map(message -> {
             var state = object("id", message.id().toString(), "turn", message.turn(),
                     "sender", message.sender().name(),
                     "recipients", message.recipients().stream().map(Enum::name).toList(), "text", message.text());
+            if (includeAudience || message.broadcast())
+                state.put("broadcast", message.broadcast());
             if (!message.annotations().isEmpty())
                 state.put("annotations", message.annotations().stream().map(note -> {
                     var annotation = object("id", note.id().toString(), "start", note.start(), "end", note.end(),

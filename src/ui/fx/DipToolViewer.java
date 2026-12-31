@@ -186,6 +186,7 @@ public final class DipToolViewer extends Application {
     private DiplomacyMap map;
     private MoveAnnotations annotations;
     private PressPane press;
+    private PressPane publicPress;
     private DocumentDialogs documentFiles;
     private TreeItem<Entry> current;
     private Province selectedProvince;
@@ -233,6 +234,8 @@ public final class DipToolViewer extends Application {
         });
         press = new PressPane(busy, this::pause, documentFiles,
                 document -> documentChanged(document, "Edit press"));
+        publicPress = new PressPane(busy, this::pause, documentFiles,
+                document -> documentChanged(document, "Edit public press"), true);
         annotations.setOnNotesChanged(document -> documentChanged(document, "Edit notes"));
         map.setOnOrderContextMenu((submitted, event) -> {
             if (current == null || busy.get())
@@ -587,9 +590,13 @@ public final class DipToolViewer extends Application {
         pressTab.setId("press-tab");
         pressTab.textProperty().bind(press.tabTitleProperty());
         pressTab.disableProperty().bind(busy);
+        Tab publicPressTab = new Tab("Public Press", publicPress);
+        publicPressTab.setId("public-press-tab");
+        publicPressTab.textProperty().bind(publicPress.tabTitleProperty());
+        publicPressTab.disableProperty().bind(busy);
         details = new TabPane(new Tab("Orders", orderText.scrollPane()), new Tab("Order list", orderList),
                 annotationsTab,
-                new Tab("Position", positionSummary), pressTab);
+                new Tab("Position", positionSummary), pressTab, publicPressTab);
         details.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         vertical = new SplitPane(mapHost, details);
         vertical.setOrientation(Orientation.VERTICAL);
@@ -1122,6 +1129,7 @@ public final class DipToolViewer extends Application {
         orders.setPlaceholder(new Label("No game open."));
         annotations.clear();
         press.clear();
+        publicPress.clear();
         map.clear();
         orderText.setText("");
         positionSummary.clear();
@@ -1506,6 +1514,7 @@ public final class DipToolViewer extends Application {
         tree.refresh();
         annotations.documentSaved(document);
         press.documentChanged(document);
+        publicPress.documentChanged(document);
         if (activeDocument() == document || phaseDocument() == document) {
             stage.setTitle("JReferee - " + new GameEntry(activeDocument()).label() + "  /  " + turnLabel(position())
                     + (phaseDocument() == activeDocument() ? "" : " [order draft]"));
@@ -2189,6 +2198,7 @@ public final class DipToolViewer extends Application {
         map.show(position);
         annotations.show(phaseDocument(), phase.index());
         press.show(phaseDocument(), phase.index(), turnLabel(position));
+        publicPress.show(phaseDocument(), phase.index(), turnLabel(position));
         refreshSandboxInput();
         orders.setPlaceholder(new Label(position.ordersKnown()
                 ? "No submitted orders." : "Orders are unavailable for this position."));

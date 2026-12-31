@@ -84,6 +84,7 @@ public final class ViewerUndoSelfCheck {
             verifyTransientText(source);
             verifyNotes(source);
             verifyPress(source);
+            verifyPublicPress(source);
             adjudicate();
             fx(() -> {
                 check(source.history().positions().size() == 2, "Adjudication fixture did not advance");
@@ -94,7 +95,14 @@ public final class ViewerUndoSelfCheck {
                 key(KeyCode.Y, false);
                 check(source.history().positions().size() == 2 && session().turn(source) == 1,
                         "Redo adjudication did not restore the continuing phase");
+                TabPane tabs = field("details", TabPane.class);
+                tabs.getSelectionModel().select(tabs.getTabs().stream()
+                        .filter(tab -> "public-press-tab".equals(tab.getId())).findFirst().orElseThrow());
+                stage.getScene().getRoot().applyCss();
+                stage.getScene().getRoot().layout();
+                check(publicMessages().getItems().isEmpty(), "Advancing retained the previous phase's broadcasts");
                 select(source, 0);
+                check(publicMessages().getItems().size() == 1, "Returning to a phase lost its broadcasts");
                 input(Province.Par); input(Province.Par);
                 return null;
             });
@@ -236,7 +244,9 @@ public final class ViewerUndoSelfCheck {
 
     private static void verifyPress(EditableGameDocument source) throws Exception {
         fx(() -> {
-            field("details", TabPane.class).getSelectionModel().selectLast();
+            TabPane tabs = field("details", TabPane.class);
+            tabs.getSelectionModel().select(tabs.getTabs().stream()
+                    .filter(tab -> "press-tab".equals(tab.getId())).findFirst().orElseThrow());
             return null;
         });
         Platform.runLater(() -> button("press-new-thread").fire());
@@ -272,6 +282,123 @@ public final class ViewerUndoSelfCheck {
                     "Redo failed to rebuild conversation threads");
             return null;
         });
+    }
+
+    private static void verifyPublicPress(EditableGameDocument source) throws Exception {
+        fx(() -> {
+            TabPane tabs = field("details", TabPane.class);
+            int index = tabs.getTabs().indexOf(tabs.getTabs().stream()
+                    .filter(tab -> "press-tab".equals(tab.getId())).findFirst().orElseThrow());
+            check("public-press-tab".equals(tabs.getTabs().get(index + 1).getId()),
+                    "Public Press is not next to Press");
+            tabs.getSelectionModel().select(index + 1);
+            stage.getScene().getRoot().applyCss();
+            stage.getScene().getRoot().layout();
+            check(publicMessages().getItems().isEmpty()
+                            && stage.getScene().lookup("#public-press-threads") == null
+                            && stage.getScene().lookup("#public-press-protagonist") == null
+                            && stage.getScene().lookup("#public-press-summary") == null,
+                    "Public Press leaked private messages or displayed unnecessary controls");
+            return null;
+        });
+        Platform.runLater(() -> button("public-press-add").fire());
+        await(() -> dialog() != null ? stage : null);
+        fx(() -> {
+            check(dialog().lookup("#public-press-to-russia") == null
+                            && dialog().lookup("#public-press-addressing") == null,
+                    "Broadcast editor requires private recipients");
+            ((Button) dialog().lookupButton(ButtonType.OK)).fire();
+            check(!((Label) dialog().lookup("#public-press-error")).getText().isBlank(),
+                    "Invalid broadcast closed without an error");
+            @SuppressWarnings("unchecked")
+            ComboBox<Nation> sender = (ComboBox<Nation>) dialog().lookup("#public-press-sender");
+            sender.setValue(Nation.FRANCE);
+            ((TextArea) dialog().lookup("#public-press-text")).setText("Public message.");
+            ((Button) dialog().lookupButton(ButtonType.OK)).fire();
+            return null;
+        });
+        await(() -> dialog() == null ? stage : null);
+        fx(() -> {
+            check(publicMessages().getItems().size() == 1 && publicMessages().getItems().getFirst().broadcast()
+                            && source.annotations().publicPress().messages().size() == 1,
+                    "Adding public press failed to record a broadcast");
+            field("map", DiplomacyMap.class).requestFocus();
+            key(KeyCode.Z, false);
+            check(publicMessages().getItems().isEmpty() && source.annotations().press(0).size() == 1,
+                    "Undo public press removed the private exchange");
+            key(KeyCode.Y, false);
+            check(publicMessages().getItems().size() == 1, "Redo did not refresh public press");
+            publicMessages().getSelectionModel().selectFirst();
+            return null;
+        });
+        Platform.runLater(() -> button("public-press-edit").fire());
+        await(() -> dialog() != null ? stage : null);
+        fx(() -> {
+            ((TextArea) dialog().lookup("#public-press-text")).setText("Revised public message.");
+            ((Button) dialog().lookupButton(ButtonType.OK)).fire();
+            return null;
+        });
+        await(() -> dialog() == null ? stage : null);
+        Platform.runLater(() -> {
+            try {
+                PressPane pane = field("publicPress", PressPane.class);
+                var edit = PressPane.class.getDeclaredMethod("editAnnotation",
+                        MoveNotes.Press.class, int.class, int.class, MoveNotes.PressAnnotation.class);
+                edit.setAccessible(true);
+                edit.invoke(pane, publicMessages().getItems().getFirst(), 0, 7, null);
+            } catch (Exception exception) {
+                throw new RuntimeException(exception);
+            }
+        });
+        await(() -> dialog() != null ? stage : null);
+        fx(() -> {
+            ((TextArea) dialog().lookup("#public-press-annotation-text")).setText("Public annotation");
+            @SuppressWarnings("unchecked")
+            ComboBox<MoveNotes.PressColor> color =
+                    (ComboBox<MoveNotes.PressColor>) dialog().lookup("#public-press-annotation-color");
+            color.setValue(MoveNotes.PressColor.VIOLET);
+            ((Button) dialog().lookupButton(ButtonType.OK)).fire();
+            return null;
+        });
+        await(() -> dialog() == null ? stage : null);
+        fx(() -> {
+            var message = publicMessages().getItems().getFirst();
+            check(message.text().equals("Revised public message.") && message.broadcast()
+                            && message.annotations().getFirst().color() == MoveNotes.PressColor.VIOLET,
+                    "Public press edit or annotation lost the broadcast audience or color");
+            field("map", DiplomacyMap.class).requestFocus();
+            key(KeyCode.Z, false);
+            check(publicMessages().getItems().getFirst().annotations().isEmpty(),
+                    "Undo public annotation failed");
+            key(KeyCode.Y, false);
+            check(publicMessages().getItems().getFirst().annotations().size() == 1,
+                    "Redo public annotation failed");
+            publicMessages().getSelectionModel().selectFirst();
+            return null;
+        });
+        Platform.runLater(() -> button("public-press-delete").fire());
+        confirm(ButtonType.YES);
+        fx(() -> {
+            check(publicMessages().getItems().isEmpty() && source.annotations().press(0).size() == 1,
+                    "Deleting a broadcast affected private press");
+            field("map", DiplomacyMap.class).requestFocus();
+            key(KeyCode.Z, false);
+            check(publicMessages().getItems().getFirst().annotations().size() == 1,
+                    "Undo delete did not restore the annotated broadcast");
+            TabPane tabs = field("details", TabPane.class);
+            tabs.getSelectionModel().select(tabs.getTabs().stream()
+                    .filter(tab -> "press-tab".equals(tab.getId())).findFirst().orElseThrow());
+            stage.getScene().getRoot().applyCss();
+            stage.getScene().getRoot().layout();
+            check(((ListView<?>) stage.getScene().lookup("#press-messages")).getItems().size() == 1,
+                    "A broadcast appeared in private Press");
+            return null;
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    private static ListView<MoveNotes.Press> publicMessages() {
+        return (ListView<MoveNotes.Press>) stage.getScene().lookup("#public-press-messages");
     }
 
     private static void verifyPackages(EditableGameDocument source, EditableGameDocument branch) throws Exception {

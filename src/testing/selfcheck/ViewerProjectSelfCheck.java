@@ -51,6 +51,8 @@ public final class ViewerProjectSelfCheck {
         sandbox.annotations().setProtagonist(Nation.FRANCE);
         sandbox.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 0, Nation.RUSSIA,
                 List.of(Nation.FRANCE), "An opening proposal."));
+        sandbox.annotations().putPress(MoveNotes.Press.broadcast(UUID.randomUUID(), 0, Nation.GERMANY,
+                "An opening broadcast."));
         sandbox.annotationFile().save(root.resolve("source.notes.json"));
         sandbox.adjudicate();
         sandbox.adjudicate();
@@ -68,6 +70,8 @@ public final class ViewerProjectSelfCheck {
         recorded.annotations().setProtagonist(Nation.RUSSIA);
         recorded.annotations().putPress(new MoveNotes.Press(UUID.randomUUID(), 1, Nation.ENGLAND,
                 List.of(Nation.RUSSIA), "A recorded autumn exchange."));
+        recorded.annotations().putPress(MoveNotes.Press.broadcast(UUID.randomUUID(), 1, Nation.ITALY,
+                "An autumn broadcast."));
         recorded.save(notes);
         String notesBefore = Files.readString(notes);
         recorded.annotations().setGameNote("Unsaved notes");
