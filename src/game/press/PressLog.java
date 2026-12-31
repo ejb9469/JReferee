@@ -68,7 +68,7 @@ public final class PressLog {
 
     /** Captures press through the session's current phase. */
     public PressHistory snapshot(GameMoment currentPhase) {
-        Objects.requireNonNull(currentPhase, "currentPhase");
+        currentPhase = Objects.requireNonNull(currentPhase, "currentPhase").gameMoment();
         if (currentPhase.compareTo(this.recordedThrough) < 0)
             throw new IllegalArgumentException("Capture precedes the recorded phase");
 
