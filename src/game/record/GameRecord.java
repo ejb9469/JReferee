@@ -3,14 +3,17 @@ package game.record;
 import domain.Nation;
 import game.BoardState;
 import game.GameMoment;
+import game.press.PressCoverage;
+import game.press.PressHistory;
 import game.press.PressMessage;
+import game.press.PublicPress;
 
 import java.util.ArrayList;
-import java.util.HashSet;
+import java.util.EnumMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
-import java.util.Set;
 import java.util.UUID;
 
 /**
@@ -34,7 +37,7 @@ public record GameRecord(
         GameMoment initialMoment,
         BoardState initialBoard,
         List<ResolvedPhaseRecord> resolvedPhases,
-        List<PressMessage> pressMessages
+        PressHistory pressHistory
 ) {
 
     public GameRecord {
@@ -45,11 +48,13 @@ public record GameRecord(
         if (rulesetId.isBlank())
             throw new IllegalArgumentException("rulesetId must not be blank");
 
-        Objects.requireNonNull(initialMoment, "initialMoment");
+        initialMoment = Objects.requireNonNull(initialMoment, "initialMoment").gameMoment();
         Objects.requireNonNull(initialBoard, "initialBoard");
 
         resolvedPhases = List.copyOf(Objects.requireNonNull(resolvedPhases, "resolvedPhases"));
-        pressMessages = List.copyOf(Objects.requireNonNull(pressMessages, "pressMessages"));
+        Objects.requireNonNull(pressHistory, "pressHistory");
+        if (!id.equals(pressHistory.gameId()) || !initialMoment.equals(pressHistory.recordingStart()))
+            throw new IllegalArgumentException("Press identity differs from the game record");
 
         verifyPhaseTimeline(
                 initialMoment,
@@ -57,11 +62,32 @@ public record GameRecord(
                 resolvedPhases
         );
 
-        verifyPressTimeline(
-                initialMoment,
-                pressMessages
-        );
+        if (!resolvedPhases.isEmpty()
+                && pressHistory.capturedPhase().comparePhaseTo(resolvedPhases.getLast().gameMoment()) < 0)
+            throw new IllegalArgumentException("Press capture precedes the recorded phases");
 
+    }
+
+    /** Accepts older records that carry messages without coverage metadata. */
+    public GameRecord(
+            UUID id,
+            String rulesetId,
+            GameMoment initialMoment,
+            BoardState initialBoard,
+            List<ResolvedPhaseRecord> resolvedPhases,
+            List<PressMessage> pressMessages
+    ) {
+        this(id, rulesetId, initialMoment, initialBoard, resolvedPhases,
+                legacyPress(id, initialMoment, resolvedPhases, pressMessages));
+    }
+
+    public List<PressMessage> pressMessages() {
+        return this.pressHistory.messages();
+    }
+
+    /** Returns the archive's broadcast ledger. */
+    public PublicPress publicPress() {
+        return this.pressHistory.publicPress();
     }
 
     /**
@@ -92,7 +118,7 @@ public record GameRecord(
         Objects.requireNonNull(gameMoment, "gameMoment");
 
         for (ResolvedPhaseRecord phase : resolvedPhases)
-            if (phase.gameMoment().equals(gameMoment))
+            if (phase.gameMoment().samePhaseAs(gameMoment))
                 return Optional.of(phase);
 
         return Optional.empty();
@@ -109,8 +135,8 @@ public record GameRecord(
 
         List<PressMessage> matching = new ArrayList<>();
 
-        for (PressMessage message : pressMessages)
-            if (message.moment().gameMoment().equals(gameMoment))
+        for (PressMessage message : pressMessages())
+            if (message.moment().samePhaseAs(gameMoment))
                 matching.add(message);
 
         return List.copyOf(matching);
@@ -124,13 +150,7 @@ public record GameRecord(
 
         Objects.requireNonNull(nation, "nation");
 
-        List<PressMessage> visible = new ArrayList<>();
-
-        for (PressMessage message : pressMessages)
-            if (message.isVisibleTo(nation))
-                visible.add(message);
-
-        return List.copyOf(visible);
+        return this.pressHistory.viewFor(nation).messages();
 
     }
 
@@ -163,18 +183,34 @@ public record GameRecord(
 
     }
 
-    private static void verifyPressTimeline(GameMoment initialMoment,
-                                            List<PressMessage> pressMessages) {
+    private static PressHistory legacyPress(
+            UUID id,
+            GameMoment initialMoment,
+            List<ResolvedPhaseRecord> phases,
+            List<PressMessage> messages
+    ) {
+        GameMoment captured = Objects.requireNonNull(initialMoment, "initialMoment").gameMoment();
+        Objects.requireNonNull(phases, "resolvedPhases");
+        Objects.requireNonNull(messages, "pressMessages");
+        Map<Nation, PressCoverage> coverage = new EnumMap<>(Nation.class);
+        for (Nation nation : Nation.values())
+            coverage.put(nation, PressCoverage.UNAVAILABLE);
 
-        Set<UUID> messageIds = new HashSet<>();
-
-        for (PressMessage message : pressMessages) {
-            if (!messageIds.add(message.id()))
-                throw new IllegalArgumentException("Duplicate press message ID: " + message.id());
-            if ( (message.moment().gameMoment()).compareTo(initialMoment) < 0 )
-                throw new IllegalArgumentException("Press cannot precede initialMoment");
+        for (ResolvedPhaseRecord phase : phases) {
+            if (phase.gameMoment().compareTo(captured) > 0)
+                captured = phase.gameMoment();
+        }
+        for (PressMessage message : messages) {
+            if (message.phase().compareTo(captured) > 0)
+                captured = message.phase();
+            for (Nation nation : Nation.values()) {
+                if (message.isVisibleTo(nation))
+                    coverage.put(nation, PressCoverage.PARTIAL);
+            }
         }
 
+        // A bare message list cannot establish transcript completeness.
+        return new PressHistory(id, initialMoment, captured, messages, coverage);
     }
 
 }

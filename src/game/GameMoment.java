@@ -9,7 +9,7 @@ import java.util.Optional;
 
 /** Immutable year and phase, with optional timing supplied by a subclass (`TimedGameMoment`). */
 public sealed class GameMoment implements Comparable<GameMoment>
-        permits TimedGameMoment {
+        permits TimedGameMoment {  // may be un-sealed in the future
 
     private final int year;
     private final GamePhase gamePhase;

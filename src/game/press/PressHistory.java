@@ -17,8 +17,9 @@ public record PressHistory(
 
     public PressHistory {
         Objects.requireNonNull(gameId, "gameId");
-        Objects.requireNonNull(recordingStart, "recordingStart");
-        Objects.requireNonNull(capturedPhase, "capturedPhase");
+        // Interval bounds identify phases; message moments retain their own timestamps.
+        recordingStart = Objects.requireNonNull(recordingStart, "recordingStart").gameMoment();
+        capturedPhase = Objects.requireNonNull(capturedPhase, "capturedPhase").gameMoment();
 
         if (capturedPhase.compareTo(recordingStart) < 0)
             throw new IllegalArgumentException("Capture precedes the recording interval");
@@ -54,10 +55,15 @@ public record PressHistory(
     }
 
 
+    /** Captures all recorded broadcasts through this history's cutoff. */
+    public PublicPress publicPress() {
+        return ( new PublicPress(this) );
+    }
+
     /** Captures the messages available to one power. */
     public PressView viewFor(Nation nation) {
         // The session authorizes this perspective before handing the view to a caller.
-        return new PressView(this, Objects.requireNonNull(nation, "nation"));
+        return ( new PressView(this, Objects.requireNonNull(nation, "nation")) );
     }
 
 }

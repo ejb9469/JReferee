@@ -9,8 +9,7 @@ import java.util.UUID;
 
 
 /** Immutable press captured at a particular point in a game. */
-public sealed interface PressTranscript
-        permits PressHistory, PressView {
+public interface PressTranscript {
 
     UUID gameId();
 
@@ -23,7 +22,7 @@ public sealed interface PressTranscript
 
     /** Returns this transcript's messages for one recorded phase. */
     default List<PressMessage> at(GameMoment phase) {
-        Objects.requireNonNull(phase, "phase");
+        phase = Objects.requireNonNull(phase, "phase").gameMoment();
 
         // An out-of-range phase has no coverage in this transcript.
         if (phase.compareTo(recordingStart()) < 0
@@ -36,7 +35,7 @@ public sealed interface PressTranscript
                 matching.add(message);
         }
 
-        return List.copyOf(matching);
+        return ( List.copyOf(matching) );
     }
 
 }

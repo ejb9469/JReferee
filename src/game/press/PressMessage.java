@@ -15,19 +15,17 @@ import java.util.UUID;
 /** Immutable, attributed press for one game phase. */
 public record PressMessage(
         UUID id,
-        GameMoment phase,
-        Optional<Instant> sentAt,
+        GameMoment moment,
         Nation sender,
         PressAudience audience,
         String subject,
         String body,
         Optional<PressSource> source
-) implements PressForm {
+) implements PressForm, Comparable<PressMessage> {
 
     public PressMessage {
         Objects.requireNonNull(id, "id");
-        Objects.requireNonNull(phase, "phase");
-        Objects.requireNonNull(sentAt, "sentAt");
+        Objects.requireNonNull(moment, "moment");
         Objects.requireNonNull(sender, "sender");
         Objects.requireNonNull(audience, "audience");
         Objects.requireNonNull(subject, "subject");
@@ -38,47 +36,81 @@ public record PressMessage(
             throw new IllegalArgumentException("Press body must not be blank");
 
         // Chat messages may have no subject. Keep source text and whitespace intact.
-        // Empty sentAt/source values preserve genuinely unavailable source metadata.
+        // An untimed moment preserves an unavailable source timestamp.
     }
 
 
     /** Constructor retained for existing Game and GameRecord callers. */
     public PressMessage(
             UUID id,
-            TimedGameMoment moment,
+            GameMoment moment,
             Nation sender,
             Set<Nation> recipients,
             String subject,
             String body
     ) {
-        this(id,
-                Objects.requireNonNull(moment, "moment").gameMoment(),
-                Optional.of(moment.instant()),
-                sender,
-                new PressAudience.Private(recipients),
-                subject,
-                body,
-                Optional.empty());
+        this(id, moment, sender, new PressAudience.Private(recipients),
+                subject, body, Optional.empty());
 
         // Preserve the subject requirement of the original constructor.
         if (subject.isBlank())
             throw new IllegalArgumentException("Press subject must not be blank");
     }
 
+    /** Accepts the earlier split phase/timestamp representation. */
+    public PressMessage(
+            UUID id,
+            GameMoment phase,
+            Optional<Instant> sentAt,
+            Nation sender,
+            PressAudience audience,
+            String subject,
+            String body,
+            Optional<PressSource> source
+    ) {
+        this(id, timedMoment(phase, sentAt), sender, audience, subject, body, source);
+    }
+
+    public GameMoment phase() {
+        return this.moment.gameMoment();
+    }
+
+    public Optional<Instant> sentAt() {
+        return this.moment.timestamp();
+    }
 
     @Override
     public Set<Nation> recipients() {
         return this.audience.recipients();
     }
 
-    /** @deprecated Use phase() and sentAt() when reading imported press. */
-    @Deprecated
-    public TimedGameMoment moment() {
-        // Legacy callers require a timestamp; missing timestamps must stay explicit.
-        Instant instant = this.sentAt.orElseThrow(
-                () -> new IllegalStateException("Press message has no recorded timestamp"));
+    /**
+     * Orders by game moment, then ID.
+     * Ordering is inconsistent with equals for differing versions of the same ID and moment.
+     */
+    @Override
+    public int compareTo(PressMessage other) {
+        Objects.requireNonNull(other, "other");
 
-        return new TimedGameMoment(this.phase.year(), this.phase.gamePhase(), instant);
+        int momentOrder = this.moment.compareTo(other.moment);
+        if (momentOrder != 0)
+            return momentOrder;
+
+        // Keep distinct messages with equal or unavailable timestamps in sorted collections.
+        return this.id.compareTo(other.id);
+    }
+
+    private static GameMoment timedMoment(GameMoment phase, Optional<Instant> sentAt) {
+        Objects.requireNonNull(phase, "phase");
+        Objects.requireNonNull(sentAt, "sentAt");
+
+        // Do not discard a timestamp already carried by the supplied phase.
+        if (sentAt.isEmpty())
+            return phase;
+        if (phase.timestamp().isPresent() && !phase.timestamp().equals(sentAt))
+            throw new IllegalArgumentException("Press timestamps disagree");
+
+        return ( new TimedGameMoment(phase, sentAt.orElseThrow()) );
     }
 
 }
