@@ -327,9 +327,11 @@ def round_directory(run, round_number):
     return directory
 
 
-def collect(run, plan, settings, round_number):
+def collect(run, plan, settings, round_number, collector=None):
     from .data import GameTargets
 
+    require(collector is not None or not (Path(run) / "remote-execution.json").exists(),
+            "This campaign uses remote collection; run its frozen training/remote.py with the worker config")
     parent, parent_meta = snapshot_path(run, round_number - 1)
     directory = round_directory(run, round_number)
     jobs = plan["rounds"][round_number - 1]["games"]
@@ -341,10 +343,14 @@ def collect(run, plan, settings, round_number):
         if marker is not None:
             targets = GameTargets(marker.parent, expected)
         else:
-            work = attempt(container)
-            write_json(work / "request.json", expected)
-            process(java_command(run, plan) + ["_app.LearningGameApp", work / "request.json", work / "cache"],
-                    work / "process.log", run, f"ROUND {round_number} {game['split']} {game['seed']}", stop)
+            label = f"ROUND {round_number} {game['split']} {game['seed']}"
+            if collector is None:
+                work = attempt(container)
+                write_json(work / "request.json", expected)
+                process(java_command(run, plan) + ["_app.LearningGameApp", work / "request.json", work / "cache"],
+                        work / "process.log", run, label, stop)
+            else:
+                work = collector.collect_game(container, expected, label, stop)
             targets = GameTargets(work / "cache", expected)
             publish(container, work / "cache/manifest.json")
         return {"seed": game["seed"], "split": game["split"],
@@ -352,7 +358,7 @@ def collect(run, plan, settings, round_number):
 
     print(f"[COLLECT] Round {round_number}; {settings.train_games} TRAIN and "
           f"{settings.validation_games} preassigned VALIDATION games", flush=True)
-    games = parallel(jobs, settings.workers, job)
+    games = parallel(jobs, settings.workers if collector is None else collector.parallelism, job)
     report = {
         "schema": SCHEMA, "complete": True, "round": round_number,
         "protocol_sha256": receipt(Path(run) / "protocol.json")["sha256"],
@@ -455,19 +461,23 @@ def status(run, plan=None):
     }
 
 
-def execute(run, stage="run"):
+def execute(run, stage="run", *, collector=None):
     run = Path(run).absolute()
     require(run.is_dir(), "Learning run does not exist")
     with locked(run / ".run.lock"):
         try:
             plan, settings = load(run)
             initial_snapshot(run, plan, settings)
+            prepared = False
             for number in range(1, settings.rounds + 1):
                 if completed(run / "snapshots" / f"{number:04d}"):
                     snapshot_path(run, number)
                     continue
                 if stage != "fit":
-                    collect(run, plan, settings, number)
+                    if collector is not None and not prepared:
+                        collector.prepare(run, plan)
+                        prepared = True
+                    collect(run, plan, settings, number, collector)
                 if stage == "collect":
                     break
                 fit_round(run, plan, settings, number)

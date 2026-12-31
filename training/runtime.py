@@ -13,6 +13,7 @@ from .artifacts import receipt, write_json
 
 SOURCES = (
     "_app/LearningGameApp.java", "_app/LearningMatchApp.java",
+    "_app/RemoteLearningApp.java",
     "_app/CatalogFingerprintApp.java", "_app/WebDiplomacyReplayApp.java",
     "_app/TrainingSourcePilotApp.java", "parsing/webdiplomacy/WebDiplomacyAdapter.java",
     "io/training/MovementFingerprints.java", "io/training/BootstrapDataset.java",

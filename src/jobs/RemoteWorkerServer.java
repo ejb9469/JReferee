@@ -8,10 +8,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicReference;
 
-/**
- * Receiving-machine service. Only explicitly registered task types can execute.
- * Closing stops connections, requests cancellation and waits for worker cleanup.
- */
+/** Bounded receiving service for explicitly registered, trusted task types. */
 public final class RemoteWorkerServer implements AutoCloseable {
 
     private static final System.Logger LOG = System.getLogger(RemoteWorkerServer.class.getName());
@@ -25,6 +22,7 @@ public final class RemoteWorkerServer implements AutoCloseable {
     private final ThreadLocal<Boolean> executing = new ThreadLocal<>();
     private final Semaphore capacity;
     private final long timeoutNanos;
+    private final CountDownLatch terminated = new CountDownLatch(1);
     private volatile boolean closed;
     private boolean started;
 
@@ -212,18 +210,38 @@ public final class RemoteWorkerServer implements AutoCloseable {
     public void close() {
         if (Boolean.TRUE.equals(executing.get()))
             throw new IllegalStateException("A worker cannot close its own server");
+        boolean owner;
         synchronized (this) {
-            if (closed)
-                return;
-            closed = true;
-            closeSocket(listener);
-            sockets.forEach(RemoteWorkerServer::closeSocket);
-            connections.shutdown();
+            owner = !closed;
+            if (owner) {
+                closed = true;
+                closeSocket(listener);
+                sockets.forEach(RemoteWorkerServer::closeSocket);
+                connections.shutdown();
+            }
         }
-        connections.close();
-        deadlines.shutdownNow();
-        deadlines.close();
-        workforce.close();
+        if (owner) {
+            try {
+                connections.close();
+                deadlines.shutdownNow();
+                deadlines.close();
+                workforce.close();
+            } finally {
+                terminated.countDown();
+            }
+        } else {
+            boolean interrupted = false;
+            for (;;) {
+                try {
+                    terminated.await();
+                    break;
+                } catch (InterruptedException exception) {
+                    interrupted = true;
+                }
+            }
+            if (interrupted)
+                Thread.currentThread().interrupt();
+        }
     }
 
 }
