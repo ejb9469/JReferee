@@ -106,7 +106,7 @@ public final class DipToolViewer extends Application {
         @Override public String label() {
             return document.title() + (document instanceof EditableGameDocument
                     ? (document.dirty() ? " *" : "")
-                        + (document.branchOrigin().isPresent() ? " [branch]" : " [sandbox]") : "");
+                    + (document.branchOrigin().isPresent() ? " [branch]" : " [sandbox]") : "");
         }
         @Override public String toString() { return label(); }
     }
@@ -143,7 +143,6 @@ public final class DipToolViewer extends Application {
     private final TableView<GameHistory.Submission> orders = new TableView<>();
     private final DiplomacyText positionText = new DiplomacyText();
     private final DiplomacyText orderText = new DiplomacyText();
-    private final DiplomacyText inspector = new DiplomacyText();
     private final Label status = new Label();
     private final Label unavailable = new Label();
     private final Button first = button("|<", () -> go(firstIndex()));
@@ -218,7 +217,7 @@ public final class DipToolViewer extends Application {
     public void start(Stage stage) {
         this.stage = stage;
         try {
-            map = new DiplomacyMap(this::inspect, this::selectMapOrders);
+            map = new DiplomacyMap(this::selectProvince, this::selectMapOrders);
         } catch (IOException exception) {
             failure("Unable to open the map", exception);
             Platform.exit();
@@ -231,8 +230,6 @@ public final class DipToolViewer extends Application {
             map.showAnnotations(symbols, annotations.textAnnotations());
             orders.refresh();
             refreshMoveText();
-            if (selectedProvince != null)
-                inspect(selectedProvince);
         });
         press = new PressLedger(busy, this::pause, documentFiles,
                 document -> documentChanged(document, "Edit press"));
@@ -263,7 +260,7 @@ public final class DipToolViewer extends Application {
             if (sandbox == null || busy.get() || !enterOrders.isSelected()
                     || event.isControlDown() || event.isMetaDown() || event.isAltDown()
                     || !Set.of(KeyCode.S, KeyCode.C, KeyCode.ESCAPE, KeyCode.DELETE, KeyCode.BACK_SPACE)
-                        .contains(event.getCode()))
+                    .contains(event.getCode()))
                 return;
             try {
                 switch (event.getCode()) {
@@ -358,7 +355,7 @@ public final class DipToolViewer extends Application {
                 setGraphic(empty || getTreeItem() == null ? null : getTreeItem().getGraphic());
                 setTooltip(!empty && entry instanceof GameEntry game
                         ? game.document().branchOrigin().map(origin -> new Tooltip(branchDescription(origin)))
-                            .orElse(null) : null);
+                        .orElse(null) : null);
                 setContextMenu(empty || entry == null ? null : entry instanceof PackageEntry ? packages
                         : entry instanceof ArchiveEntry || gameItem(getTreeItem()) != null ? menu : null);
             }
@@ -566,7 +563,6 @@ public final class DipToolViewer extends Application {
             alert.showAndWait();
         });
 
-        inspector.setText("Select a province or an order.");
         tree.setMinWidth(190);
         catalogPane = catalogPane();
         sidebar.setOrientation(Orientation.VERTICAL);
@@ -579,7 +575,6 @@ public final class DipToolViewer extends Application {
         StackPane mapHost = new StackPane(scroll, unavailable);
         orderText.setId("order-text");
         positionText.setId("position-text");
-        inspector.setId("province-text");
         VBox orderList = new VBox(5, orders, annotations.symbolButtons(), annotations.addButton());
         VBox.setVgrow(orders, Priority.ALWAYS);
         Tab annotationsTab = new Tab("My annotations", annotations);
@@ -591,8 +586,7 @@ public final class DipToolViewer extends Application {
         pressTab.disableProperty().bind(busy);
         details = new TabPane(new Tab("Orders", orderText.scrollPane()), new Tab("Order list", orderList),
                 annotationsTab,
-                new Tab("Position", positionText.scrollPane()),
-                new Tab("Province", inspector.scrollPane()), pressTab);
+                new Tab("Position", positionText.scrollPane()), pressTab);
         details.setTabClosingPolicy(TabPane.TabClosingPolicy.UNAVAILABLE);
         vertical = new SplitPane(mapHost, details);
         vertical.setOrientation(Orientation.VERTICAL);
@@ -923,7 +917,7 @@ public final class DipToolViewer extends Application {
         return !label.isEmpty() && label.length() <= 100
                 && label.chars().noneMatch(Character::isISOControl)
                 && rootItem.getChildren().stream().noneMatch(item -> item != except
-                        && item.getValue().label().equalsIgnoreCase(label));
+                && item.getValue().label().equalsIgnoreCase(label));
     }
 
     private Optional<String> choosePackageName(TreeItem<Entry> folder) {
@@ -1129,7 +1123,6 @@ public final class DipToolViewer extends Application {
         map.clear();
         orderText.setText("");
         positionText.setText("");
-        inspector.setText("Open a game or create a sandbox.");
         unavailable.setText("No game open\nOpen a database game, archive or sandbox, or choose New.");
         unavailable.setVisible(true);
         for (Button button : List.of(first, previous, next, last, play))
@@ -1397,7 +1390,7 @@ public final class DipToolViewer extends Application {
         dialog.setContentText("Sandbox name (1-200 characters):");
         dialog.getDialogPane().lookupButton(ButtonType.OK).disableProperty().bind(
                 Bindings.createBooleanBinding(() -> dialog.getEditor().getText().isBlank()
-                        || dialog.getEditor().getText().strip().length() > 200,
+                                || dialog.getEditor().getText().strip().length() > 200,
                         dialog.getEditor().textProperty()));
         dialog.showAndWait().ifPresent(name -> {
             String title = sandbox.title();
@@ -1427,11 +1420,11 @@ public final class DipToolViewer extends Application {
         dialog.setHeaderText("Branch from " + turnLabel(source.history().positions().get(turn))
                 + "\nThe source game and all its later phases will be preserved."
                 + (source.history().positions().get(turn).ordersKnown() ? ""
-                    : "\nSubmitted orders are unavailable; the branch will start with an empty order list."));
+                : "\nSubmitted orders are unavailable; the branch will start with an empty order list."));
         dialog.setContentText("Branch name (1-200 characters):");
         dialog.getDialogPane().lookupButton(ButtonType.OK).disableProperty().bind(
                 Bindings.createBooleanBinding(() -> dialog.getEditor().getText().isBlank()
-                        || dialog.getEditor().getText().strip().length() > 200,
+                                || dialog.getEditor().getText().strip().length() > 200,
                         dialog.getEditor().textProperty()));
         dialog.showAndWait().ifPresent(name -> background("Preparing branch",
                 () -> source.branch(name, turn), this::addSandboxDocument));
@@ -1540,9 +1533,9 @@ public final class DipToolViewer extends Application {
         sandboxHint.setText(sandbox == null ? "" : !sandboxEditable.get()
                 ? "This phase cannot be edited; its board or dislodgements are unavailable."
                 : editing ? (currentIndex() < turnCount() - 1
-                    ? "Historical draft: change orders, then adjudicate to create a branch. " : "")
-                    + (editor == sandbox && currentIndex() < turnCount() - 1 || !editor.editable()
-                        ? "Click a unit to enter its order." : editor.prompt())
+                ? "Historical draft: change orders, then adjudicate to create a branch. " : "")
+                + (editor == sandbox && currentIndex() < turnCount() - 1 || !editor.editable()
+                ? "Click a unit to enter its order." : editor.prompt())
                 : "Order entry is off. Select units or order rows to attach annotations.");
     }
 
@@ -1695,8 +1688,8 @@ public final class DipToolViewer extends Application {
             EditableGameDocument editor = prepareSandboxEdit();
             Alert confirm = new Alert(Alert.AlertType.CONFIRMATION,
                     editor.adjudicationSummary() + (branching
-                        ? "\n\nThis will create a new branch beneath the source phase. The original timeline is preserved."
-                        : "\n\nThis will continue the current sandbox. The resolved phase remains available for review."),
+                            ? "\n\nThis will create a new branch beneath the source phase. The original timeline is preserved."
+                            : "\n\nThis will continue the current sandbox. The resolved phase remains available for review."),
                     ButtonType.OK, ButtonType.CANCEL);
             confirm.initOwner(stage);
             confirm.setHeaderText("Adjudicate " + turnLabel(editor.position()) + "?");
@@ -2208,8 +2201,6 @@ public final class DipToolViewer extends Application {
         last.setDisable(currentIndex() == turnCount() - 1);
         play.setDisable(turnCount() - firstIndex() < 2);
         updateStatus();
-        if (selectedProvince != null)
-            inspect(selectedProvince);
         editHistory.endGroup();
         rememberEditView();
     }
@@ -2278,7 +2269,7 @@ public final class DipToolViewer extends Application {
         Boolean successful = result.successful();
         String verdict = successful == null
                 ? (position.status().equals("ARCHIVED") || position.status().contains(TrainingReplayLibrary.STATUS)
-                        ? "NOTE" : "UNREPORTED")
+                ? "NOTE" : "UNREPORTED")
                 : successful ? "SUCCESS" : "FAILED";
         return verdict + " - " + Objects.toString(result.reason(), "No reason supplied")
                 .replace("\r\n", "\n").replace('\r', '\n');
@@ -2325,39 +2316,10 @@ public final class DipToolViewer extends Application {
         }
     }
 
-    private void inspect(Province province) {
+    private void selectProvince(Province province) {
         selectedProvince = Province.canonical(province);
-        if (current == null)
-            return;
-        var position = position();
-        StringBuilder text = new StringBuilder(selectedProvince.fullName)
-                .append(" (").append(selectedProvince).append(")\n");
-        if (position.board() == null) {
-            inspector.setText(text + "\nBoard unavailable: " + position.boardError());
-            return;
-        }
-        if (selectedProvince.supplyCenter) {
-            boolean known = position.reportedCenters() == null
-                    || position.reportedCenters().contains(selectedProvince);
-            text.append("Supply center: ").append(known
-                    ? position.board().ownerOf(selectedProvince) == null ? "neutral"
-                    : DiplomacyText.countryName(position.board().ownerOf(selectedProvince))
-                    : "ownership unavailable").append("\n");
-        }
-        position.board().locations().forEach((unit, location) -> {
-            if (Province.canonical(location) == selectedProvince)
-                text.append(DiplomacyText.unitText(unit, location)).append("\n");
-        });
-        position.dislodged().forEach((unit, location) -> {
-            if (Province.canonical(location) == selectedProvince)
-                text.append("Dislodged: ").append(DiplomacyText.unitText(unit, location)).append("\n");
-        });
-        DiplomacyText.Content content = new DiplomacyText.Content().text(text.toString());
-        for (var order : position.orders())
-            if (order.origin() != null && Province.canonical(order.origin()) == selectedProvince)
-                content.text(submissionText(order)).symbolSuffix(annotations.symbol(order)).text("\n");
-        inspector.setContent(content);
-        updateStatus();
+        if (current != null)
+            updateStatus();
     }
 
     private void updateStatus() {

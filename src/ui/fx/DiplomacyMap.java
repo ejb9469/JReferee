@@ -695,8 +695,6 @@ public final class DiplomacyMap extends Pane {
         Point2D direction = delta.normalize();
         // A support-move touches its junction without the usual province clearance.
         Point2D tip = connectToLine ? to : arrowTip(from, to);
-        Point2D base = tip.subtract(direction.multiply(20));
-        Point2D side = new Point2D(-direction.getY(), direction.getX()).multiply(9);
         Color arrowColor = type == OrderType.RETREAT ? RETREAT : owner == null ? Color.GRAY : color(owner);
         Line line = new Line(from.getX(), from.getY(), tip.getX(), tip.getY());
         if (type == OrderType.RETREAT) {
@@ -722,6 +720,11 @@ public final class DiplomacyMap extends Pane {
             label.setFill(color(owner));
             graphic.getChildren().add(label);
         }
+        graphic.getChildren().add(line);
+        if (type == OrderType.SUPPORT && !connectToLine)
+            return graphic;
+        Point2D base = tip.subtract(direction.multiply(20));
+        Point2D side = new Point2D(-direction.getY(), direction.getX()).multiply(9);
         Polygon head = new Polygon(tip.getX(), tip.getY(),
                 base.getX() + side.getX(), base.getY() + side.getY(),
                 base.getX() - side.getX(), base.getY() - side.getY());
@@ -730,7 +733,7 @@ public final class DiplomacyMap extends Pane {
             head.setStroke(RETREAT.darker().darker());
             head.setStrokeWidth(1.5);
         }
-        graphic.getChildren().addAll(line, head);
+        graphic.getChildren().add(head);
         return graphic;
     }
 
