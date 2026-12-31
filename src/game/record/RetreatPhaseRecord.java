@@ -1,7 +1,7 @@
 package game.record;
 
 import game.BoardState;
-import game.Moment;
+import game.TimedGameMoment;
 import phase.retreats.RetreatOrder;
 import phase.retreats.RetreatResult;
 
@@ -11,7 +11,7 @@ import java.util.Objects;
 
 
 public record RetreatPhaseRecord(
-        Moment resolvedAt,
+        TimedGameMoment resolvedAt,
         BoardState boardBefore,
         List<RetreatOrder> submittedOrders,
         RetreatResult result,

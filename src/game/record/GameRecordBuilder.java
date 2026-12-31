@@ -1,10 +1,7 @@
 package game.record;
 
-import game.BoardState;
-import game.Game;
-import game.GameMoment;
-import game.GameState;
-import game.Moment;
+import game.*;
+import game.TimedGameMoment;
 import phase.Order;
 import phase.adjustments.AdjustmentOrder;
 import phase.adjustments.AdjustmentResult;
@@ -26,7 +23,7 @@ import java.util.UUID;
  * recorded phase. It delegates adjudication and phase advancement to Game,
  * then archives each completed result with the board before and after it.</p>
  *
- * <p>Callers provide each resolution Moment. The builder does not read a clock
+ * <p>Callers provide each resolution TimedGameMoment. The builder does not read a clock
  * or generate identifiers, so archived records remain deterministic under
  * replay, import, and testing.</p>
  */
@@ -77,7 +74,7 @@ public final class GameRecordBuilder {
      */
     public MovementPhaseRecord resolveMovement(
             Collection<Order> submittedOrders,
-            Moment resolvedAt
+            TimedGameMoment resolvedAt
     ) {
 
         requireCurrentMoment(resolvedAt);
@@ -109,7 +106,7 @@ public final class GameRecordBuilder {
      */
     public RetreatPhaseRecord resolveRetreats(
             Collection<RetreatOrder> submittedOrders,
-            Moment resolvedAt
+            TimedGameMoment resolvedAt
     ) {
 
         requireCurrentMoment(resolvedAt);
@@ -142,7 +139,7 @@ public final class GameRecordBuilder {
      */
     public AdjustmentPhaseRecord resolveAdjustments(
             Collection<AdjustmentOrder> submittedOrders,
-            Moment resolvedAt
+            TimedGameMoment resolvedAt
     ) {
 
         requireCurrentMoment(resolvedAt);
@@ -199,7 +196,7 @@ public final class GameRecordBuilder {
         );
     }
 
-    private void requireCurrentMoment(Moment moment) {
+    private void requireCurrentMoment(TimedGameMoment moment) {
 
         Objects.requireNonNull(moment, "resolvedAt");
 

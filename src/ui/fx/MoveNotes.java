@@ -1,7 +1,11 @@
 package ui.fx;
 
+import contracts.PressForm;
 import domain.Nation;
 import domain.Province;
+import game.GameMoment;
+import game.press.PressAudience;
+import game.press.PressMessage;
 import game.record.GameHistory;
 import io.Fingerprints;
 import io.json.JsonAccess;
@@ -93,9 +97,11 @@ public final class MoveNotes {
         }
     }
 
-    /** Parties are explicit so changing the viewing perspective preserves the recorded exchange. */
+    /** Editable press with a viewer turn index and text annotations. */
     public record Press(UUID id, int turn, Nation sender, List<Nation> recipients, String text,
-                        List<PressAnnotation> annotations) {
+                        List<PressAnnotation> annotations)
+                implements PressForm
+    {
         public Press(UUID id, int turn, Nation sender, List<Nation> recipients, String text) {
             this(id, turn, sender, recipients, text, List.of());
         }
@@ -119,6 +125,12 @@ public final class MoveNotes {
                         || !text.substring(note.start(), note.end()).equals(note.quote()))
                     throw new IllegalArgumentException("A press annotation must match a distinct, valid text range.");
             }
+        }
+
+        @Override
+        public String body() {
+            // Keep the persisted "text" field and its annotation offsets unchanged.
+            return text;
         }
 
         public Press withAnnotations(List<PressAnnotation> annotations) {
@@ -210,6 +222,7 @@ public final class MoveNotes {
 
     private final String fingerprint;
     private final String gameId;
+    private final List<GameMoment> moments;
     private final List<Set<String>> orders;
     private final List<Note> notes = new ArrayList<>();
     private final Map<Target, Symbol> marks = new LinkedHashMap<>();
@@ -223,6 +236,8 @@ public final class MoveNotes {
     }
 
     public MoveNotes(GameHistory history, String gameId) {
+        // Imported histories can skip phases; turn indices cannot be converted arithmetically.
+        moments = history.positions().stream().map(GameHistory.Position::moment).toList();
         orders = history.positions().stream().map(position -> {
             Set<String> keys = new HashSet<>();
             position.orders().forEach(order -> keys.add(key(order)));
@@ -276,6 +291,26 @@ public final class MoveNotes {
     public List<Press> press(int turn) {
         validateTurn(turn);
         return press.stream().filter(message -> message.turn() == turn).toList();
+    }
+
+    /** Returns the recorded messages visible to one power during a viewer turn. */
+    public List<Press> press(int turn, Nation viewer) {
+        Objects.requireNonNull(viewer, "viewer");
+        return press(turn).stream().filter(message -> message.isVisibleTo(viewer)).toList();
+    }
+
+    /** Copies a stored viewer entry into a phase-bound message. */
+    public PressMessage pressMessage(Press message) {
+        Objects.requireNonNull(message, "message");
+        validateTurn(message.turn());
+        if (!press.contains(message))
+            throw new IllegalArgumentException("The selected press message no longer exists.");
+
+        // Viewer entries have no timestamp, subject or source-message identifier.
+        // Text annotations remain with the editable document.
+        return new PressMessage(message.id(), moments.get(message.turn()), Optional.empty(),
+                message.sender(), new PressAudience.Private(Set.copyOf(message.recipients())),
+                "", message.body(), Optional.empty());
     }
 
     public boolean setProtagonist(Nation nation) {

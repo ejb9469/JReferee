@@ -679,7 +679,7 @@ public final class Sandbox {
             throw new IllegalArgumentException("Adjudication requires complete supply-center ownership data.");
         var game = Game.fromState(state);
         var record = new GameRecordBuilder(id, RULESET, game);
-        var moment = new Moment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH);
+        var moment = new TimedGameMoment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH);
         if (isRetreat()) {
             record.resolveRetreats(retreatOrders(state, position().orders()), moment);
         } else if (isAdjustment()) {

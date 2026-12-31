@@ -19,9 +19,9 @@ public record GameState_Retreats(
         Objects.requireNonNull(board, "board");
         Objects.requireNonNull(movementResult, "movementResult");
 
-        // precondition 2: retreat-phase Moment
+        // precondition 2: retreat-phase TimedGameMoment
         if (!moment.gamePhase().isRetreat())
-            throw new IllegalArgumentException("GameState_Retreats requires a retreat-phase `Moment`");
+            throw new IllegalArgumentException("GameState_Retreats requires a retreat-phase `TimedGameMoment`");
 
         // precondition 3: non-empty dislodged units count
         if (movementResult.dislodgements().isEmpty())

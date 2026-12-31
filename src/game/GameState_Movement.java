@@ -14,9 +14,9 @@ public record GameState_Movement(
         Objects.requireNonNull(moment, "moment");
         Objects.requireNonNull(board, "board");
 
-        // precondition 2: movement-phase Moment
+        // precondition 2: movement-phase TimedGameMoment
         if (!moment.gamePhase().isMovement())
-            throw new IllegalArgumentException("GameState_Movement requires a movement-phase `Moment`");
+            throw new IllegalArgumentException("GameState_Movement requires a movement-phase `TimedGameMoment`");
 
     }
 

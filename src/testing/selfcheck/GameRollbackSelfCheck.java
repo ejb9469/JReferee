@@ -263,7 +263,7 @@ public final class GameRollbackSelfCheck {
     }
 
     private static PressMessage message(Game game) {
-        return new PressMessage(UUID.randomUUID(), new Moment(game.year(), game.phase(), Instant.EPOCH),
+        return new PressMessage(UUID.randomUUID(), new TimedGameMoment(game.year(), game.phase(), Instant.EPOCH),
                 Nation.FRANCE, Set.of(Nation.GERMANY), "Orders", "Ready.");
     }
 

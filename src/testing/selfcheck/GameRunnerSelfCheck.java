@@ -98,7 +98,7 @@ public final class GameRunnerSelfCheck {
         expect(IllegalArgumentException.class, () -> simulator.advance(archive,
                 Map.of(Nation.FRANCE, moves.get(Nation.FRANCE)), moment(root)));
         expect(IllegalArgumentException.class, () -> simulator.advance(archive, moves,
-                new Moment(1906, GamePhase.FALL_MOVEMENT, Instant.EPOCH)));
+                new TimedGameMoment(1906, GamePhase.FALL_MOVEMENT, Instant.EPOCH)));
         require(archive.resolvedPhases().isEmpty() && game.snapshot().equals(root),
                 "Invalid submissions must not advance or record a phase");
         GameState retreat = simulator.advance(archive, moves, moment(root));
@@ -256,8 +256,8 @@ public final class GameRunnerSelfCheck {
                 MovementProcessor.Policy.JUDGE, 1, 0, agents);
     }
 
-    private static Moment moment(GameState state) {
-        return new Moment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH);
+    private static TimedGameMoment moment(GameState state) {
+        return new TimedGameMoment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH);
     }
 
     private static ActionCandidate action(Nation nation, contracts.OrderForm... orders) {

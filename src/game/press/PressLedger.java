@@ -19,7 +19,7 @@ import java.util.UUID;
  * state.</p>
  *
  * <p>Message append order is authoritative. Do not sort messages by
- * {@code Moment.instant()}: imported records can contain equal or imperfect
+ * {@code TimedGameMoment.instant()}: imported records can contain equal or imperfect
  * timestamps, while append order preserves the stored game timeline.
  * Rollback may discard a suffix through {@link #truncate(int)}.</p>
  */

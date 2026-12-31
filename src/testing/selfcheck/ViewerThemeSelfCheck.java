@@ -132,7 +132,7 @@ public final class ViewerThemeSelfCheck {
                 call("selectDocumentPhase", new Class<?>[]{GameDocument.class, int.class}, restored, 0);
                 field("details", TabPane.class).getSelectionModel().selectLast();
                 layout();
-                var ledger = (PressLedger) stage.getScene().lookup("#press-ledger");
+                var ledger = (PressPane) stage.getScene().lookup("#press-ledger");
                 check(background(ledger).equals(Color.web("#f5f0d9")), "Light mode lost the off-yellow ledger");
                 check(Arrays.equals(board, pixels(field("map", DiplomacyMap.class).snapshotBoard())),
                         "Project restoration or theme toggles changed the standard board");

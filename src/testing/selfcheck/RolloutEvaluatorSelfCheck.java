@@ -116,7 +116,7 @@ public final class RolloutEvaluatorSelfCheck {
         GameState peeked = SIMULATOR.peek(game, actions);
         require(SIMULATOR.advance(game, actions).equals(peeked), "advance and peek must adjudicate identically");
         require(game.snapshot().equals(peeked) && game.getSnapshot() == null, "advance must keep the new position without creating a checkpoint");
-        game.recordPress(new PressMessage(UUID.randomUUID(), new Moment(1907, game.phase(), Instant.EPOCH),
+        game.recordPress(new PressMessage(UUID.randomUUID(), new TimedGameMoment(1907, game.phase(), Instant.EPOCH),
                 Nation.FRANCE, Set.of(Nation.GERMANY), "Orders", "Ready."));
         var processors = game.processorHistory();
         var press = game.pressHistory();

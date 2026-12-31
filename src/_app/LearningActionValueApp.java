@@ -311,7 +311,7 @@ public final class LearningActionValueApp {
                 }
                 long tick = (long) (before.moment().year() - 1901) * GamePhase.values().length + before.moment().gamePhase().ordinal();
                 GameState after = new Simulator().advance(history, actions,
-                        new Moment(before.moment().year(), before.moment().gamePhase(), Instant.EPOCH.plusSeconds(tick)));
+                        new TimedGameMoment(before.moment().year(), before.moment().gamePhase(), Instant.EPOCH.plusSeconds(tick)));
                 require(after.moment().compareTo(before.moment()) > 0, "Continuation did not advance");
                 request.ending().checkYear(after.moment().year());
                 Map<String, Object> row = object("index", phases++, "before", SelfPlayRecorder.state(before),

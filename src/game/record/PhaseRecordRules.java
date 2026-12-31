@@ -2,7 +2,7 @@ package game.record;
 
 import game.BoardState;
 import domain.GamePhase;
-import game.Moment;
+import game.TimedGameMoment;
 import phase.PhaseResult;
 import phase.movement.MovementResult;
 
@@ -19,7 +19,7 @@ public final class PhaseRecordRules {
 
 
     public static BoardState expectedBoardAfter(
-            Moment resolvedAt,
+            TimedGameMoment resolvedAt,
             BoardState boardBefore,
             PhaseResult result
     ) {

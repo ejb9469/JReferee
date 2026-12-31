@@ -2,13 +2,13 @@ package game.record;
 
 import game.BoardState;
 import game.GameMoment;
-import game.Moment;
+import game.TimedGameMoment;
 import phase.PhaseResult;
 
 /**
  * Immutable archived result of one resolved Diplomacy phase.
  *
- * <p>The resolvedAt `Moment` records when adjudication completed.
+ * <p>The resolvedAt `TimedGameMoment` records when adjudication completed.
  * Its `GameMoment` identifies the board position and phase in replay.</p>
  */
 // this is implemented this way because of the non-inheritance structure of the `phase` package
@@ -21,7 +21,7 @@ public sealed interface ResolvedPhaseRecord
     /**
      * The timestamped event at which this phase was resolved.
      */
-    Moment resolvedAt();
+    TimedGameMoment resolvedAt();
 
     /**
      * Timestamp-free identity of the phase for replay and indexing.

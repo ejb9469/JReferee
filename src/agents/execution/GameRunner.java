@@ -277,7 +277,7 @@ public final class GameRunner {
                     * GamePhase.values().length
                     + root.moment().gamePhase().ordinal();
 
-            Moment resolvedAt = new Moment(
+            TimedGameMoment resolvedAt = new TimedGameMoment(
                     root.moment().year(),
                     root.moment().gamePhase(),
                     Instant.EPOCH.plusSeconds(tick)

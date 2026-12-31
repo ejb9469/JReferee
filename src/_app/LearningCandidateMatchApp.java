@@ -494,9 +494,9 @@ public final class LearningCandidateMatchApp {
                 .getBytes(StandardCharsets.US_ASCII));
     }
 
-    private static Moment timestamp(GameState state) {
+    private static TimedGameMoment timestamp(GameState state) {
         long tick = (long) (state.moment().year() - 1901) * GamePhase.values().length + state.moment().gamePhase().ordinal();
-        return new Moment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH.plusSeconds(tick));
+        return new TimedGameMoment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH.plusSeconds(tick));
     }
 
     private static List<String> order(int pair) { return pair % 2 == 0 ? ARMS : ARMS.reversed(); }

@@ -92,8 +92,8 @@ public final class AgentGameBrowserSelfCheck {
         return new GameRunner.Result(settings, root, game.snapshot(), archive.build(), GameRunner.EndReason.YEAR_LIMIT);
     }
 
-    private static Moment moment(Game game) {
-        return new Moment(game.year(), game.phase(), Instant.EPOCH);
+    private static TimedGameMoment moment(Game game) {
+        return new TimedGameMoment(game.year(), game.phase(), Instant.EPOCH);
     }
 
     private static void recordedGame(boolean retreat) throws Exception {

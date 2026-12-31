@@ -1,5 +1,6 @@
 package ui.fx;
 
+import contracts.PressForm;
 import domain.Nation;
 import javafx.beans.binding.Bindings;
 import javafx.beans.property.*;
@@ -19,7 +20,8 @@ import java.util.function.Supplier;
 import java.util.stream.Collectors;
 
 /** Per-phase conversation threads with an optional game-wide viewing perspective. */
-public final class PressLedger extends VBox {
+public final class PressPane extends VBox {
+
     private enum Addressing {
         FROM("FROM another nation"), TO("TO another nation"), FULL("Full addresses");
         private final String label;
@@ -28,10 +30,8 @@ public final class PressLedger extends VBox {
     }
 
     private record Conversation(List<Nation> participants) {
-        static Conversation of(MoveNotes.Press message) {
-            Set<Nation> participants = EnumSet.of(message.sender());
-            participants.addAll(message.recipients());
-            return new Conversation(List.copyOf(participants));
+        static Conversation of(PressForm message) {
+            return new Conversation(List.copyOf(message.participants()));
         }
 
         String label() {
@@ -55,8 +55,8 @@ public final class PressLedger extends VBox {
     private String phaseLabel;
     private boolean refreshing;
 
-    public PressLedger(ObservableBooleanValue busy, Runnable pause, DocumentDialogs files,
-                       Consumer<GameDocument> changed) {
+    public PressPane(ObservableBooleanValue busy, Runnable pause, DocumentDialogs files,
+                     Consumer<GameDocument> changed) {
         super(6);
         this.pause = Objects.requireNonNull(pause);
         this.changed = Objects.requireNonNull(changed);
@@ -187,6 +187,7 @@ public final class PressLedger extends VBox {
             var selected = messages.getSelectionModel().getSelectedItem();
             var conversation = conversations.getSelectionModel().getSelectedItem();
             var phasePress = document.annotations().press(turn);
+            // Protagonist controls the editor layout; all recorded conversations stay editable.
             threads.clear();
             for (var message : phasePress)
                 threads.computeIfAbsent(Conversation.of(message), key -> new ArrayList<>()).add(message);
@@ -475,22 +476,23 @@ public final class PressLedger extends VBox {
         return actions;
     }
 
-    private String address(MoveNotes.Press message) {
+    private String address(PressForm message) {
         Nation perspective = document.annotations().protagonist();
         String recipients = message.recipients().stream().map(DiplomacyText::countryName)
                 .collect(Collectors.joining(", "));
         if (message.sender() == perspective)
             return "TO " + recipients;
         String from = "FROM " + DiplomacyText.countryName(message.sender());
-        return perspective != null && message.recipients().equals(List.of(perspective))
+        return perspective != null && message.recipients().size() == 1
+                && message.recipients().contains(perspective)
                 ? from : from + "  TO " + recipients;
     }
 
-    private boolean onRight(MoveNotes.Press message) {
+    private boolean onRight(PressForm message) {
         Nation perspective = document.annotations().protagonist();
         if (message.sender() == perspective)
             return true;
-        if (perspective != null && message.recipients().contains(perspective))
+        if (perspective != null && message.isVisibleTo(perspective))
             return false;
         Nation first = message.recipients().stream().min(Comparator.naturalOrder()).orElseThrow();
         return message.sender().compareTo(first) > 0;
@@ -544,12 +546,12 @@ public final class PressLedger extends VBox {
             tail.getPoints().setAll(right ? List.of(0d, 0d, 10d, 0d, 0d, 12d)
                     : List.of(0d, 0d, 10d, 0d, 10d, 12d));
             address.setText(address(message));
-            text.setText(message.text());
+            text.setText(message.body());
             if (previous == null || !previous.id().equals(message.id()))
                 text.selectRange(0, 0);
             text.setTextAnnotations(message.annotations().stream().map(note ->
                     new DiplomacyText.TextAnnotation(note.start(), note.end(), note.text(), note.color())).toList());
-            setAccessibleText(address.getText() + "\n" + message.text());
+            setAccessibleText(address.getText() + "\n" + message.body());
             row.getStyleClass().add("press-nation-" + message.sender().name().toLowerCase(Locale.ROOT));
         }
     }
@@ -596,4 +598,5 @@ public final class PressLedger extends VBox {
         button.setOnAction(event -> action.run());
         return button;
     }
+
 }

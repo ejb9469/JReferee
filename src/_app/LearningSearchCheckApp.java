@@ -323,10 +323,10 @@ public final class LearningSearchCheckApp {
                 + ":" + request.pair() + ":" + arm).getBytes(StandardCharsets.US_ASCII));
     }
 
-    private static Moment timestamp(GameState state) {
+    private static TimedGameMoment timestamp(GameState state) {
         long tick = (long) (state.moment().year() - Constants.STARTING_YEAR) * GamePhase.values().length
                 + state.moment().gamePhase().ordinal();
-        return new Moment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH.plusSeconds(tick));
+        return new TimedGameMoment(state.moment().year(), state.moment().gamePhase(), Instant.EPOCH.plusSeconds(tick));
     }
 
     private static Map<String, Object> receipt(Path path) throws IOException {

@@ -19,9 +19,9 @@ public record GameState_Adjustments(
         Objects.requireNonNull(board, "board");
         Objects.requireNonNull(fallRetreatResult, "fallRetreatResult");
 
-        // precondition 2: build-phase Moment
+        // precondition 2: build-phase TimedGameMoment
         if (!moment.gamePhase().isAdjustment())
-            throw new IllegalArgumentException("GameState_Adjustments requires a adjustment-phase `Moment`");
+            throw new IllegalArgumentException("GameState_Adjustments requires a adjustment-phase `TimedGameMoment`");
 
         // precondition 3: results did not come from the board; mismatch
         if (!board.locations().equals(fallRetreatResult.finalLocations()))

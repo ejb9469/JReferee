@@ -185,7 +185,7 @@ public final class DipToolViewer extends Application {
     private ViewerTheme theme;
     private DiplomacyMap map;
     private MoveAnnotations annotations;
-    private PressLedger press;
+    private PressPane press;
     private DocumentDialogs documentFiles;
     private TreeItem<Entry> current;
     private Province selectedProvince;
@@ -231,7 +231,7 @@ public final class DipToolViewer extends Application {
             orders.refresh();
             refreshMoveText();
         });
-        press = new PressLedger(busy, this::pause, documentFiles,
+        press = new PressPane(busy, this::pause, documentFiles,
                 document -> documentChanged(document, "Edit press"));
         annotations.setOnNotesChanged(document -> documentChanged(document, "Edit notes"));
         map.setOnOrderContextMenu((submitted, event) -> {

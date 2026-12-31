@@ -316,7 +316,7 @@ public class Game
 
         Objects.requireNonNull(message, "message");
 
-        Moment moment = message.moment();
+        TimedGameMoment moment = message.moment();
 
         if (moment.year() != year || moment.gamePhase() != phase)
             throw new IllegalArgumentException("Press moment does not match the current game position");
@@ -327,7 +327,7 @@ public class Game
 
     /**
      * Returns all recorded game press in chronological append order.
-     * "Pulled through" method from `PressLedger`
+     * "Pulled through" method from `PressPane`
      */
     @Override
     public List<PressMessage> pressHistory() {
@@ -336,7 +336,7 @@ public class Game
 
     /**
      * Returns press visible to one nation in chronological append order.
-     * "Pulled through" method from `PressLedger`
+     * "Pulled through" method from `PressPane`
      */
     @Override
     public List<PressMessage> pressVisibleTo(Nation nation) {

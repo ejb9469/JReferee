@@ -9,7 +9,7 @@ import contracts.OrderForm;
 import domain.Nation;
 import game.Game;
 import game.GameState;
-import game.Moment;
+import game.TimedGameMoment;
 import game.record.GameRecordBuilder;
 import performance.PerformanceStats;
 import phase.Order;
@@ -145,7 +145,7 @@ public class Simulator {
      * The supplied resolution moment must describe the current phase.
      */
     public GameState advance(GameRecordBuilder archive, Map<Nation, ActionCandidate> actions,
-                             Moment resolvedAt) {
+                             TimedGameMoment resolvedAt) {
         Objects.requireNonNull(archive, "archive");
         Objects.requireNonNull(resolvedAt, "resolvedAt");
         Map<Nation, ActionCandidate> submitted = Map.copyOf(Objects.requireNonNull(actions, "actions"));

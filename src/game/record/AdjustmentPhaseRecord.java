@@ -1,7 +1,7 @@
 package game.record;
 
 import game.BoardState;
-import game.Moment;
+import game.TimedGameMoment;
 import phase.adjustments.AdjustmentOrder;
 import phase.adjustments.AdjustmentResult;
 
@@ -10,7 +10,7 @@ import java.util.Objects;
 
 
 public record AdjustmentPhaseRecord(
-        Moment resolvedAt,
+        TimedGameMoment resolvedAt,
         BoardState boardBefore,
         List<AdjustmentOrder> submittedOrders,
         AdjustmentResult result,
