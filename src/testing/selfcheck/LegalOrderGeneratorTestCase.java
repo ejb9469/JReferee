@@ -2,6 +2,7 @@ package testing.selfcheck;
 
 import agents.generation.LegalOrderCatalog;
 import agents.generation.LegalOrderGenerator;
+import contracts.OrderForm;
 import domain.Nation;
 import domain.OrderType;
 import domain.Province;
@@ -87,10 +88,56 @@ public final class LegalOrderGeneratorTestCase implements TestCase {
                 catalog.contains(Order.convoy(
                         convoyFleet, Province.Bre, Province.Nwy)));
 
+        // A late option exposes the repeated comparisons made by a list scan.
+        checkIndexedLookup(checks, catalog,
+                new MembershipProbe(convoyFleet, catalog.optionsFor(convoyFleet).getLast()), true);
+        checkIndexedLookup(checks, catalog,
+                new MembershipProbe(inlandArmy, Order.move(inlandArmy, Province.Mos)), false);
+
         evaluation = checks.build();
 
         if (print)
             printEval();
+    }
+
+    private static void checkIndexedLookup(
+            TestEvaluation.Builder checks,
+            LegalOrderCatalog catalog,
+            MembershipProbe query,
+            boolean expected
+    ) {
+
+        // Count comparisons instead of imposing a machine-dependent time limit.
+        long matchingHashes = catalog.optionsFor(query.unit()).stream()
+                .filter(option -> option.hashCode() == query.hashCode())
+                .count();
+
+        checks.expect("Indexed membership for " + query,
+                expected, catalog.contains(query));
+        checks.expect("Membership compares only matching hashes for " + query,
+                true, query.comparisons <= matchingHashes);
+
+    }
+
+    private static final class MembershipProbe extends Order {
+
+        private int comparisons;
+
+        private MembershipProbe(UnitId unit, OrderForm order) {
+            super(unit, order.orderType(), order.target(), order.auxiliaryTarget());
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            comparisons++;
+            return super.equals(other);
+        }
+
+        @Override
+        public int hashCode() {
+            return super.hashCode();
+        }
+
     }
 
     @Override

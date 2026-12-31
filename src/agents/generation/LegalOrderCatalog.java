@@ -29,14 +29,21 @@ import org.jetbrains.annotations.Nullable;
  *
  * <p>In adjustments, per-unit options describe disbands. Builds are listed
  * separately because they create new units. The balance supplies the quotas.</p>
+ *
+ * <p>Support-order identity uses {@link Province#parent}. Coast relationships
+ * must remain fixed while a catalog is in use. Rebuild the catalog after
+ * changing province metadata or map geometry.</p>
  */
 public final class LegalOrderCatalog {
 
     private final           GameState state;
     private final           Nation power;
     private final           Map<UnitId, Province> unitLocations;
+    // Candidate generation keeps the supplied order; membership uses separate indexes.
     private final           Map<UnitId, List<OrderForm>> optionsByUnit;
     private final           List<BuildOrder> buildOptions;
+    private final           Map<UnitId, Set<OrderForm>> optionMembership;
+    private final           Set<BuildOrder> buildMembership;
     private final @Nullable Balance adjustmentBalance;
 
     LegalOrderCatalog(
@@ -85,6 +92,15 @@ public final class LegalOrderCatalog {
         this.unitLocations = Collections.unmodifiableMap(locations);
         this.optionsByUnit = copyAndValidate(optionsByUnit);
         this.buildOptions = copyBuildOptions(buildOptions);
+
+        // Validate first so duplicate options still produce the existing errors.
+        Map<UnitId, Set<OrderForm>> membership = new HashMap<>();
+        this.optionsByUnit.forEach((unit, orders) -> membership.put(
+                unit, Collections.unmodifiableSet(new HashSet<>(orders))));
+        this.optionMembership = Collections.unmodifiableMap(membership);
+
+        // Both indexes own their sets and reuse the validated immutable order objects.
+        this.buildMembership = Collections.unmodifiableSet(new HashSet<>(this.buildOptions));
     }
 
     public GameMoment moment() {
@@ -126,15 +142,21 @@ public final class LegalOrderCatalog {
         return adjustmentBalance;
     }
 
+    /**
+     * Expected constant-time membership, using each order's equality rules.
+     * Ordered option lists remain available for iteration and sampling.
+     */
     public boolean contains(OrderForm order) {
         Objects.requireNonNull(order, "order");
         if (order instanceof BuildOrder build)
-            return buildOptions.contains(build);
+            return buildMembership.contains(build);
+
+        // A waive is permitted by the build balance and has no stored catalog entry.
         if (order instanceof WaiveOrder waive)
             return adjustmentBalance != null && adjustmentBalance.availableBuilds() > 0
                     && waive.owner() == power;
         UnitId unit = unitOf(order);
-        return unit != null && optionsFor(unit).contains(order);
+        return unit != null && optionMembership.getOrDefault(unit, Set.of()).contains(order);
     }
 
     /**

@@ -28,6 +28,7 @@ public final class CoherentProposalSelfCheck {
         routes();
         construction(args.length == 0 ? new LinearMovementPolicy(1024) : GruMovementPolicy.load(Path.of(args[1])),
                 args.length == 0 ? new LinearMovementPolicy(1024) : LinearMovementPolicy.load(Path.of(args[0])));
+        incrementalWork();
         exhausted();
         System.out.println("CoherentProposalSelfCheck passed: " + checks + " checks");
     }
@@ -115,11 +116,16 @@ public final class CoherentProposalSelfCheck {
                 new GameState_Movement(new GameMoment(1905, GamePhase.FALL_MOVEMENT),
                         new BoardState(Map.of(), Map.of(Province.Lon, Nation.ENGLAND))));
         var generator = new CoherentPolicyActionGenerator(proposal, anchor);
+        // The wrapper exercises the original prefix-replay path with identical weights.
+        var reference = new CoherentPolicyActionGenerator(prefixOnly(proposal), anchor);
         for (var root : roots) for (long seed : List.of(7L, 17L, -1L)) {
             var encoding = new MovementEncoding(root, Nation.ENGLAND);
             var request = new ActionGenerationRequest(root, Nation.ENGLAND, 8, seed);
             var result = generator.propose(request, encoding);
             require(!result.candidates().isEmpty() && result.equals(generator.propose(request, encoding)), "Deterministic nonempty fixture pool");
+            require(result.equals(reference.propose(request, encoding)),
+                    "Decoder preserves candidates, scores, ordering and construction counts");
+            decoderParity(proposal.prepare(encoding.input()));
             require(result.attempts() <= result.target() * CoherentPolicyActionGenerator.ATTEMPTS_PER_CANDIDATE,
                     "Attempt bound");
             require(result.choices() <= (long) result.attempts() * CoherentPolicyActionGenerator.CHOICES_PER_UNIT
@@ -157,12 +163,145 @@ public final class CoherentProposalSelfCheck {
         };
         var scoped = new CoherentPolicyActionGenerator(checked, anchor).propose(
                 new ActionGenerationRequest(coastal, Nation.ENGLAND, 8, 7), restricted);
+        require(scoped.equals(reference.propose(
+                        new ActionGenerationRequest(coastal, Nation.ENGLAND, 8, 7), restricted)),
+                "Restricted catalog retains prefix-path results");
         require(!scoped.candidates().isEmpty(), "Restricted fixture produces candidates");
         for (var candidate : scoped.candidates()) {
             scope.requireWithin(coastal, candidate);
             require(candidate.logPrior() == anchor.prepare(full.input()).logProbability(full.encode(candidate.orders())),
                     "Scoped candidates retain full-catalog anchor score");
         }
+    }
+
+    private static MovementPolicy prefixOnly(MovementPolicy policy) {
+        return input -> {
+            var prepared = policy.prepare(input);
+            return new MovementPolicy.Prepared() {
+                @Override public MovementInput input() { return input; }
+                @Override public double[] logProbabilities(List<Integer> prefix) {
+                    return prepared.logProbabilities(prefix);
+                }
+            };
+        };
+    }
+
+    private static void decoderParity(MovementPolicy.Prepared policy) {
+        var decoder = policy.decoder();
+        List<Integer> prefix = new ArrayList<>();
+        List<Integer> action = policy.greedy();
+        for (int slot = 0; slot < action.size(); slot++) {
+            var parent = decoder;
+            double[] expected = policy.logProbabilities(prefix);
+            double[] actual = parent.logProbabilities();
+            require(Arrays.equals(actual, expected), "Incremental conditional equals prefix replay");
+            actual[0] = 123;
+            require(Arrays.equals(parent.logProbabilities(), expected), "Decoder arrays are caller-owned");
+            expectInvalid(() -> parent.advance(-1));
+            expectInvalid(() -> parent.advance(expected.length));
+
+            // Visit a sibling first, then reuse the same parent for the chosen path.
+            int alternative = (action.get(slot) + 1) % expected.length;
+            var sibling = parent.advance(alternative);
+            prefix.add(alternative);
+            if (slot + 1 < action.size())
+                require(Arrays.equals(sibling.logProbabilities(), policy.logProbabilities(prefix)),
+                        "Sibling carries its own recurrent state");
+            prefix.removeLast();
+            require(Arrays.equals(parent.logProbabilities(), expected), "Advancing preserves the parent");
+            decoder = parent.advance(action.get(slot));
+            prefix.add(action.get(slot));
+        }
+        var complete = decoder;
+        expectInvalid(complete::logProbabilities);
+        expectInvalid(() -> complete.advance(0));
+    }
+
+    private static void incrementalWork() {
+        var root = root("FRANCE ARMY Bur", "FRANCE ARMY Mar", "FRANCE ARMY Par");
+        var encoding = new MovementEncoding(root, Nation.FRANCE);
+        var request = new ActionGenerationRequest(root, Nation.FRANCE, 1, 7);
+        MovementPolicy holds = fixed(Map.of(Province.Bur, "ARMY Bur HOLD - -",
+                Province.Mar, "ARMY Mar HOLD - -", Province.Par, "ARMY Par HOLD - -"));
+        var tracked = new DecoderCounter(holds);
+        var result = new CoherentPolicyActionGenerator(tracked, holds).propose(request, encoding);
+        int units = encoding.options().size();
+        require(result.candidates().size() == 1 && result.choices() == units, "One straight completion");
+        require(tracked.prefixQueries == 0 && tracked.queries == units && tracked.advances == units - 1,
+                "One decoder query per slot and one advance per nonterminal choice");
+
+        // The high-probability support requires Mar-Gas, but the proposal only
+        // permits Mar HOLD. Completion must return to Bur and try its hold.
+        MovementPolicy backtracking = input -> new MovementPolicy.Prepared() {
+            @Override public MovementInput input() { return input; }
+            @Override public double[] logProbabilities(List<Integer> prefix) {
+                var slot = input.slots().get(prefix.size());
+                double[] values = new double[slot.options().size()];
+                Arrays.fill(values, Double.NEGATIVE_INFINITY);
+                for (int index = 0; index < values.length; index++) {
+                    var option = slot.options().get(index);
+                    if (option.type() == OrderType.HOLD)
+                        values[index] = prefix.isEmpty() ? Math.log(0.01) : 0;
+                    if (prefix.isEmpty() && option.label().equals("ARMY Bur SUPPORT Mar Gas"))
+                        values[index] = Math.log(0.99);
+                }
+                return values;
+            }
+        };
+        tracked = new DecoderCounter(backtracking);
+        var actual = new CoherentPolicyActionGenerator(tracked, holds).propose(request, encoding);
+        var expected = new CoherentPolicyActionGenerator(backtracking, holds).propose(request, encoding);
+        require(actual.equals(expected) && actual.choices() > units && actual.candidates().size() == 1,
+                "Backtracking preserves the original construction");
+        require(tracked.prefixQueries == 0 && tracked.advances == tracked.queries - 1,
+                "Backtracking advances only into visited child slots");
+    }
+
+    private static final class DecoderCounter implements MovementPolicy {
+
+        private final MovementPolicy policy;
+        private int prefixQueries, queries, advances;
+
+        private DecoderCounter(MovementPolicy policy) {
+            this.policy = policy;
+        }
+
+        @Override
+        public Prepared prepare(MovementInput input) {
+            var prepared = policy.prepare(input);
+            return new Prepared() {
+                @Override public MovementInput input() { return input; }
+                @Override public double[] logProbabilities(List<Integer> prefix) {
+                    prefixQueries++;
+                    return prepared.logProbabilities(prefix);
+                }
+                @Override public Decoder decoder() { return count(prepared.decoder()); }
+            };
+        }
+
+        private Decoder count(Decoder decoder) {
+            return new Decoder() {
+                @Override public double[] logProbabilities() {
+                    queries++;
+                    return decoder.logProbabilities();
+                }
+                @Override public Decoder advance(int option) {
+                    advances++;
+                    return count(decoder.advance(option));
+                }
+            };
+        }
+
+    }
+
+    private static void expectInvalid(Runnable operation) {
+        try {
+            operation.run();
+        } catch (IllegalArgumentException expected) {
+            checks++;
+            return;
+        }
+        throw new AssertionError("Expected IllegalArgumentException");
     }
 
     private static void exhausted() {

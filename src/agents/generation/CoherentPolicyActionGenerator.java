@@ -73,11 +73,13 @@ public final class CoherentPolicyActionGenerator implements ActionGenerator {
         int attempts = 0, deadEnds = 0, duplicates = 0;
         long choices = 0;
         int budget = CHOICES_PER_UNIT * Math.max(1, allowed.size());
+        // Decoder snapshots are immutable, so every attempt can reuse the root.
+        var decoder = Objects.requireNonNull(prepared.decoder(), "proposal decoder");
         while (result.size() < target && attempts < target * ATTEMPTS_PER_CANDIDATE) {
             attempts++;
             int[] remaining = {budget};
             List<Integer> action = new ArrayList<>();
-            boolean complete = complete(encoding, allowed, prepared, feasibility, random,
+            boolean complete = complete(encoding, allowed, decoder, feasibility, random,
                     action, new LinkedHashMap<>(), remaining);
             choices += budget - remaining[0];
             if (!complete) { deadEnds++; continue; }
@@ -94,12 +96,12 @@ public final class CoherentPolicyActionGenerator implements ActionGenerator {
     private record Choice(int index, double rank) { }
 
     private static boolean complete(MovementEncoding encoding, List<List<Integer>> allowed,
-                                    MovementPolicy.Prepared policy, MovementFeasibility feasibility, Random random,
+                                    MovementPolicy.Decoder decoder, MovementFeasibility feasibility, Random random,
                                     List<Integer> prefix, Map<UnitId, Order> assigned, int[] remaining) {
         if (prefix.size() == allowed.size()) return true;
         if (remaining[0] == 0) return false;
         int slot = prefix.size();
-        double[] logp = policy.logProbabilities(List.copyOf(prefix));
+        double[] logp = decoder.logProbabilities();
         MovementPolicy.requireDistribution(logp, encoding.options().get(slot).size());
         List<Choice> choices = new ArrayList<>();
         for (int index : allowed.get(slot))
@@ -112,9 +114,16 @@ public final class CoherentPolicyActionGenerator implements ActionGenerator {
             Order order = (Order) encoding.options().get(slot).get(choice.index());
             assigned.put(order.unit(), order);
             prefix.add(choice.index());
-            if (feasibility.compatible(assigned) && complete(encoding, allowed, policy, feasibility,
-                    random, prefix, assigned, remaining))
-                return true;
+            if (feasibility.compatible(assigned)) {
+                if (prefix.size() == allowed.size())
+                    return true;
+
+                // Advance only when another slot will be examined. A failed
+                // branch leaves this decoder ready for the next sibling.
+                if (remaining[0] > 0 && complete(encoding, allowed, decoder.advance(choice.index()),
+                        feasibility, random, prefix, assigned, remaining))
+                    return true;
+            }
             prefix.removeLast();
             assigned.remove(order.unit());
         }

@@ -29,6 +29,39 @@ public interface MovementPolicy {
          */
         double[] logProbabilities(List<Integer> prefix);
 
+        /**
+         * Starts a branchable decoder at the first slot. The default retains
+         * prefixes for policies that only implement the conditional-query API.
+         */
+        default Decoder decoder() {
+
+            record PrefixDecoder(Prepared policy, List<Integer> prefix) implements Decoder {
+
+                @Override
+                public double[] logProbabilities() {
+                    if (prefix.size() == policy.input().slots().size())
+                        throw new IllegalArgumentException("The action is already complete");
+                    return policy.logProbabilities(prefix);
+                }
+
+                @Override
+                public Decoder advance(int option) {
+                    if (prefix.size() == policy.input().slots().size())
+                        throw new IllegalArgumentException("The action is already complete");
+
+                    // Each branch owns its prefix; a sibling can reuse this decoder.
+                    List<Integer> next = new ArrayList<>(prefix);
+                    next.add(option);
+                    policy.input().requirePrefix(next);
+                    return new PrefixDecoder(policy, List.copyOf(next));
+                }
+
+            }
+
+            return new PrefixDecoder(this, List.of());
+
+        }
+
         default double logProbability(List<Integer> action) {
             input().requireAction(action);
             double result = 0;
@@ -75,6 +108,27 @@ public interface MovementPolicy {
     }
 
     /**
+     * An immutable decoder position, bound to one prepared policy and prefix.
+     * Parents remain usable after advancing, so callers may explore siblings.
+     */
+    interface Decoder {
+
+        /**
+         * Returns caller-owned log probabilities for the next slot.
+         * A completed decoder raises IllegalArgumentException.
+         */
+        double[] logProbabilities();
+
+        /**
+         * Consumes one option from the current slot and returns the child.
+         * An invalid option or a completed decoder raises IllegalArgumentException.
+         * The child after the last slot is complete and has no probabilities.
+         */
+        Decoder advance(int option);
+
+    }
+
+    /**
      * Binds full-catalog probabilities to the existing fixed-root anchor API.
      * This does not change any generator or search default.
      */
@@ -106,4 +160,5 @@ public interface MovementPolicy {
         if (Math.abs(total - 1) > 1e-6)
             throw new IllegalArgumentException("Policy probabilities do not sum to one: " + total);
     }
+
 }

@@ -252,6 +252,50 @@ public final class GruMovementPolicy implements MovementPolicy {
 
         @Override public MovementInput input() { return input; }
 
+        @Override
+        public Decoder decoder() {
+            return new DecoderState(0, initial);
+        }
+
+        /**
+         * The hidden vector is private and never modified after construction.
+         * Branches share the prepared board and option projections.
+         */
+        private final class DecoderState implements Decoder {
+
+            private final int slot;
+            private final double[] state;
+
+            private DecoderState(int slot, double[] state) {
+                this.slot = slot;
+                this.state = state;
+            }
+
+            @Override
+            public double[] logProbabilities() {
+                requireUnfinished();
+                return probabilities(slot, state);
+            }
+
+            @Override
+            public Decoder advance(int option) {
+                requireUnfinished();
+                if (option < 0 || option >= options[slot].length)
+                    throw new IllegalArgumentException("Invalid option index at slot " + slot);
+
+                // A completed action has no next-slot query and needs no GRU step.
+                double[] next = slot + 1 == options.length ? state
+                        : GruMovementPolicy.this.advance(state, options[slot][option]);
+                return new DecoderState(slot + 1, next);
+            }
+
+            private void requireUnfinished() {
+                if (slot == options.length)
+                    throw new IllegalArgumentException("The action is already complete");
+            }
+
+        }
+
         @Override public double[] logProbabilities(List<Integer> prefix) {
             input.requirePrefix(prefix);
             if (prefix.size() == options.length) throw new IllegalArgumentException("The action is already complete");
