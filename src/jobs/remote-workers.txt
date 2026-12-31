@@ -1,0 +1,57 @@
+REMOTE WORKERS
+
+Compile these files with the existing jobs package using JDK 25 or newer.
+No external libraries or changes to the existing job contracts are required.
+
+The coordinating machine submits a RemoteWorker to its LocalWorkforce.
+The receiving machine runs _app.RemoteWorkerApp, which registers a local
+worker, decodes requests, schedules them through its own LocalWorkforce,
+and returns progress and the encoded result over the same TLS connection.
+
+Both JVMs need a private key and certificate, plus a dedicated trust store
+containing their approved peers or a private CA restricted to those peers.
+Configure javax.net.ssl.keyStore, javax.net.ssl.keyStoreType=PKCS12,
+javax.net.ssl.keyStorePassword, javax.net.ssl.trustStore,
+javax.net.ssl.trustStoreType=PKCS12 and javax.net.ssl.trustStorePassword
+through the deployment's secret-aware JSSE launcher. Keep passwords out of
+source control. The server certificate's SAN must match the submitted host.
+Client certificates are mandatory. Approved clients can invoke every worker
+registered on that listener, with that process's filesystem permissions.
+Run the receiver under an account limited to the intended job files.
+
+Receiver application arguments:
+  <bind-host> <port> <parallelism> <queue-capacity> <max-seconds> verify
+  <same five options> self-play <java> <heap-MiB> <jar> <sha256> [<jar> <sha256> ...]
+  <same five options> policy-training <python> <sources.zip> <sha256>
+
+Coordinating verification application's arguments:
+  <host> <port> <timeout-seconds> <remote-absolute-file> <sha256>
+
+For other tasks, construct RemoteWorker with RemoteJobCodecs.SELF_PLAY or
+RemoteJobCodecs.POLICY_TRAINING and submit the existing corresponding request.
+Java/Python runtimes are configured on the receiving machine. Additional task
+types require an explicit RemoteCodec and RemoteWorkerServer.register call.
+
+All paths describe the receiving machine; both JVMs need compatible path
+syntax. Provision models, pinned runtimes, cache directories and output parents
+there first. Returned paths and receipts refer to remote files. Artifact bytes
+are transferred separately or accessed through shared storage.
+
+Messages are limited to 4 MiB; individual strings use DataOutputStream's UTF
+format. Progress and error messages are capped at 8000 characters. Connections
+and queued/running execution are bounded. Overload can reject a connection.
+
+Both cancellation modes close the connection and request cooperative remote
+cancellation. Server deadlines and shutdown also attempt interruption.
+Job.get(timeout, unit) only limits the caller's wait; configure RemoteWorker's
+timeout to limit an exchange. Disconnect detection can be delayed by network
+failure; the server deadline provides another cancellation trigger.
+Uncooperative workers can hold execution slots and delay server shutdown.
+
+A cancelled handle does not establish remote cleanup or undo writes. Transport
+failure can leave an unknown outcome, including a successfully completed job.
+Remote worker failures reach Job.get() as ExecutionException with a
+RemoteWorker.RemoteExecutionException cause; remoteType() gives the original
+exception's class name.
+There is no automatic retry, durable job lookup, deduplication or reconnection.
+Keep output directories and self-play seed allocation unique across submissions.
