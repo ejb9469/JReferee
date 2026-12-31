@@ -121,7 +121,7 @@ public abstract class OrderForms {
         return switch (unitType) {
             case ARMY -> isLandProvince(location)
                     && location.coastType != CoastType.SPLIT;
-            case FLEET -> location.geography == Geography.WATER
+            case FLEET -> location.geography.canConvoy()
                     || location.geography == Geography.COASTAL;
         };
     }
@@ -135,14 +135,27 @@ public abstract class OrderForms {
             Province origin,
             Province destination
     ) {
+        return isDirectMove(unitType, origin, destination)
+                || unitType == UnitType.ARMY && isPotentialConvoyMove(origin, destination);
+    }
+
+    /**
+     * Checks movement without a convoy. Armies cannot cross a strait boundary.
+     */
+    public static boolean isDirectMove(
+            UnitType unitType,
+            Province origin,
+            Province destination
+    ) {
         if (!isValidUnitLocation(unitType, origin)
                 || !isValidUnitLocation(unitType, destination)
                 || Province.equalsIgnoreCoast(origin, destination))
             return false;
 
         if (unitType == UnitType.ARMY)
-            return origin.isAdjacentTo(destination)
-                    || isPotentialConvoyMove(origin, destination);
+            return origin.geography != Geography.STRAIT
+                    && destination.geography != Geography.STRAIT
+                    && origin.isAdjacentTo(destination);
 
         return origin.isAdjacentTo(destination)
                 && (origin.geography != Geography.COASTAL
@@ -246,11 +259,10 @@ public abstract class OrderForms {
 
         if (supporterType == UnitType.ARMY) {
             Province territory = Province.canonical(destination);
-            return isValidUnitLocation(UnitType.ARMY, territory)
-                    && supportingLocation.isAdjacentTo(territory);
+            return isDirectMove(UnitType.ARMY, supportingLocation, territory);
         }
 
-        boolean fleetCanSupportTo = destination.geography == Geography.WATER
+        boolean fleetCanSupportTo = destination.geography.canConvoy()
                 || destination.geography == Geography.COASTAL
                 || destination.hasCoast();
 
@@ -303,7 +315,7 @@ public abstract class OrderForms {
             }
 
             case CONVOY -> order.unitType() == UnitType.FLEET
-                    && currentLocation.geography == Geography.WATER
+                    && currentLocation.geography.canConvoy()
                     && isPotentialConvoyMove(target, auxiliaryTarget);
 
             default -> false;
@@ -329,21 +341,14 @@ public abstract class OrderForms {
                 || Province.equalsIgnoreCoast(currentLocation, order.target()))
             return false;
 
-        Province destination = order.target();
-
-        return switch (order.unitType()) {
-            case ARMY -> isValidUnitLocation(UnitType.ARMY, destination)
-                    && currentLocation.isAdjacentTo(destination);
-
-            case FLEET -> isPotentialMove(
-                    UnitType.FLEET, currentLocation, destination);
-        };
+        return isDirectMove(order.unitType(), currentLocation, order.target());
 
     }
 
     private static boolean isLandProvince(Province province) {
         return province.geography == Geography.INLAND
-                || province.geography == Geography.COASTAL;
+                || province.geography == Geography.COASTAL
+                || province.geography == Geography.STRAIT;
     }
 
 

@@ -277,7 +277,8 @@ public final class AdjustmentProcessor
             return location.geography != Geography.WATER && location.parent == null;
 
         if (unitType == UnitType.FLEET)
-            return location.geography == Geography.COASTAL && location.coastType != CoastType.NONE;
+            return location.geography == Geography.STRAIT
+                    || location.geography == Geography.COASTAL && location.coastType != CoastType.NONE;
 
         throw new IllegalArgumentException("Unsupported unit type: " + unitType);
 

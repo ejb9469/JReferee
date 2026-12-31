@@ -274,7 +274,7 @@ public enum Province {
 
     public boolean hasCoast() {
         Province base = canonical(this);
-        if (base.geography == Geography.COASTAL)
+        if (base.geography == Geography.COASTAL || base.geography == Geography.STRAIT)
             return true;
         for (Province coast : ENUM_VALUES)
             if (coast.parent == base && coast.geography == Geography.COASTAL)

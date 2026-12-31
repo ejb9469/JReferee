@@ -1,7 +1,6 @@
 package analysis.tactics.detective;
 
 import analysis.tactics.*;
-import domain.Geography;
 import domain.OrderType;
 import domain.Province;
 import domain.UnitType;
@@ -106,7 +105,7 @@ public final class ForeignCooperationDetective extends Detective {
             Province fleetLocation =
                     context.board().locationOf(convoy.unit());
 
-            if (fleetLocation.geography != Geography.WATER)
+            if (!fleetLocation.geography.canConvoy())
                 continue;
 
             Optional<UnitId> referenced = context.unitAt(convoy.target());

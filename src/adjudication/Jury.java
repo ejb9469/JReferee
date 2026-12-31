@@ -1,6 +1,7 @@
 package adjudication;
 
 import adjudication.util.Dependencies;
+import contracts.OrderForms;
 import domain.Nation;
 import domain.OrderType;
 import domain.Province;
@@ -233,10 +234,9 @@ public class Jury implements Resolver {
      */
     protected ResolutionState evaluateMove(Order move) {
 
-        // A non-adjacent army move cannot succeed without any submitted
-        // convoy route, even if every submitted convoy were to survive.
+        // A convoy-dependent move needs a submitted route even if every fleet survives.
         if (move.unitType == domain.UnitType.ARMY
-                && !move.pos0.isAdjacentTo(move.pos1)
+                && !OrderForms.isDirectMove(move.unitType, move.pos0, move.pos1)
                 && adjudication.util.Convoys.drawConvoyPath(
                 move,
                 this.orders).isEmpty())
@@ -314,7 +314,7 @@ public class Jury implements Resolver {
     /**
      * Returns false when a move's path depends on an unresolved convoy route.
      *
-     * <p>Adjacent moves are ordinary and known. A non-adjacent army move needs
+     * <p>Direct moves have known paths. A convoy-dependent army move needs
      * all potentially relevant convoy orders to be known successful before the
      * probe will call its path known.</p>
      */
@@ -323,7 +323,7 @@ public class Jury implements Resolver {
         if (!Orders.orderIsValid(move))
             return false;
 
-        if (move.pos0.isAdjacentTo(move.pos1))
+        if (OrderForms.isDirectMove(move.unitType, move.pos0, move.pos1))
             return true;
 
         if (move.orderType != OrderType.MOVE)

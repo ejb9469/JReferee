@@ -123,8 +123,7 @@ public final class NeuralMovementSpec {
         out.append(",\"home_owners\":");
         integers(out, BOARD.stream().map(p -> powerId(p.homeowner)).toList());
         out.append(",\"army_direct\":");
-        edges(out, (a, b) -> OrderForms.isValidUnitLocation(UnitType.ARMY, a)
-                && OrderForms.isValidUnitLocation(UnitType.ARMY, b) && a != b && a.isAdjacentTo(b));
+        edges(out, (a, b) -> OrderForms.isDirectMove(UnitType.ARMY, a, b));
         out.append(",\"fleet_direct\":");
         edges(out, (a, b) -> OrderForms.isPotentialMove(UnitType.FLEET, a, b));
         out.append(",\"potential_convoy\":");

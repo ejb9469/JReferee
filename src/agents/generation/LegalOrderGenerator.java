@@ -1,7 +1,6 @@
 package agents.generation;
 
 import contracts.OrderForms;
-import domain.Geography;
 import domain.Nation;
 import domain.Province;
 import domain.UnitType;
@@ -114,7 +113,7 @@ public class LegalOrderGenerator {
         addSupportOrders(orders, issuer, currentLocation, locations);
 
         if (issuer.unitType() == UnitType.FLEET
-                && currentLocation.geography == Geography.WATER)
+                && currentLocation.geography.canConvoy())
             addConvoyOrders(orders, issuer, locations);
 
         return List.copyOf(orders);

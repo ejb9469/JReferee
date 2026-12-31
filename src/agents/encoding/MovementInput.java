@@ -67,7 +67,7 @@ public final class MovementInput {
                 case SUPPORT -> target != null && target == Province.canonical(target)
                         && auxiliary == Province.canonical(auxiliary) && target != auxiliary
                         && OrderForms.canSupportTo(unitType, origin, auxiliary == null ? target : auxiliary);
-                case CONVOY -> unitType == UnitType.FLEET && origin.geography == Geography.WATER
+                case CONVOY -> unitType == UnitType.FLEET && origin.geography.canConvoy()
                         && OrderForms.isPotentialConvoyMove(target, auxiliary);
                 default -> false;
             };

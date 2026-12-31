@@ -45,7 +45,7 @@ public final class MovementFeasibility {
         catalog.optionsByUnit().forEach((unit, choices) ->
                 options.put(unit, choices.stream().map(form -> (Order) form).toList()));
         seaFleets = root.board().locations().keySet().stream()
-                .filter(unit -> unit.unitType() == UnitType.FLEET && location(unit).geography == Geography.WATER)
+                .filter(unit -> unit.unitType() == UnitType.FLEET && location(unit).geography.canConvoy())
                 .sorted(Comparator.comparing(unit -> location(unit).name())).toList();
         if (seaFleets.size() > 30) throw new IllegalArgumentException("Expected the standard map");
     }
@@ -137,8 +137,8 @@ public final class MovementFeasibility {
                 add(findings, index, Kind.CAUTION, Code.OWN_STATIONARY_DESTINATION,
                         "Own unit at " + order.target() + " is not ordered to leave");
             else if (Province.equalsIgnoreCoast(other.target(), location(order.unit()))
-                    && location(order.unit()).isAdjacentTo(order.target())
-                    && location(other.unit()).isAdjacentTo(other.target())) {
+                    && OrderForms.isDirectMove(order.unitType(), location(order.unit()), order.target())
+                    && OrderForms.isDirectMove(other.unitType(), location(other.unit()), other.target())) {
                 if (!routeForAdjacentArmy(order, submitted, true) && !routeForAdjacentArmy(other, submitted, true))
                     add(findings, index, Kind.CAUTION, Code.DIRECT_SWAP,
                             "Opposing direct moves between own units cannot exchange places");
@@ -180,7 +180,8 @@ public final class MovementFeasibility {
                 : order.orderType() == OrderType.SUPPORT || order.orderType() == OrderType.CONVOY ? occupant(order.target()) : null;
         Province destination = order.orderType() == OrderType.MOVE ? order.target() : order.auxiliaryTarget();
         if (army == null || army.unitType() != UnitType.ARMY || destination == null) return null;
-        return order.orderType() == OrderType.CONVOY || !location(army).isAdjacentTo(destination)
+        return order.orderType() == OrderType.CONVOY
+                || !OrderForms.isDirectMove(army.unitType(), location(army), destination)
                 ? Order.move(army, destination) : null;
     }
 

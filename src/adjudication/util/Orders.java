@@ -176,7 +176,7 @@ public abstract class Orders {
             if (order2.pos0.isAdjacentTo(moveOrder.pos0)
                     && order2.orderType == OrderType.CONVOY
                     && order2.unitType == UnitType.FLEET
-                    && order2.pos0.geography == Geography.WATER) {
+                    && order2.pos0.geography.canConvoy()) {
                 if (order2.pos1 == moveOrder.pos0 && order2.pos2 == moveOrder.pos1)
                     return true;
             }

@@ -420,8 +420,8 @@ public final class Sandbox {
         if (type != OrderType.SUPPORT && type != OrderType.CONVOY)
             throw new IllegalArgumentException("Choose support or convoy.");
         if (type == OrderType.CONVOY && (unitAt(origin).unitType() != UnitType.FLEET
-                || origin.geography != Geography.WATER))
-            throw new IllegalArgumentException("Only a fleet at sea can convoy.");
+                || !origin.geography.canConvoy()))
+            throw new IllegalArgumentException("Only a fleet in water or a strait can convoy.");
         mode = type;
         supported = null;
     }
@@ -467,7 +467,7 @@ public final class Sandbox {
             if (target == null || Province.equalsIgnoreCoast(origin, clicked))
                 throw new IllegalArgumentException("Choose another unit's province.");
             if (mode == OrderType.CONVOY && (target.unitType() != UnitType.ARMY || !clicked.hasCoast()))
-                throw new IllegalArgumentException("Choose an army in a coastal province.");
+                throw new IllegalArgumentException("Choose an army in a coastal province or strait.");
             supported = position().board().locationOf(target);
             return false;
         }
@@ -477,7 +477,8 @@ public final class Sandbox {
             boolean hold = Province.equalsIgnoreCoast(origin, destination);
             order = new GameHistory.Submission(unit.owner(), unit.unitType(), origin,
                     hold ? OrderType.HOLD : OrderType.MOVE, hold ? null : destination, null,
-                    !hold && unit.unitType() == UnitType.ARMY && !origin.isAdjacentTo(destination) ? true : null);
+                    !hold && unit.unitType() == UnitType.ARMY
+                            && !OrderForms.isDirectMove(unit.unitType(), origin, destination) ? true : null);
         } else {
             Province destination = Province.canonical(clicked);
             boolean hold = mode == OrderType.SUPPORT && Province.equalsIgnoreCoast(supported, destination);

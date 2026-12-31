@@ -3,7 +3,6 @@ package analysis.tactics.detective;
 import analysis.tactics.TacticalContext;
 import contracts.OrderForms;
 import domain.GameMap;
-import domain.Geography;
 import domain.OrderType;
 import domain.Province;
 import domain.UnitType;
@@ -14,7 +13,7 @@ import java.util.*;
 
 
 /**
- * Known matching sea-fleet graph. Coast-bearing submissions are preserved;
+ * Known matching convoy-fleet graph. Coast-bearing submissions are preserved;
  * army endpoints are canonical territories. No unknown order is a graph node.
  * Each route calculation uses one immutable topology and only eligible fleets.
  */
@@ -45,7 +44,7 @@ final class CandidateConvoyGraph {
 
             Province location = context.board().locationOf(convoy.unit());
 
-            if (location.geography != Geography.WATER)
+            if (!location.geography.canConvoy())
                 continue;
 
             if (Province.canonical(convoy.target()) != origin

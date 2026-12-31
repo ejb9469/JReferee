@@ -1,6 +1,7 @@
 package agents.generation;
 
 import contracts.OrderForm;
+import contracts.OrderForms;
 import domain.Nation;
 import domain.OrderType;
 import domain.Province;
@@ -27,7 +28,7 @@ import java.util.TreeMap;
 /**
  * Generates candidates using a uniform baseline policy without convoys.
  *
- * <p>Movement proposals omit CONVOY orders, non-adjacent Army moves, and
+ * <p>Movement proposals omit CONVOY orders, convoy-dependent Army moves, and
  * supports for those moves. Fleet movement and support for ordinary adjacent
  * moves remain available. The legal catalog and adjudication rules are
  * unchanged. FriendlyConvoyUniformActionGenerator enables same-nation convoys.</p>
@@ -165,7 +166,7 @@ public class UniformActionGenerator implements ActionGenerator {
                 Province destination = order.orderType() == OrderType.MOVE
                         ? order.target() : order.auxiliaryTarget();
                 if (mover != null && mover.unitType() == UnitType.ARMY
-                        && !state.board().locationOf(mover).isAdjacentTo(destination))
+                        && !OrderForms.isDirectMove(mover.unitType(), state.board().locationOf(mover), destination))
                     continue;
                 retained.add(order);
             }

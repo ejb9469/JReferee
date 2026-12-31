@@ -3,6 +3,7 @@ package parsing.diplobn;
 import adjudication.Order;
 import adjudication.util.Convoys;
 import adjudication.util.Orders;
+import contracts.OrderForms;
 import domain.*;
 import phase.UnitId;
 import phase.UnitLookup;
@@ -393,7 +394,7 @@ public class DiploBNAdjudicationComparator {
             return true;
 
         if (move.unitType != UnitType.ARMY
-                || move.pos0.isAdjacentTo(move.pos1)
+                || OrderForms.isDirectMove(move.unitType, move.pos0, move.pos1)
                 || !isCoastalProvince(move.pos0)
                 || !isCoastalProvince(move.pos1))
             return false;
@@ -403,7 +404,7 @@ public class DiploBNAdjudicationComparator {
         for (var entry : phase.board().locations().entrySet()) {
 
             if (entry.getKey().unitType() != UnitType.FLEET
-                    || entry.getValue().geography != Geography.WATER)
+                    || !entry.getValue().geography.canConvoy())
                 continue;
 
             possibleConvoys.add(new Order(
@@ -416,7 +417,7 @@ public class DiploBNAdjudicationComparator {
 
         }
 
-        // Use every fleet already at sea, regardless of its submitted order.
+        // Consider every fleet in convoy-capable terrain, regardless of its submitted order.
         // Missing convoy orders alone must not establish an invalid-move policy.
         return Convoys.drawConvoyPath(move, possibleConvoys).isEmpty();
 
@@ -686,7 +687,7 @@ public class DiploBNAdjudicationComparator {
 
             if (submitted.unitType != UnitType.FLEET
                     || submitted.pos0 == null
-                    || submitted.pos0.geography != Geography.WATER
+                    || !submitted.pos0.geography.canConvoy()
                     || submitted.pos1 == null)
                 return false;
 
@@ -713,7 +714,7 @@ public class DiploBNAdjudicationComparator {
                 || convoy.orderType != OrderType.CONVOY
                 || convoy.unitType != UnitType.FLEET
                 || convoy.pos0 == null
-                || convoy.pos0.geography != Geography.WATER
+                || !convoy.pos0.geography.canConvoy()
                 || submissions == null)
             return false;
 
@@ -746,7 +747,7 @@ public class DiploBNAdjudicationComparator {
             if (candidate.orderType != OrderType.CONVOY
                     || candidate.unitType != UnitType.FLEET
                     || candidate.pos0 == null
-                    || candidate.pos0.geography != Geography.WATER
+                    || !candidate.pos0.geography.canConvoy()
                     || candidate.pos1 != move.pos0
                     || candidate.pos2 != move.pos1
                     || !candidate.verdict
@@ -960,7 +961,7 @@ public class DiploBNAdjudicationComparator {
         if (!order.resolved || order.visited || order.getSnapshot() != null)
             return false;
 
-        if (order.pos0 == null || order.pos0.geography != Geography.WATER)
+        if (order.pos0 == null || !order.pos0.geography.canConvoy())
             return false;
 
         return order.pos2 != null && !isCoastalProvince(order.pos2);

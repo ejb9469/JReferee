@@ -1,10 +1,33 @@
 package testing.selfcheck;
 
+import adjudication.Jury;
+import adjudication.ResolutionState;
+import agents.generation.*;
+import analysis.tactics.TacticalContext;
+import analysis.tactics.detective.ForeignCooperationDetective;
+import analysis.tactics.detective.MultiRouteConvoyDetective;
 import contracts.OrderForms;
+import domain.CoastType;
 import domain.GameMap;
+import domain.GamePhase;
+import domain.Geography;
+import domain.Nation;
 import domain.Province;
 import domain.UnitType;
+import game.BoardState;
+import game.GameMoment;
+import game.GameState_Movement;
 import parsing.datc.DATCParser;
+import phase.AdjustmentInput;
+import phase.MovementInput;
+import phase.Order;
+import phase.RetreatInput;
+import phase.UnitId;
+import phase.adjustments.AdjustmentProcessor;
+import phase.adjustments.BuildOrder;
+import phase.movement.MovementProcessor;
+import phase.retreats.RetreatOrder;
+import phase.retreats.RetreatProcessor;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -25,6 +48,7 @@ public final class ProvinceGraphSelfCheck {
         graphSnapshots();
         coasts();
         aliases();
+        straits();
         destinations();
         System.out.println("ProvinceGraphSelfCheck passed");
     }
@@ -129,6 +153,201 @@ public final class ProvinceGraphSelfCheck {
                 "Unique destination coast lost");
         require(OrderForms.inferDestinationCoast(Province.MAO, Province.Spa) == Province.Spa,
                 "Ambiguous destination coast inferred");
+    }
+
+    private static void straits() {
+        Geography geography = Province.Tun.geography;
+        CoastType coastType = Province.Tun.coastType;
+        int coastId = Province.Tun.coastId;
+        Nation homeowner = Province.Tun.homeowner;
+        try {
+            Province.Tun.geography = Geography.STRAIT;
+            Province.Tun.coastType = CoastType.NONE;
+            Province.Tun.coastId = -1;
+            straitGeometry();
+            straitConvoys();
+            straitRetreatsAndBuilds();
+            straitOrders();
+        } finally {
+            Province.Tun.geography = geography;
+            Province.Tun.coastType = coastType;
+            Province.Tun.coastId = coastId;
+            Province.Tun.homeowner = homeowner;
+        }
+        UnitId fleet = unit(Nation.FRANCE, UnitType.FLEET, Province.Tun);
+        require(!OrderForms.isValidMovementOrder(
+                Order.convoy(fleet, Province.Naf, Province.Nap), Province.Tun),
+                "Standard coastal fleets must not convoy");
+    }
+
+    private static void straitGeometry() {
+        for (UnitType type : UnitType.values()) {
+            UnitId island = unit(Nation.FRANCE, type, Province.Tun);
+            UnitId mainland = unit(Nation.FRANCE, type, Province.Naf);
+            require(OrderForms.isValidMovementOrder(Order.hold(island), Province.Tun),
+                    type + " must be able to occupy a strait");
+            require(OrderForms.isPotentialMove(type, Province.Naf, Province.Tun)
+                    && OrderForms.isPotentialMove(type, Province.Tun, Province.Naf),
+                    type + " must have potential moves to and from a strait");
+            require(OrderForms.isDirectMove(type, Province.Naf, Province.Tun) == (type == UnitType.FLEET)
+                    && OrderForms.isDirectMove(type, Province.Tun, Province.Naf) == (type == UnitType.FLEET),
+                    "Only fleets may move directly across a strait boundary");
+            require(OrderForms.isValidRetreatOrder(new RetreatOrder(island, Province.Naf), Province.Tun)
+                    == (type == UnitType.FLEET)
+                    && OrderForms.isValidRetreatOrder(new RetreatOrder(mainland, Province.Tun), Province.Naf)
+                    == (type == UnitType.FLEET), "Strait retreats must use direct movement");
+            require(OrderForms.canSupportTo(type, Province.Naf, Province.Tun) == (type == UnitType.FLEET)
+                    && OrderForms.canSupportTo(type, Province.Tun, Province.Naf) == (type == UnitType.FLEET),
+                    "Strait support must use direct movement");
+        }
+        require(OrderForms.canSupportTo(UnitType.FLEET, Province.WES, Province.Tun),
+                "A fleet at sea must be able to support an army on a strait");
+        UnitId army = unit(Nation.FRANCE, UnitType.ARMY, Province.Tun);
+        UnitId fleet = unit(Nation.FRANCE, UnitType.FLEET, Province.Tun);
+        expect(IllegalArgumentException.class, () ->
+                new BoardState(Map.of(army, Province.Tun, fleet, Province.Tun), Map.of()));
+    }
+
+    private static void straitConvoys() {
+        UnitId western = unit(Nation.FRANCE, UnitType.FLEET, Province.WES);
+        for (MovementProcessor.Policy policy : MovementProcessor.Policy.values()) {
+            MovementProcessor processor = new MovementProcessor(policy, 3, 0);
+            for (Province origin : List.of(Province.Naf, Province.Tun)) {
+                Province destination = origin == Province.Naf ? Province.Tun : Province.Naf;
+                UnitId army = unit(Nation.FRANCE, UnitType.ARMY, origin);
+                Order move = Order.move(army, destination);
+                var missing = processor.process(new MovementInput(Map.of(army, origin), List.of(move)));
+                require(missing.finalLocations().get(army) == origin,
+                        policy + ": strait army moved without a convoy");
+                Map<UnitId, Province> locations = Map.of(army, origin, western, Province.WES);
+                var result = processor.process(new MovementInput(locations,
+                        List.of(move, Order.convoy(western, origin, destination))));
+                require(result.finalLocations().get(army) == destination,
+                        policy + ": army failed to use a strait convoy endpoint");
+                if (destination == Province.Tun)
+                    require(new BoardState(locations, Map.of()).afterFallTurn(result).ownerOf(Province.Tun)
+                            == Nation.FRANCE, "Convoyed army must capture a strait supply center");
+
+                var inquiry = new adjudication.Order(move, origin);
+                require(new Jury(List.of(inquiry)).inquire().stateOf(inquiry) == ResolutionState.FAILURE,
+                        "Jury must require a convoy across an adjacent strait boundary");
+            }
+
+            UnitId army = unit(Nation.FRANCE, UnitType.ARMY, Province.Naf);
+            UnitId island = unit(Nation.FRANCE, UnitType.FLEET, Province.Tun);
+            UnitId tyrrhenian = unit(Nation.FRANCE, UnitType.FLEET, Province.TYS);
+            Order move = Order.move(army, Province.Nap);
+            Order firstConvoy = Order.convoy(island, Province.Naf, Province.Nap);
+            Order secondConvoy = Order.convoy(tyrrhenian, Province.Naf, Province.Nap);
+            var carried = processor.process(new MovementInput(
+                    Map.of(army, Province.Naf, island, Province.Tun, tyrrhenian, Province.TYS),
+                    List.of(move, firstConvoy, secondConvoy)));
+            require(carried.finalLocations().get(army) == Province.Nap,
+                    policy + ": strait fleet must participate in a convoy chain");
+
+            UnitId attacker = unit(Nation.ITALY, UnitType.FLEET, Province.ION);
+            UnitId supporter = unit(Nation.ITALY, UnitType.FLEET, Province.WES);
+            var disrupted = processor.process(new MovementInput(
+                    Map.of(army, Province.Naf, island, Province.Tun, tyrrhenian, Province.TYS,
+                            attacker, Province.ION, supporter, Province.WES),
+                    List.of(move, firstConvoy, secondConvoy, Order.move(attacker, Province.Tun),
+                            Order.supportMove(supporter, Province.ION, Province.Tun))));
+            require(disrupted.dislodgements().containsKey(island)
+                    && disrupted.finalLocations().get(army) == Province.Naf,
+                    policy + ": dislodging a strait fleet must disrupt its convoy");
+
+            UnitId atlantic = unit(Nation.ITALY, UnitType.FLEET, Province.MAO);
+            UnitId lyon = unit(Nation.ITALY, UnitType.FLEET, Province.LYO);
+            var disruptedLanding = processor.process(new MovementInput(
+                    Map.of(army, Province.Naf, western, Province.WES, atlantic, Province.MAO, lyon, Province.LYO),
+                    List.of(Order.move(army, Province.Tun), Order.convoy(western, Province.Naf, Province.Tun),
+                            Order.move(atlantic, Province.WES), Order.supportMove(lyon, Province.MAO, Province.WES))));
+            require(disruptedLanding.dislodgements().containsKey(western)
+                    && disruptedLanding.finalLocations().get(army) == Province.Naf,
+                    policy + ": disrupted strait landing must not fall back to direct movement");
+        }
+    }
+
+    private static void straitRetreatsAndBuilds() {
+        MovementProcessor processor = new MovementProcessor(MovementProcessor.Policy.JUDGE, 1, 0);
+        UnitId attacker = unit(Nation.ITALY, UnitType.FLEET, Province.WES);
+        UnitId supporter = unit(Nation.ITALY, UnitType.FLEET, Province.ION);
+        for (UnitType type : UnitType.values()) {
+            UnitId defender = unit(Nation.FRANCE, type, Province.Tun);
+            var movement = processor.process(new MovementInput(
+                    Map.of(defender, Province.Tun, attacker, Province.WES, supporter, Province.ION),
+                    List.of(Order.hold(defender), Order.move(attacker, Province.Tun),
+                            Order.supportMove(supporter, Province.WES, Province.Tun))));
+            var retreat = new RetreatProcessor().process(new RetreatInput(movement,
+                    List.of(new RetreatOrder(defender, Province.Naf))));
+            require(retreat.finalLocations().get(defender) == (type == UnitType.FLEET ? Province.Naf : null),
+                    "Only a fleet can retreat from a strait");
+        }
+        Province.Tun.homeowner = Nation.FRANCE;
+        var emptyMovement = processor.process(new MovementInput(Map.of(), List.of()));
+        var emptyRetreat = new RetreatProcessor().process(new RetreatInput(emptyMovement, List.of()));
+        for (UnitType type : UnitType.values()) {
+            var adjustment = new AdjustmentProcessor().process(new AdjustmentInput(1901, emptyRetreat,
+                    Map.of(Province.Tun, Nation.FRANCE), List.of(new BuildOrder(Nation.FRANCE, type, Province.Tun))));
+            require(adjustment.builtUnits().size() == 1
+                    && adjustment.builtUnits().iterator().next().unitType() == type,
+                    type + " must be buildable at an eligible strait home center");
+        }
+    }
+
+    private static void straitOrders() {
+        GameMoment moment = new GameMoment(1901, GamePhase.SPRING_MOVEMENT);
+        UnitId army = unit(Nation.FRANCE, UnitType.ARMY, Province.Naf);
+        var alone = new GameState_Movement(moment, new BoardState(Map.of(army, Province.Naf), Map.of()));
+        var aloneCatalog = new LegalOrderGenerator().generate(alone, Nation.FRANCE);
+        Order landing = Order.move(army, Province.Tun);
+        var candidate = new ActionCandidate(Nation.FRANCE, List.of(landing), 0,
+                ActionCandidate.Source.HEURISTIC);
+        require(new MovementFeasibility(alone, aloneCatalog).inspect(candidate).stream()
+                .anyMatch(finding -> finding.code() == MovementFeasibility.Code.NO_CONVOY_ROUTE),
+                "An adjacent strait landing must report its missing convoy");
+        var request = new ActionGenerationRequest(alone, Nation.FRANCE, 8, 0);
+        for (ActionGenerator generator : List.of(new UniformActionGenerator(),
+                new FriendlyConvoyUniformActionGenerator()))
+            require(generator.generate(request, aloneCatalog).stream()
+                    .noneMatch(action -> action.orders().contains(landing)),
+                    "A proposal without a convoy route must exclude the adjacent strait landing");
+
+        UnitId island = unit(Nation.FRANCE, UnitType.FLEET, Province.Tun);
+        UnitId tyrrhenian = unit(Nation.FRANCE, UnitType.FLEET, Province.TYS);
+        var board = new BoardState(
+                Map.of(army, Province.Naf, island, Province.Tun, tyrrhenian, Province.TYS), Map.of());
+        var state = new GameState_Movement(moment, board);
+        var catalog = new LegalOrderGenerator().generate(state, Nation.FRANCE);
+        Order convoy = Order.convoy(island, Province.Naf, Province.Nap);
+        require(catalog.contains(convoy), "Legal orders must include convoying from a strait");
+        require(agents.encoding.MovementInput.Option.from(convoy, Province.Tun).origin() == Province.Tun,
+                "Movement encoding must accept a strait convoy");
+        var carried = new ActionCandidate(Nation.FRANCE,
+                List.of(Order.move(army, Province.Nap), convoy, Order.convoy(tyrrhenian, Province.Naf, Province.Nap)),
+                0, ActionCandidate.Source.HEURISTIC);
+        require(new MovementFeasibility(state, catalog).inspect(carried).stream()
+                .noneMatch(finding -> finding.kind() == MovementFeasibility.Kind.BLOCKER),
+                "A strait fleet must count in proposal convoy routes");
+
+        UnitId foreign = unit(Nation.ENGLAND, UnitType.FLEET, Province.Tun);
+        UnitId western = unit(Nation.FRANCE, UnitType.FLEET, Province.WES);
+        var context = new TacticalContext("strait-self-check", moment,
+                new BoardState(Map.of(army, Province.Naf, foreign, Province.Tun,
+                        western, Province.WES, tyrrhenian, Province.TYS), Map.of()),
+                Map.of(army, Order.move(army, Province.Nap),
+                        foreign, Order.convoy(foreign, Province.Naf, Province.Nap),
+                        western, Order.convoy(western, Province.Naf, Province.Nap),
+                        tyrrhenian, Order.convoy(tyrrhenian, Province.Naf, Province.Nap)));
+        require(new MultiRouteConvoyDetective().investigate(context).size() == 1,
+                "Tactical routes must include the alternate path through a strait fleet");
+        require(new ForeignCooperationDetective().investigate(context).size() == 1,
+                "Foreign strait fleets must count as convoy cooperation");
+    }
+
+    @SuppressWarnings("deprecation")
+    private static UnitId unit(Nation owner, UnitType type, Province location) {
+        return new UnitId(owner, type, location);
     }
 
     private static void require(boolean condition, String message) {

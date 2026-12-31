@@ -2,7 +2,6 @@ package agents.generation;
 
 import contracts.OrderForm;
 import contracts.OrderForms;
-import domain.Geography;
 import domain.OrderType;
 import domain.Province;
 import domain.UnitType;
@@ -25,8 +24,8 @@ import java.util.Objects;
  * move. Foreign support remains available, but a supported foreign Army's
  * convoy move requires a possible route using that Army's own fleets.</p>
  *
- * <p>Fleet locations come from the board. Fleets in coastal provinces cannot
- * convoy. Ordinary adjacent Army moves require no route; matching convoys
+ * <p>Fleet locations come from the board. Fleets in water and strait provinces
+ * can convoy. Direct Army moves require no route; matching convoys
  * between adjacent provinces remain available.</p>
  *
  * <p>Up to 32 times the requested candidate count is proposed by the uniform
@@ -79,7 +78,7 @@ public class FriendlyConvoyUniformActionGenerator implements ActionGenerator {
                     continue;
                 if (army != null && army.unitType() == UnitType.ARMY && destination != null
                         && (order.orderType() == OrderType.CONVOY
-                        || !state.board().locationOf(army).isAdjacentTo(destination))) {
+                        || !OrderForms.isDirectMove(army.unitType(), state.board().locationOf(army), destination))) {
                     Order move = Order.move(army, destination);
                     if (!possibleRoutes.computeIfAbsent(move, ignored ->
                             hasRoute(state, move, possibleConvoys(state, move))))
@@ -115,7 +114,7 @@ public class FriendlyConvoyUniformActionGenerator implements ActionGenerator {
         for (var entry : state.board().locations().entrySet())
             if (entry.getKey().owner() == move.owner()
                     && entry.getKey().unitType() == UnitType.FLEET
-                    && entry.getValue().geography == Geography.WATER)
+                    && entry.getValue().geography.canConvoy())
                 convoys.add(Order.convoy(entry.getKey(),
                         state.board().locationOf(move.unit()), move.target()));
         return convoys;
@@ -139,7 +138,7 @@ public class FriendlyConvoyUniformActionGenerator implements ActionGenerator {
         }
         for (Order order : submitted.values()) {
             if (order.orderType() == OrderType.MOVE && order.unitType() == UnitType.ARMY
-                    && !state.board().locationOf(order.unit()).isAdjacentTo(order.target())
+                    && !OrderForms.isDirectMove(order.unitType(), state.board().locationOf(order.unit()), order.target())
                     && !hasRoute(state, order, convoys))
                 return false;
             if (order.orderType() == OrderType.CONVOY) {
@@ -153,7 +152,7 @@ public class FriendlyConvoyUniformActionGenerator implements ActionGenerator {
             if (order.orderType() == OrderType.SUPPORT && order.auxiliaryTarget() != null) {
                 UnitId army = occupants.get(Province.canonical(order.target()));
                 if (army != null && army.owner() == candidate.power() && army.unitType() == UnitType.ARMY
-                        && !state.board().locationOf(army).isAdjacentTo(order.auxiliaryTarget())) {
+                        && !OrderForms.isDirectMove(army.unitType(), state.board().locationOf(army), order.auxiliaryTarget())) {
                     Order move = submitted.get(army);
                     if (move.orderType() != OrderType.MOVE || move.target() != order.auxiliaryTarget()
                             || !hasRoute(state, move, convoys))

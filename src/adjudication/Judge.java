@@ -570,12 +570,12 @@ public class Judge implements Adjudicator, ParadoxTransparent {
                             Orders.locateCorresponding(order, this.orders);
 
                     if (matchingMoveOrder != null) {
-                        if (!matchingMoveOrder.pos0.isAdjacentTo(
+                        if (!OrderForms.isDirectMove(
+                                matchingMoveOrder.unitType,
+                                matchingMoveOrder.pos0,
                                 matchingMoveOrder.pos1
                         )) {
-                            // There exists a Move to & from non-adjacent squares that matches this convoy's specifications,
-                            // and this convoy is now dislodged...
-                            // Therefore, force `matchingMoveOrder` to reevaluate!
+                            // A convoy-dependent move must be reconsidered when its fleet is dislodged.
                             // Note: THIS IS A 'SHORTCUT' AND VIOLATES THE DIVISION OF RESPONSIBILITY BTWN. `ADJUDICATE()` AND `RESOLVE()`
                             matchingMoveOrder.resolved = false;
                             resolve(
@@ -924,7 +924,7 @@ public class Judge implements Adjudicator, ParadoxTransparent {
             return false;
 
         if (moveOrder.unitType == UnitType.ARMY
-                && !moveOrder.pos0.isAdjacentTo(moveOrder.pos1)) {
+                && !OrderForms.isDirectMove(moveOrder.unitType, moveOrder.pos0, moveOrder.pos1)) {
             return convoyPathSuccessful(
                     moveOrder,
                     optimistic,
