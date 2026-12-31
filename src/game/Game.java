@@ -46,20 +46,20 @@ public class Game
 
 
     private final Processor<MovementInput, MovementResult>
-            movementProcessor;
+                        movementProcessor;
 
     private final Processor<RetreatInput, RetreatResult>
-            retreatProcessor;
+                        retreatProcessor;
 
     private final Processor<AdjustmentInput, AdjustmentResult>
-            adjustmentProcessor;
+                        adjustmentProcessor;
 
     @Deprecated  // Press will (probably) be handled elsewhere, for now --> deprecated [ @ 11-04-26 ]
-    private final PressLedger pressLedger;
+    private final       PressLedger pressLedger;
 
     @Deprecated  // this is unnecessary overhead [ @ 11-06-26 ]
     private final List<Processor<? extends PhaseInput, ? extends PhaseResult>>
-            processorHistory = new ArrayList<>();
+                        processorHistory = new ArrayList<>();
 
 
     private @Nullable   GameState savedState;
@@ -68,7 +68,7 @@ public class Game
 
     private             BoardState board;
     private             int year;
-    private GamePhase phase;
+    private             GamePhase phase;
 
     /*
      * Stored only while a retreat phase is active. Retreat processing needs
