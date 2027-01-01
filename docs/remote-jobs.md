@@ -394,6 +394,11 @@ remote-configs\<campaign>\
 | `learning.json` | Complete learning schedule and optimizer settings |
 | `remote_campaign.ps1` | Exact helper copy used to operate this deployment |
 
+The generated JSON files use UTF-8 without a byte-order mark. When reading
+them in PowerShell, specify `-Encoding UTF8`, as in the examples below.
+( Windows PowerShell 5.1 otherwise uses the system ANSI encoding, which can
+corrupt non-ASCII path names. )
+
 The final shared `workers.json` is created in step 8. You do not hand-write it.
 All shared paths must agree across the profiles. Relative helper-setting paths
 resolve from the settings file's directory; `%VARIABLE%` paths expand on the
@@ -509,7 +514,7 @@ optimizer, replace this step with
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $Settings = Get-Content '.\coordinator.json' -Raw | ConvertFrom-Json
+    $Settings = Get-Content '.\coordinator.json' -Raw -Encoding UTF8 | ConvertFrom-Json
     if (Test-Path -LiteralPath $Settings.run) {
         throw 'Campaign directory exists. Inspect it before proceeding.'
     }
@@ -743,7 +748,7 @@ After all learning rounds complete, select either command in D1 by setting
 `$Stage`:
 
 ```powershell
-$Settings = Get-Content '.\coordinator.json' -Raw | ConvertFrom-Json
+$Settings = Get-Content '.\coordinator.json' -Raw -Encoding UTF8 | ConvertFrom-Json
 $Stage = 'compare'
 & $Settings.python -B -X utf8 "$($Settings.run)\runtime\training" $Stage --run $Settings.run
 if ($LASTEXITCODE -ne 0) { throw 'Evaluation/comparison failed; preserve its outputs.' }
@@ -837,7 +842,7 @@ replace step 7 with this block in D1:
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $Settings = Get-Content '.\coordinator.json' -Raw | ConvertFrom-Json
+    $Settings = Get-Content '.\coordinator.json' -Raw -Encoding UTF8 | ConvertFrom-Json
     $Source = Read-Host 'Full completed source campaign path'
     if (Test-Path -LiteralPath $Settings.run) {
         throw 'New campaign directory already exists.'

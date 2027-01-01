@@ -43,7 +43,7 @@ function Require-File([string]$Path) {
 
 function Read-Json([string]$Path) {
     Require-File $Path
-    Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    Get-Content -LiteralPath $Path -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
 function Expand-Text([string]$Text) {
