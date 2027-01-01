@@ -1,0 +1,30 @@
+{
+  "schema": "remote-campaign-helper-v1",
+  "role": "worker",
+  "workerId": "worker-a",
+  "run": "R:\\campaigns\\example",
+  "workerConfig": "R:\\config\\workers.json",
+  "python": "python",
+  "javaHome": "%JAVA_HOME%",
+  "share": {
+    "hostIp": "100.64.10.1",
+    "name": "TrainData",
+    "drive": "R:",
+    "account": "COORDINATOR-PC\\TrainShare"
+  },
+  "workerFirewall": {
+    "name": "Training-Worker-A",
+    "allowedClientIps": ["100.64.10.1"]
+  },
+  "tls": {
+    "directory": "%LOCALAPPDATA%\\RemoteTraining\\example",
+    "identityFile": "identity.p12",
+    "trustFile": "peers.p12",
+    "identityAlias": "worker-a",
+    "publicCertificate": "R:\\config\\worker-a.cer",
+    "validityDays": 365,
+    "trustedPeers": [
+      {"alias": "coordinator", "certificate": "R:\\config\\coordinator.cer"}
+    ]
+  }
+}

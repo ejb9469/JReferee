@@ -1,0 +1,43 @@
+{
+  "schema": "remote-campaign-helper-v1",
+  "role": "coordinator",
+  "workerId": "coordinator",
+  "run": "R:\\campaigns\\example",
+  "workerConfig": "R:\\config\\workers.json",
+  "python": "C:\\Projects\\Engine\\.venv\\Scripts\\python.exe",
+  "javaHome": "%JAVA_HOME%",
+  "share": {
+    "hostIp": "100.64.10.1",
+    "name": "TrainData",
+    "drive": "R:",
+    "root": "D:\\TrainData",
+    "account": "COORDINATOR-PC\\TrainShare",
+    "allowedClientIps": ["100.64.10.2"],
+    "firewallRule": "Training-SMB"
+  },
+  "tls": {
+    "directory": "%LOCALAPPDATA%\\RemoteTraining\\example",
+    "identityFile": "identity.p12",
+    "trustFile": "peers.p12",
+    "identityAlias": "coordinator",
+    "publicCertificate": "R:\\config\\coordinator.cer",
+    "validityDays": 365,
+    "trustedPeers": [
+      {"alias": "coordinator", "certificate": "R:\\config\\coordinator.cer"},
+      {"alias": "worker-a", "certificate": "R:\\config\\worker-a.cer"}
+    ]
+  },
+  "initialize": {
+    "projectRoot": "C:\\Projects\\Engine",
+    "learningConfig": "R:\\config\\learning.json",
+    "classpath": [
+      "C:\\Projects\\Engine\\out\\production\\Engine",
+      "C:\\Libraries\\annotations.jar"
+    ],
+    "policy": "C:\\Models\\policy.pt",
+    "anchor": "C:\\Models\\anchor.bin",
+    "valueModel": "C:\\Models\\value.bin",
+    "seedLedger": "C:\\Projects\\Engine\\data\\learning-seeds.sqlite3",
+    "referenceExport": null
+  }
+}
