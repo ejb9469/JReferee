@@ -1,4 +1,4 @@
-# Remote jobs: installation and campaign operation
+# Remote Jobs: Installation and Campaign Guide
 
 This guide installs and operates remote policy/value learning jobs on a Windows
 desktop coordinator and a Windows remote worker, such as an EC2 instance.
@@ -19,6 +19,8 @@ worker configuration supports more endpoints; see [Adding workers](#adding-worke
 These instructions cover the learning-job integration, not deployment of an
 arbitrary remote shell.
 
+---
+
 ## Contents
 
 - [Machines, windows, and storage](#machines-windows-and-storage)
@@ -32,6 +34,8 @@ arbitrary remote shell.
 - [Continue a trained learner](#continuing-a-trained-learner)
 - [Bootstrap the first seed ledger](#first-install-seed-bootstrap)
 - [Troubleshooting](#troubleshooting)
+
+---
 
 ## Read before starting
 
@@ -49,6 +53,8 @@ arbitrary remote shell.
   the IDE's complete engine output.
 - Existing campaigns continue through their own frozen runtime. Replacing
   repository files does not upgrade a campaign that lacks remote support.
+
+---
 
 ## Machines, windows, and storage
 
@@ -78,6 +84,8 @@ hard-link support. Keep the seed ledger on the coordinator's local disk.
 The commands below use a new campaign name such as `cloud-003`. That name is
 an example. Choose an unused name and enter it consistently in the wizard.
 Keep the local JSON settings available before mounting the share.
+
+---
 
 ## 1. Install prerequisites
 
@@ -725,6 +733,8 @@ Once the coordinator has returned successfully and no work is active, Ctrl+C
 in E1 and D2 stops the idle listeners. Wait for each to exit before closing
 the window or starting another campaign on those ports.
 
+---
+
 ### Evaluation after learning
 
 Evaluation and controlled comparison use the frozen coordinator training CLI.
@@ -744,6 +754,8 @@ if ($LASTEXITCODE -ne 0) { throw 'Evaluation/comparison failed; preserve its out
 Use `$Stage = 'evaluate'` for the latter. Comparison reserves additional fresh
 seeds through the existing ledger. Neither operation updates the incumbent.
 Read [training/README.md](../training/README.md) for result interpretation.
+
+---
 
 ## Restarting and recovering the same campaign
 
@@ -776,6 +788,8 @@ existing record and does not change its settings:
 .\remote_campaign.ps1 -Settings .\coordinator.json -Action Configure
 ```
 
+---
+
 ### Files to preserve
 
 | Location | Purpose |
@@ -793,6 +807,8 @@ existing record and does not change its settings:
 A ZIP of the campaign directory does not automatically include the external
 ledger, settings bundle, or private TLS stores.
 
+---
+
 ## Starting another campaign
 
 Choose a new campaign name, local bundle directory, shared run directory, and
@@ -804,6 +820,8 @@ Reuse the share and installed software when compatible.
 It does not select its latest learned snapshot. Reusing machine certificates
 is optional; match their current paths and aliases and check their validity
 and IP SANs. Changed endpoint addresses require matching certificates.
+
+---
 
 ### Continuing a trained learner
 
@@ -849,6 +867,8 @@ source therefore must already contain remote-learning support.
 
 After success, continue with steps 8-12. The new campaign starts at round 1.
 Do not also run ordinary `Initialize` to create that same output.
+
+---
 
 ## First-install seed bootstrap
 
@@ -916,6 +936,8 @@ Keep the bootstrap directory and ledger. No remote workers or SMB mapping are
 needed for this local bootstrap. Return to step 3 and use `$Baseline` when
 generating the first remote campaign.
 
+---
+
 ## Adding workers
 
 The generator creates two profiles/endpoints. For a new campaign requiring
@@ -942,6 +964,8 @@ the lower-level worker parser also accepts IPv6.
 Do not add/remove workers or change capacity by editing an already-recorded
 campaign configuration. Plan a new campaign configuration for that change.
 
+---
+
 ## Troubleshooting
 
 | Symptom | Action |
@@ -966,7 +990,4 @@ The last point is an experiment-design concern. Policy and value optimizers
 have different update counts, so a shared warmup length can affect them very
 differently. Change learning budgets only when planning a new campaign.
 
-For lower-level launch commands and receipt details, see
-[`training/remote-training.txt`](../training/remote-training.txt). For
-algorithm, model, evaluation, and seed-contract details, see
-[`training/README.md`](../training/README.md).
+---
