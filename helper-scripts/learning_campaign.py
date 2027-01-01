@@ -33,6 +33,13 @@ Run. Run uses the historical-replay helper, then compares with the inherited
 fixed reference and writes continuation-feedback.json. Repeat the same stage
 after interruption. Preserve incomplete directories and all seed reservations.
 
+--remote-config selects remote collection during Prepare. The same historical
+replay, fitting, fixed-reference comparison and feedback run on the coordinator.
+The source must already have frozen remote support and satisfy the same local
+continuation prerequisites. Remote endpoints and this driver are preserved under
+remote-continuation; Run inherits them and rejects configuration changes.
+--workers is unavailable in remote mode; comparison keeps settings.workers.
+
 This supports the reviewed helper versions below and their existing 2-12 round,
 one-epoch contract. It provides no hyperparameter, reference, or deployment
 override. Keep existing campaign-specific launchers for already prepared runs.
@@ -55,6 +62,7 @@ from types import SimpleNamespace
 PREPARATION = "continuation-preparation.json"
 FEEDBACK = "continuation-feedback.json"
 WORKER_EXECUTION = "worker-execution.json"
+REMOTE_CONTINUATION = "remote-continuation.json"
 EXECUTION_SCHEMA = "jreferee-campaign-worker-execution-v1"
 HELPERS = {
     "reference": ("fixed-reference/reference_compare.py", {
@@ -217,6 +225,84 @@ def execution_pool(api, execution):
 
 def execution_report(report, execution):
     return report if execution is None else {**report, "worker_execution": execution}
+
+
+def remote_configuration(runtime_run, path, saved):
+    require((runtime_run / "runtime/training/remote.py").is_file(),
+            "The source needs frozen remote support; preserve existing runtimes")
+    from training.remote import Configuration, frozen_plan
+
+    frozen_plan(runtime_run)
+    configuration = Configuration.read(path)
+    if saved is not None:
+        require(configuration.document() == saved["configuration"],
+                "Remote configuration differs from the prepared continuation")
+    return configuration
+
+
+def remote_execution(api, run, configuration, create=False):
+    path = relative_file(run, REMOTE_CONTINUATION)
+    saved = read_pinned(path) if path.exists() else None
+    origin = Path(__file__).resolve()
+    expected = {
+        "schema": "jreferee-remote-continuation-v1", "protocol": receipt(run / "protocol.json"),
+        "configuration": configuration.document(), "runner": receipt(origin),
+        "fitting": "COORDINATOR", "comparison": "COORDINATOR",
+    }
+    require(not (run / WORKER_EXECUTION).exists(), "Local worker override conflicts with remote continuation")
+    if saved is None:
+        require(create and not (run / PREPARATION).exists() and not any((run / "rounds").iterdir())
+                and not (run / "remote-execution.json").exists(),
+                "Choose remote continuation during Prepare before any collection")
+    else:
+        require(saved == expected,
+                "Remote continuation or launcher changed; use the preserved remote-continuation/learning_campaign.py")
+    directory = relative_file(run, "remote-continuation")
+    if create:
+        directory.mkdir(exist_ok=True)
+    runner, config = directory / "learning_campaign.py", directory / "workers.json"
+    if create and not runner.exists():
+        api.artifacts.freeze(origin, runner)
+    require(receipt(runner) == expected["runner"], "Preserved remote continuation runner changed")
+    if create and not config.exists():
+        api.artifacts.write_json(config, expected["configuration"])
+    require(read_pinned(config) == expected["configuration"], "Preserved remote configuration changed")
+    if saved is None:
+        api.artifacts.write_json(path, expected)
+    return {"file": REMOTE_CONTINUATION, "receipt": receipt(path)}
+
+
+@contextmanager
+def remote_collection(api, history, run, configuration):
+    if configuration is None:
+        yield
+        return
+    from training.remote import RemoteCollector
+
+    original = history.collect
+    require(original is api.experiment.collect, "Unsupported frozen historical collection hook")
+    collector = RemoteCollector(configuration)
+    prepared = False
+
+    def collect(destination, plan, settings, number):
+        nonlocal prepared
+        require(Path(destination) == run, "Remote collector was invoked for a different campaign")
+        if not prepared:
+            # The historical runner holds the campaign lock while invoking this hook.
+            collector.prepare(run, plan)
+            prepared = True
+        return original(destination, plan, settings, number, collector=collector)
+
+    history.collect = collect
+    try:
+        yield
+    finally:
+        history.collect = original
+
+
+def continuation_report(report, execution, remote):
+    report = execution_report(report, execution)
+    return report if remote is None else {**report, "remote_continuation": remote}
 
 
 def check_comparison(result, protocol, snapshot, settings, fixed):
@@ -486,16 +572,35 @@ def paths(root, source_name, run_name):
     return source, run
 
 
-def execute(command, root, source_name, run_name, workers=None):
+def execute(command, root, source_name, run_name, workers=None, remote_config=None):
     require(workers is None or (type(workers) is int and 1 <= workers <= 12),
             "Execution workers must be between 1 and 12")
     source_path, run = paths(root, source_name, run_name)
     require(command == "prepare" or (run / PREPARATION).is_file(),
             "Run Prepare with this launcher first; retain the original launcher for an existing campaign")
-    api = bootstrap(source_path, source_path if command == "prepare" else run)
+    remote_path = run / REMOTE_CONTINUATION
+    remote_saved = read_pinned(remote_path) if remote_path.exists() else None
+    remote_mode = remote_config is not None or remote_saved is not None
+    require(not remote_mode or (workers is None and not (run / WORKER_EXECUTION).exists()),
+            "--workers applies to local continuation; remote comparison uses the inherited settings.workers")
+    require(remote_mode or not (run / "remote-execution.json").exists(),
+            "Use the original remote launcher for this campaign")
+    previous = read_pinned(run / PREPARATION) if (run / PREPARATION).exists() else None
+    if previous is not None:
+        require(("remote_continuation" in previous) == remote_mode,
+                "Cannot switch a prepared campaign between local and remote collection")
+    runtime_run = source_path if command == "prepare" else run
+    api = bootstrap(source_path, runtime_run)
+    configuration = None
+    if remote_mode:
+        candidate = root / remote_config if remote_config is not None else run / "remote-continuation/workers.json"
+        configuration = remote_configuration(runtime_run, candidate, remote_saved)
+    require(all((source_path / name).is_file() for name in
+                ("historical-replay/complete.json", "fixed-reference/complete.json", "comparison.json")),
+            "Continuation requires a completed historical-replay source with its fixed-reference comparison, "
+            "as learning_campaign.ps1 does. A basic remote campaign is not eligible")
     source = inspect_source(api, source_path)
-    if (run / PREPARATION).exists():
-        previous = api.artifacts.read_json(run / PREPARATION)
+    if previous is not None:
         require(previous["source"] == str(source.path) and previous["source_protocol"] == source.protocol
                 and previous["source_snapshot"] == source.snapshot
                 and previous["source_evidence"] == source.evidence
@@ -512,30 +617,38 @@ def execute(command, root, source_name, run_name, workers=None):
                         and not any(run.glob("round*-preparation.json")),
                         "Keep this existing campaign's original launcher; no new preparation was written")
             api.experiment.initial_snapshot(run, plan, settings)
-            execution = worker_execution(api, run, plan, workers, create=True)
+            execution = None if remote_mode else worker_execution(api, run, plan, workers, create=True)
+            remote = remote_execution(api, run, configuration, create=True) if remote_mode else None
         check_continuity(api, source, run, plan)
         source.reference.prepare(run, source.package, source.fixed["package"]["sha256"])
         source.history.prepare(run, source.path, source.count)
         report, _, _, _ = preparation(api, source, run, plan, settings)
-        report = execution_report(report, execution)
+        report = continuation_report(report, execution, remote)
         publish_report(api, run / PREPARATION, report)
         print(f"Prepared {run.name}. Return {run / PREPARATION} for review.")
         print("No self-play or fitting started. Campaign seeds are reserved in the existing ledger.")
         if execution is not None:
             print(f"Execution workers: {execution['effective_workers']}; "
                   f"inherited protocol workers: {execution['protocol_workers']}.")
+        if remote_mode:
+            print("Remote collection prepared. Start workers, then Run with the preserved driver; "
+                  "fitting and fixed-reference comparison remain on the coordinator.")
         return
     plan, settings = check_child(api, source, run)
-    execution = worker_execution(api, run, plan, workers)
+    execution = None if remote_mode else worker_execution(api, run, plan, workers)
+    remote = remote_execution(api, run, configuration) if remote_mode else None
     report, history, replay_path, replay = preparation(api, source, run, plan, settings)
-    report = execution_report(report, execution)
+    report = continuation_report(report, execution, remote)
     require(api.artifacts.read_json(run / PREPARATION) == report,
             "Preparation report differs; preserve the campaign and return the error")
-    with execution_pool(api, execution):
+    with execution_pool(api, execution), remote_collection(api, history, run, configuration):
         history.run_learning(run)
     result = feedback(api, source, run, plan, settings, history, replay_path, replay)
-    require(worker_execution(api, run, plan, workers) == execution, "Worker execution changed during learning")
-    result = execution_report(result, execution)
+    if remote_mode:
+        require(remote_execution(api, run, configuration) == remote, "Remote continuation changed during learning")
+    else:
+        require(worker_execution(api, run, plan, workers) == execution, "Worker execution changed during learning")
+    result = continuation_report(result, execution, remote)
     publish_report(api, run / FEEDBACK, result)
     print(f"Completed {run.name}: {result['comparison']['evidence']}. Deployment is unchanged.")
     print(f"Return {run / FEEDBACK}; retain all campaign artifacts and logs.")
@@ -548,10 +661,13 @@ def main():
     parser.add_argument("--run", type=Path, required=True)
     parser.add_argument("--workers", type=int, choices=range(1, 13),
                         help="Execution workers for a new campaign; Run defaults to its prepared limit")
+    parser.add_argument("--remote-config", type=Path,
+                        help="Select remote collection during Prepare; Run inherits the prepared configuration")
     parser.add_argument("--repo-root", type=Path, default=Path(__file__).resolve().parent.parent,
                         help="Project root (default: parent of the script's directory)")
     args = parser.parse_args()
-    execute(args.command, args.repo_root, args.from_run, args.run, workers=args.workers)
+    execute(args.command, args.repo_root, args.from_run, args.run,
+            workers=args.workers, remote_config=args.remote_config)
 
 
 if __name__ == "__main__":

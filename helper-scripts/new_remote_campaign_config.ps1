@@ -6,11 +6,13 @@ Generates settings for a coordinator/local worker and one remote worker.
 Run on the Windows coordinator. OutputDirectory must be a new local directory.
 BaselineCampaign supplies its original incumbent, seed ledger and learning
 settings. LearningConfig optionally overrides those learning settings.
+Continuation requires BaselineCampaign, inherits its settings unchanged and
+selects the same historical-replay Prepare/Run workflow as learning_campaign.ps1.
 The wizard prompts for deployment details; Enter accepts a displayed default.
 Remote %ENVIRONMENT_VARIABLES% remain unexpanded for the remote machine.
 No passwords are saved. No campaign, share, firewall rule or certificate is
 created here. The output contains coordinator.json, worker.json,
-workers-template.json, learning.json, and a copy of remote_campaign.ps1.
+workers-template.json, learning.json, remote_campaign.ps1 and learning_campaign.py.
 Configure in the copied helper publishes the shared workers.json.
 #>
 [CmdletBinding()]
@@ -21,7 +23,8 @@ param(
     [string]$Python,
     [string]$ProjectRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$BaselineCampaign,
-    [string]$LearningConfig
+    [string]$LearningConfig,
+    [switch]$Continuation
 )
 
 $ErrorActionPreference = 'Stop'
@@ -151,8 +154,12 @@ function Ask-Tls([string]$Label, [string]$Id, [bool]$Remote, [string]$SharedDire
 $project = Local-Path $ProjectRoot
 $output = Local-Path $OutputDirectory
 $helper = Join-Path $PSScriptRoot 'remote_campaign.ps1'
+$driver = Join-Path $PSScriptRoot 'learning_campaign.py'
+if ($Continuation -and (-not $BaselineCampaign -or $LearningConfig)) {
+    throw 'Continuation requires BaselineCampaign and inherits its learning settings without LearningConfig overrides.'
+}
 if (Test-Path -LiteralPath $output) { throw "OutputDirectory already exists; preserve it: $output" }
-foreach ($file in @($helper, "$project\training\cli.py", "$project\training\remote.py")) {
+foreach ($file in @($helper, $driver, "$project\training\cli.py", "$project\training\remote.py")) {
     if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "Missing required file: $file" }
 }
 $tokens = $null
@@ -160,7 +167,7 @@ $parseErrors = $null
 $helperAst = [Management.Automation.Language.Parser]::ParseFile($helper, [ref]$tokens, [ref]$parseErrors)
 if ($parseErrors.Count -gt 0 -or $null -eq $helperAst.ParamBlock) { throw 'The helper has invalid syntax.' }
 $parameters = @($helperAst.ParamBlock.Parameters | ForEach-Object { $_.Name.VariablePath.UserPath })
-foreach ($name in @('Action', 'Settings', 'WorkerTemplate', 'RoundNumber')) {
+foreach ($name in @('Action', 'Settings', 'WorkerTemplate', 'RoundNumber', 'FromRun')) {
     if ($parameters -notcontains $name) { throw 'Install the JSON-settings version of remote_campaign.ps1 beside this generator.' }
 }
 $pythonText = [Environment]::ExpandEnvironmentVariables($Python)
@@ -195,7 +202,11 @@ $raw = @(Invoke-Program $pythonExe @('-B', '-X', 'utf8', '-c', $defaultsCode, $p
 $defaults = ($raw -join "`n") | ConvertFrom-Json
 
 Write-Host 'Enter paths without surrounding quotes. Enter accepts a displayed default.'
-Write-Host 'BaselineCampaign uses its ORIGINAL INCUMBENT; final learner/optimizer continuation is a separate action.'
+if ($Continuation) {
+    Write-Host 'Use Prepare then Run: final learner, Adam state, historical replay and fixed reference are inherited.'
+} else {
+    Write-Host 'BaselineCampaign uses its ORIGINAL INCUMBENT; final learner/optimizer continuation is a separate action.'
+}
 $campaign = Ask-Id 'New campaign name' 'campaign-001'
 $drive = (Ask 'Shared drive letter including colon' 'Z:').ToUpperInvariant()
 if ($drive -notmatch '^[A-Z]:$') { throw 'Use one drive letter followed by a colon.' }
@@ -290,14 +301,18 @@ foreach ($name in @('policy', 'anchor', 'valueModel', 'seedLedger')) {
 $init.referenceExport = Ask-LocalPath 'Matching policy Java-export directory' $defaults.inputs.referenceExport 'Directory'
 
 $learning = $defaults.learning
-Write-Host 'Learning values come from LearningConfig, otherwise BaselineCampaign, otherwise trainer defaults.'
-$learning.rounds = Ask-Int 'Learning rounds' $learning.rounds 1 1000
-$learning.train_games = Ask-Int 'Training games per round' $learning.train_games 1 512
-$learning.validation_games = Ask-Int 'Validation games per round' $learning.validation_games 2 512
-$learning.device = Ask 'Coordinator fitting device: cpu or cuda' $learning.device
-$learning.learning_rate = Ask-Rate 'Policy learning rate' $learning.learning_rate
-$learning.value_learning_rate = Ask-Rate 'Value learning rate' $learning.value_learning_rate
-$learning.warmup_steps = Ask-Int 'Optimizer warmup steps' $learning.warmup_steps 0 100000
+if ($Continuation) {
+    Write-Host 'All learning settings are inherited unchanged. Prepare validates the source and replay contract.'
+} else {
+    Write-Host 'Learning values come from LearningConfig, otherwise BaselineCampaign, otherwise trainer defaults.'
+    $learning.rounds = Ask-Int 'Learning rounds' $learning.rounds 1 1000
+    $learning.train_games = Ask-Int 'Training games per round' $learning.train_games 1 512
+    $learning.validation_games = Ask-Int 'Validation games per round' $learning.validation_games 2 512
+    $learning.device = Ask 'Coordinator fitting device: cpu or cuda' $learning.device
+    $learning.learning_rate = Ask-Rate 'Policy learning rate' $learning.learning_rate
+    $learning.value_learning_rate = Ask-Rate 'Value learning rate' $learning.value_learning_rate
+    $learning.warmup_steps = Ask-Int 'Optimizer warmup steps' $learning.warmup_steps 0 100000
+}
 
 $coordinator = [ordered]@{
     schema = 'remote-campaign-helper-v1'; role = 'coordinator'; workerId = $localId
@@ -308,6 +323,7 @@ $coordinator = [ordered]@{
     }
     tls = $localTls; initialize = $init
 }
+if ($Continuation) { $coordinator.fromRun = $baseline }
 $worker = [ordered]@{
     schema = 'remote-campaign-helper-v1'; role = 'worker'; workerId = $remoteId
     run = $run; workerConfig = $config; python = $remotePython; javaHome = $remoteJdk
@@ -339,13 +355,15 @@ $parent = Split-Path -Parent $output
 $null = New-Item -ItemType Directory -Path $parent -Force
 $staging = Join-Path $parent ('.remote-config-' + [Guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $staging
-$files = @('coordinator.json', 'worker.json', 'workers-template.json', 'learning.json', 'remote_campaign.ps1')
+$files = @('coordinator.json', 'worker.json', 'workers-template.json', 'learning.json',
+           'remote_campaign.ps1', 'learning_campaign.py')
 try {
     Write-Json (Join-Path $staging 'coordinator.json') $coordinator
     Write-Json (Join-Path $staging 'worker.json') $worker
     Write-Json (Join-Path $staging 'workers-template.json') $workers
     Write-Json (Join-Path $staging 'learning.json') $learning
     Copy-Item -LiteralPath $helper -Destination (Join-Path $staging 'remote_campaign.ps1')
+    Copy-Item -LiteralPath $driver -Destination (Join-Path $staging 'learning_campaign.py')
     Invoke-Program $pythonExe @('-B', '-X', 'utf8', '-c', $validateCode, $project, $staging)
     [IO.Directory]::Move($staging, $output)
 } finally {
@@ -362,4 +380,8 @@ Write-Host "Campaign destination: $run"
 Write-Host "Shared worker configuration destination: $config"
 Write-Host "SMB account: $account"
 Write-Host 'Copy worker.json and remote_campaign.ps1 to a local folder on the remote machine.'
-Write-Host 'Review learning.json. Mount, Initialize once, Configure with workers-template.json, then provision TLS and start workers.'
+if ($Continuation) {
+    Write-Host 'Mount, Prepare with workers-template.json, review continuation-preparation.json, Configure, provision TLS, start workers, Check, Run.'
+} else {
+    Write-Host 'Review learning.json. Mount, Initialize once, Configure with workers-template.json, then provision TLS and start workers.'
+}

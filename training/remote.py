@@ -269,6 +269,9 @@ def main(argv=None):
         if args.command == "check":
             collector.check(run, frozen_plan(run))
         else:
+            require(not (run / "remote-continuation.json").exists()
+                    and not (run / "historical-replay").exists(),
+                    "Historical continuation requires its preserved remote-continuation/learning_campaign.py Run")
             from training.experiment import execute
             execute(run, args.command, collector=collector)
 

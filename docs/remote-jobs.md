@@ -19,6 +19,14 @@ worker configuration supports more endpoints; see [Adding workers](#adding-worke
 These instructions cover the learning-job integration, not deployment of an
 arbitrary remote shell.
 
+For the same training workflow as `learning_campaign.ps1`, use
+[historical continuation](#continuing-a-trained-learner): generate with
+`-Continuation`, then use **Prepare -> Run**. Both launchers share
+`learning_campaign.py`, including parent TRAIN replay, unchanged settings,
+optimizer inheritance, fixed-reference comparison, and feedback reports.
+Remote workers only collect the new games; fitting and comparison stay local.
+The ordinary Initialize/Round route below remains available for basic campaigns.
+
 ---
 
 ## Contents
@@ -190,9 +198,10 @@ initializing. Required components include `training/remote.py`, the maintained
 and learning bridge classes, and both PowerShell scripts linked above.
 Installing only the documentation or the generator is insufficient.
 
-Keep the two scripts beside each other in `helper-scripts`. The generator
+Keep both PowerShell scripts and `learning_campaign.py` beside each other in
+`helper-scripts`. The generator
 checks that the helper accepts `Action`, `Settings`, `WorkerTemplate`, and
-`RoundNumber`; the older role/parameter-based helper is incompatible.
+`RoundNumber`, plus `FromRun`; older helper versions are incompatible.
 
 In D1, set the session variables. Enter actual full paths at the prompts:
 
@@ -384,6 +393,7 @@ remote-configs\<campaign>\
     workers-template.json
     learning.json
     remote_campaign.ps1
+    learning_campaign.py
 ```
 
 | File | Role |
@@ -393,6 +403,12 @@ remote-configs\<campaign>\
 | `workers-template.json` | Worker IPs, ports, slots, heap sizes, and job timeout |
 | `learning.json` | Complete learning schedule and optimizer settings |
 | `remote_campaign.ps1` | Exact helper copy used to operate this deployment |
+| `learning_campaign.py` | Shared local/remote historical-continuation driver |
+
+With `-Continuation`, `coordinator.json` also records `fromRun`. All learning
+settings are inherited from that campaign; the wizard skips learning overrides.
+The generated `learning.json` is informational in this mode: Prepare uses the
+source's verified settings directly. Editing it does not change the continuation.
 
 The generated JSON files use UTF-8 without a byte-order mark. When reading
 them in PowerShell, specify `-Encoding UTF8`, as in the examples below.
@@ -563,6 +579,9 @@ does not silently update a deployed configuration.
 `Round`, `Run`, or direct `collect`, performs preflight and records
 `remote-execution.json`. Once recorded, worker IDs, endpoints, slots, heap
 sizes, and timeout must match on later collection attempts.
+Historical continuation additionally pins these settings during Prepare in
+`remote-continuation.json`. Configure can restore a missing shared configuration
+from that record without a template.
 
 ## 9. Create identities, then establish trust
 
@@ -685,6 +704,10 @@ confirming no training depends on it.
 
 **Where: D1, in the desktop bundle. D2 and E1 must remain running.**
 
+This single-round route applies to basic campaigns. Historical continuations
+use Check followed by Run as shown under
+[Continuing a trained learner](#continuing-a-trained-learner).
+
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
@@ -732,7 +755,9 @@ Alternatively, execute all remaining scheduled rounds:
 
 `Round` requires an explicit next round. Repeating a completed round does no
 additional training. `Run` continues until all planned rounds are published.
-It does not automatically evaluate or promote a model.
+For basic campaigns it does not automatically evaluate. Historical-continuation
+Run also completes the inherited fixed-reference comparison and writes
+`continuation-feedback.json`. Neither mode automatically promotes a model.
 
 Once the coordinator has returned successfully and no work is active, Ctrl+C
 in E1 and D2 stops the idle listeners. Wait for each to exit before closing
@@ -743,6 +768,9 @@ the window or starting another campaign on those ports.
 ### Evaluation after learning
 
 Evaluation and controlled comparison use the frozen coordinator training CLI.
+The commands in this subsection apply to basic campaigns. Historical
+continuations already use their pinned-package comparison through Run; do not
+replace it with the ordinary compare/evaluate commands.
 They are currently local coordinator operations and do not use remote slots.
 After all learning rounds complete, select either command in D1 by setting
 `$Stage`:
@@ -771,7 +799,9 @@ Do not run the generator or initialize again merely because a machine rebooted.
 2. Run `Mount` with `coordinator.json` in D1 and `worker.json` in E1.
 3. Start the remote listener in E1 and the local listener in D2 as in step 11.
 4. In D1 run `Status`, then `Check`.
-5. Resume the intended explicit `Round`, or use `Run` for the remaining schedule.
+5. For basic campaigns, resume the intended explicit `Round`, or use `Run`.
+   For historical continuations, use `Run`; it resumes learning and comparison
+   with the preserved driver and validates the original preparation report.
 
 The coordinator verifies and reuses completed games, including a game whose
 network response was lost after completion. A confirmed failed attempt with a
@@ -808,6 +838,9 @@ existing record and does not change its settings:
 | Local settings bundle and shared workers/certificates | Deployment configuration |
 | Coordinator seed ledger | Cross-campaign seed reservations |
 | Each machine's private TLS directory | Identity/trust stores; back up securely |
+| `remote-continuation.json` and `remote-continuation/` | Prepared remote configuration and preserved shared driver |
+| `continuation-preparation.json`, `continuation-feedback.json` | Historical-continuation preparation and final evidence |
+| `historical-replay/`, `fixed-reference/`, `reference-comparison/` | Parent TRAIN cohort, pinned reference, and comparison evidence |
 
 A ZIP of the campaign directory does not automatically include the external
 ledger, settings bundle, or private TLS stores.
@@ -830,48 +863,121 @@ and IP SANs. Changed endpoint addresses require matching certificates.
 
 ### Continuing a trained learner
 
-Use this route to preserve the final trained policy, value model, and optimizer
-state from a completed campaign. The source must have finished **all planned
-learning rounds**. A run with one of three rounds complete is ineligible.
+Use this route to mirror `learning_campaign.ps1` precisely. It carries the final
+policy, value model, and both Adam states forward, inherits all learning settings,
+selects the same immediate-parent TRAIN replay cohort and schedule, and performs
+the same pinned-reference comparison. Historical validation/evaluation games
+are excluded. The parent's older historical pool is not rolled forward.
 
-Generate the new bundle using the source as the baseline and complete steps
-5-6. Keep the source campaign's seed setting and game-ending contract.
-Use its recorded Python/JDK environment. Before ordinary initialization,
-replace step 7 with this block in D1:
+**Source prerequisites:** all planned learning rounds and the fixed-reference
+comparison must be complete. The source must contain the supported
+`historical-replay/` and `fixed-reference/` declarations and their pinned
+helpers, as required by the local launcher, plus frozen `runtime/training/remote.py`
+and the remote Java bridge. Use the recorded Python/JDK environment.
+
+A completed basic remote campaign without that history/reference contract is
+ineligible for this mode. Prepare stops before creating a child campaign or
+reserving seeds. Do not fabricate declarations, replace frozen files, or
+retrofit a campaign that has already started. Keep its original workflow.
+
+**Where: desktop D1.** Complete steps 1-3 and set `$Project`, `$Python`, and
+`$Bundle` as described there. Choose a new bundle and campaign path. Generate:
+
+```powershell
+$Source = Read-Host 'Full completed historical-replay source campaign path'
+& "$Project\helper-scripts\new_remote_campaign_config.ps1" `
+    -OutputDirectory $Bundle -Python $Python -ProjectRoot $Project `
+    -BaselineCampaign $Source -Continuation
+```
+
+The source's complete schedule and replay budget are retained. There is no
+learning-config override. Worker slots, heap, endpoints, and timeout are
+deployment choices; comparison concurrency remains the source's
+`settings.workers`. Do not pass the local launcher's `--workers` override.
+
+Complete steps 5-6: copy the worker profile/helper to the remote machine,
+establish or reuse the share, and Mount on both machines. Keep the new workers
+stopped until preparation succeeds. In D1, replace ordinary initialization with:
+
+```powershell
+Set-Location -LiteralPath $Bundle
+.\remote_campaign.ps1 -Settings .\coordinator.json -Action Prepare `
+    -WorkerTemplate .\workers-template.json
+```
+
+Prepare reads `fromRun` from the coordinator profile. For a manually maintained
+profile without it, pass `-FromRun` with the full source path. It invokes the same
+continuation driver as the local launcher, verifies exact learner/Adam continuity,
+reserves fresh seeds in the existing ledger, freezes history/reference evidence,
+and writes `continuation-preparation.json`. It runs parity/preflight checks but
+starts no training games or fitting. TLS passwords and active workers are not
+required for Prepare.
+
+Review the preparation report under the new shared campaign path. It must show
+the intended source, inherited settings, `adam_state_exactly_carried: true`,
+historical schedule, fixed reference, and a `remote_continuation` receipt.
+If preparation is interrupted, preserve the output and repeat Prepare with the
+same source/configuration. Do not also run Initialize or native `continue`.
+
+Complete steps 8-11: Configure, Identity on both machines, Trust on both
+machines, the required private firewall rules, then start Worker in E1 and D2.
+Compatible existing identities/share/rules can be reused. In D1 run:
 
 ```powershell
 & {
     $ErrorActionPreference = 'Stop'
-    $Settings = Get-Content '.\coordinator.json' -Raw -Encoding UTF8 | ConvertFrom-Json
-    $Source = Read-Host 'Full completed source campaign path'
-    if (Test-Path -LiteralPath $Settings.run) {
-        throw 'New campaign directory already exists.'
-    }
-    if (Test-Path -LiteralPath $Settings.workerConfig) {
-        throw 'The new worker configuration already exists. Inspect it first.'
-    }
-    New-Item -ItemType Directory -Path (Split-Path -Parent $Settings.run) -Force | Out-Null
-    $Arguments = @(
-        '-B', '-X', 'utf8', "$Source\runtime\training",
-        'continue', '--from-run', $Source,
-        '--output', $Settings.run,
-        '--config', $Settings.initialize.learningConfig
-    )
-    & $Settings.python @Arguments
-    if ($LASTEXITCODE -ne 0) {
-        throw 'Continuation initialization failed. Preserve output and inspect the error.'
-    }
-    .\remote_campaign.ps1 -Settings .\coordinator.json -Action Status
+    .\remote_campaign.ps1 -Settings .\coordinator.json -Action Check
+    .\remote_campaign.ps1 -Settings .\coordinator.json -Action Run
 }
 ```
 
-This inherits the frozen engine and learner state, preserves the incumbent,
-and reserves fresh seeds using the existing ledger. It uses the source's frozen
-implementation rather than upgrading to newly edited repository code. The
-source therefore must already contain remote-learning support.
+Run uses `remote-continuation/learning_campaign.py`, preserved during Prepare.
+Only collection is delegated. Each round's historical-replay fitting, Java
+parity, and snapshot publication remain unchanged. After the final round,
+the inherited fixed-reference comparison runs on the coordinator and
+`continuation-feedback.json` records the same evidence as the local launcher,
+plus the remote execution declaration. No model is automatically promoted.
 
-After success, continue with steps 8-12. The new campaign starts at round 1.
-Do not also run ordinary `Initialize` to create that same output.
+Repeat Run after interruption, including an interruption during comparison.
+Completed snapshots and comparison pairs are reused. If learning is already
+complete, workers are not needed to finish comparison; omit Check in that case.
+Never use Round or direct `remote.py collect/run` for a historical continuation.
+Keep the preserved driver and recorded configuration; a prepared campaign
+cannot switch between local and remote collection.
+
+For direct Python use on the coordinator, the equivalent commands are:
+
+```powershell
+& $Python -B -X utf8 "$Project\helper-scripts\learning_campaign.py" prepare `
+    --repo-root $Project --from-run $Source --run $NewRun --remote-config $WorkerConfig
+if ($LASTEXITCODE -ne 0) { throw 'Remote continuation preparation failed.' }
+& $Python -B -X utf8 "$NewRun\remote-continuation\learning_campaign.py" run `
+    --repo-root $Project --from-run $Source --run $NewRun
+if ($LASTEXITCODE -ne 0) { throw 'Remote continuation stopped; preserve outputs and inspect the error.' }
+```
+
+Before using those direct commands, set `$NewRun` to the new shared campaign
+path and `$WorkerConfig` to the worker template path. For Run, provision TLS and
+set all four `JREFEREE_TLS_*` variables in that process as required by
+`training/remote.py`; the PowerShell helper prompts and scopes them automatically.
+
+#### Basic learner-only continuation
+
+The native command remains available for existing basic workflows:
+
+```powershell
+& $Python -B -X utf8 "$Source\runtime\training" continue `
+    --from-run $Source --output $NewRun --config $LearningConfig
+if ($LASTEXITCODE -ne 0) { throw 'Basic continuation initialization failed.' }
+```
+
+Run this in D1 with a completed basic source, a new shared `$NewRun` under an
+existing parent, and `$LearningConfig` pointing to the generated learning JSON.
+Use a basic bundle without `fromRun`. Keep its seed setting and ending rule.
+Then follow Configure/Identity/Trust/Worker and the basic Round/Run route.
+This carries networks and optimizers but adds no parent-game replay or automatic
+fixed-reference comparison. It is not equivalent to `learning_campaign.ps1`.
+Existing campaigns are never upgraded by editing their frozen runtime.
 
 ---
 

@@ -7,7 +7,10 @@ Settings is a per-machine JSON file. Paths support %ENVIRONMENT_VARIABLES%;
 relative paths are relative to that JSON file. Passwords are prompted.
 Run Share/Firewall elevated; run other actions as the account owning the
 drive mapping and TLS stores. Keep only one coordinator running.
-New setup: Share, Mount on every machine, Initialize, Configure with a
+Historical continuation: Prepare -FromRun with a WorkerTemplate, Configure,
+Identity/Trust/Firewall, Worker, Check, Run. Prepare uses learning_campaign.py
+beside this helper and preserves it in the campaign. Run reuses that driver.
+Basic setup: Share, Mount on every machine, Initialize, Configure with a
 WorkerTemplate, Identity everywhere, Trust everywhere, Firewall, Worker,
 Check. Existing campaigns: Mount, Configure, Worker, Check, Round.
 Requires installed Python, JDK and the coordinator's training dependencies.
@@ -16,12 +19,13 @@ IPv4 addresses may belong to Tailscale or another private network.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)]
-    [ValidateSet('Share', 'Mount', 'Initialize', 'Configure', 'Identity',
+    [ValidateSet('Share', 'Mount', 'Initialize', 'Prepare', 'Configure', 'Identity',
                  'Trust', 'Firewall', 'Worker', 'Check', 'Round', 'Run', 'Status')]
     [string]$Action,
     [Parameter(Mandatory = $true)]
     [string]$Settings,
     [string]$WorkerTemplate,
+    [string]$FromRun,
     [ValidateRange(1, 2147483647)]
     [int]$RoundNumber
 )
@@ -144,11 +148,12 @@ from training.remote import Configuration, frozen_plan
 from training.artifacts import read_json, receipt
 frozen_plan(run)
 config = Configuration.read(sys.argv[2]).document()
-record = run / 'remote-execution.json'
-if record.exists():
-    saved = read_json(record)
-    if saved['protocol'] != receipt(run / 'protocol.json') or saved['configuration'] != config:
-        raise ValueError('Worker configuration differs from this campaign record')
+for name in ('remote-execution.json', 'remote-continuation.json'):
+    record = run / name
+    if record.exists():
+        saved = read_json(record)
+        if saved['protocol'] != receipt(run / 'protocol.json') or saved['configuration'] != config:
+            raise ValueError('Worker configuration differs from this campaign record: ' + name)
 print(json.dumps(config))
 '@
     $output = @(Invoke-Program (Get-Python) @('-B', '-X', 'utf8', '-c', $code, $run, $Candidate))
@@ -191,10 +196,11 @@ $s = Read-Json $settingsPath
 if ($s.schema -ne 'remote-campaign-helper-v1' -or $s.role -notin @('coordinator', 'worker')) {
     throw 'Unsupported settings schema or role.'
 }
-if ($s.role -eq 'worker' -and $Action -in @('Share', 'Initialize', 'Configure', 'Check', 'Round', 'Run', 'Status')) {
+if ($s.role -eq 'worker' -and $Action -in @('Share', 'Initialize', 'Prepare', 'Configure', 'Check', 'Round', 'Run', 'Status')) {
     throw 'This action requires the coordinator settings.'
 }
-if ($WorkerTemplate -and $Action -ne 'Configure') { throw 'WorkerTemplate applies only to Configure.' }
+if ($WorkerTemplate -and $Action -notin @('Prepare', 'Configure')) { throw 'WorkerTemplate applies only to Prepare/Configure.' }
+if ($FromRun -and $Action -ne 'Prepare') { throw 'FromRun applies only to Prepare.' }
 
 $tlsNames = @('JREFEREE_TLS_KEYSTORE', 'JREFEREE_TLS_TRUSTSTORE',
               'JREFEREE_TLS_KEYSTORE_PASSWORD', 'JREFEREE_TLS_TRUSTSTORE_PASSWORD')
@@ -282,6 +288,35 @@ try {
     }
 
     $run = Setting-Path $s.run
+    $continuation = $s.PSObject.Properties.Name -contains 'fromRun'
+    $remoteContinuation = Test-Path -LiteralPath "$run\remote-continuation.json"
+    if ($Action -eq 'Prepare') {
+        $source = if ($FromRun) { Setting-Path $FromRun } elseif ($continuation) {
+            Setting-Path $s.fromRun
+        } else { throw 'Supply -FromRun with a completed historical-replay campaign.' }
+        if ($FromRun -and $continuation -and $source -ine (Setting-Path $s.fromRun)) {
+            throw 'FromRun differs from the source selected in this bundle.'
+        }
+        $driver = if ($remoteContinuation) { "$run\remote-continuation\learning_campaign.py" } else {
+            Join-Path $PSScriptRoot 'learning_campaign.py'
+        }
+        Require-File $driver
+        $candidate = if ($WorkerTemplate) {
+            (Resolve-Path -LiteralPath $WorkerTemplate).Path
+        } elseif ($remoteContinuation) { "$run\remote-continuation\workers.json" } else {
+            Setting-Path $s.workerConfig
+        }
+        Require-File $candidate
+        New-Parent $run
+        Invoke-Program (Get-Python) @('-B', '-X', 'utf8', $driver, 'prepare',
+            '--repo-root', $settingsDirectory, '--from-run', $source, '--run', $run,
+            '--remote-config', $candidate)
+        Write-Host 'Review continuation-preparation.json, then Configure, start workers, Check, and Run.'
+        return
+    }
+    if ($Action -eq 'Initialize' -and ($continuation -or $remoteContinuation)) {
+        throw 'This bundle uses historical continuation. Use Prepare, then Run.'
+    }
     if ($Action -eq 'Initialize') {
         if (Test-Path -LiteralPath $run) {
             Invoke-Training 'status'
@@ -326,6 +361,15 @@ try {
     }
     Require-File "$run\runtime\training\remote.py"
     if ($Action -eq 'Status') { Invoke-Training 'status'; return }
+    $historical = Test-Path -LiteralPath "$run\historical-replay"
+    if ($Action -in @('Round', 'Run')) {
+        if ($remoteContinuation) {
+            if ($Action -eq 'Round') { throw 'Historical continuation uses Run, which also performs the fixed-reference comparison.' }
+            Require-File "$run\continuation-preparation.json"
+        } elseif ($continuation -or $historical -or (Test-Path -LiteralPath "$run\continuation-preparation.json")) {
+            throw 'Complete remote Prepare before Run; keep the original launcher for existing campaigns.'
+        }
+    }
     $config = Setting-Path $s.workerConfig
 
     if ($Action -eq 'Configure') {
@@ -336,6 +380,7 @@ try {
                 $candidate = (Resolve-Path -LiteralPath $WorkerTemplate).Path
             } elseif (-not (Test-Path -LiteralPath $config)) {
                 $recordPath = "$run\remote-execution.json"
+                if (-not (Test-Path -LiteralPath $recordPath)) { $recordPath = "$run\remote-continuation.json" }
                 if (-not (Test-Path -LiteralPath $recordPath)) {
                     throw 'For a new campaign, supply -WorkerTemplate with your worker IP/port/slot configuration.'
                 }
@@ -474,6 +519,14 @@ try {
     if ($Action -eq 'Worker') {
         Invoke-Program (Get-Python) ($remote + @('worker') + $options +
             @('--worker-id', $node.id, '--java-home', (Get-JavaHome)))
+    } elseif ($Action -eq 'Run' -and $remoteContinuation) {
+        $prepared = Read-Json "$run\continuation-preparation.json"
+        $driver = "$run\remote-continuation\learning_campaign.py"
+        Require-File $driver
+        Invoke-Program (Get-Python) @('-B', '-X', 'utf8', $driver, 'run',
+            '--repo-root', $settingsDirectory, '--from-run', $prepared.source, '--run', $run,
+            '--remote-config', $config)
+        Invoke-Training 'status'
     } elseif ($Action -eq 'Round') {
         Invoke-Program (Get-Python) ($remote + @('collect') + $options)
         $state = (@(Invoke-Training 'status') -join "`n") | ConvertFrom-Json
